@@ -69,8 +69,8 @@ This uses `DISCORD_GUILD_ID` from `.env`:
 docker compose run --rm --no-deps teno node packages/host-discord/src/register-guild.ts
 ```
 
-Then in Discord: join a voice channel, run `/join`, and `/consent enabled:true` (or set
-`AUTO_CONSENT=true`).
+Then in Discord: join a voice channel and run `/join`. Everyone in the call is heard by
+default; anyone can opt out with `/consent enabled:false`.
 
 ### Without Docker
 
@@ -235,9 +235,11 @@ says with timings, and dumps the conversation file and any notes the worker wrot
 | `/autojoin enabled:` | Follows you into voice channels, unless the bot is in a call with other people.              |
 | `/status`            | Release, session state, your consent, and content-free counters.                             |
 
-- Capture needs both `VOICE_CAPTURE=true` and per-user consent. `AUTO_CONSENT=true` opts
-  everyone in by default; `/consent enabled:false` still opts out. No audio is subscribed
-  before consent.
+- Capture needs `VOICE_CAPTURE=true` and consent. `AUTO_CONSENT` defaults to `true`, which
+  suits a personal assistant in a server you run: everyone is opted in and
+  `/consent enabled:false` opts out. For a bot installed in other people's servers, set
+  `AUTO_CONSENT=false` so nobody is heard until they run `/consent enabled:true`. Audio from
+  someone who has not consented is never subscribed.
 - Each speaker gets their own stream: at most 10 per guild, with about one second of queue
   before the stream is dropped as a gap.
 - Voice uses `@discordjs/voice` with DAVE end-to-end encryption through `@snazzah/davey`. The

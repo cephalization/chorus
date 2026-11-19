@@ -42,7 +42,8 @@ export const botConfig = Config.all({
   allowedChannelIds: idList('ALLOWED_CHANNEL_IDS'),
   actionsEnabled: flag('ACTIONS_ENABLED', true),
   voiceCapture: flag('VOICE_CAPTURE', false),
-  autoConsent: flag('AUTO_CONSENT', false),
+  // A personal assistant in your own server: people are heard unless they opt out.
+  autoConsent: flag('AUTO_CONSENT', true),
   endSilenceMs: Config.Int('VOICE_END_SILENCE_MS').pipe(Config.withDefault(700)),
   port: Config.Int('PORT').pipe(Config.option),
   release: Config.String('RELEASE').pipe(

@@ -20,7 +20,7 @@ describe('botConfig', () => {
     const c = r.success;
     expect(Redacted.value(c.token)).toBe('t');
     expect(c.voiceCapture).toBe(false);
-    expect(c.autoConsent).toBe(false);
+    expect(c.autoConsent).toBe(true);
     expect(c.actionsEnabled).toBe(true);
     expect([...c.allowedChannelIds]).toEqual(['a', 'b']);
     expect(Option.isNone(c.port)).toBe(true);
@@ -32,7 +32,7 @@ describe('botConfig', () => {
       DISCORD_TOKEN: 't',
       ACTIONS_ENABLED: 'false',
       VOICE_CAPTURE: 'on',
-      AUTO_CONSENT: 'true',
+      AUTO_CONSENT: 'false',
       PORT: '8080',
       RELEASE: 'abcdef1234',
     });
@@ -40,7 +40,7 @@ describe('botConfig', () => {
     expect(r.success).toMatchObject({
       actionsEnabled: false,
       voiceCapture: true,
-      autoConsent: true,
+      autoConsent: false,
       release: 'abcdef1',
     });
     expect(Option.getOrNull(r.success.port)).toBe(8080);
