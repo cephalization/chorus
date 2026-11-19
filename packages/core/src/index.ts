@@ -1,0 +1,153 @@
+import { Context, Data, Effect, Layer, type Scope, Stream } from 'effect';
+
+/**
+ * A live voice session on some host (Discord, a hand-rolled voice server, …).
+ * Nothing here is host-specific: agents address sessions by `sessionId` alone.
+ */
+export type SessionRef = {
+  /** Unique per connection; a fresh one on every join, so stale work can be told apart. */
+  readonly sessionId: string;
+  /** Which host adapter owns the session, e.g. `discord`. */
+  readonly host: string;
+  /** The room on that host (Discord: voice channel id). */
+  readonly roomId: string;
+  /** Host-level grouping of rooms, when the host has one (Discord: guild id). */
+  readonly spaceId?: string | undefined;
+};
+
+/** What the host can observe about the room, sampled on demand. */
+export type RoomContext = {
+  /** Everyone in the room including the agent; null when the host can't say. */
+  readonly occupantCount: number | null;
+  /** The host verified that the agent and the current speaker are alone together. */
+  readonly oneOnOne: boolean;
+};
+
+export const unknownRoomContext: RoomContext = { occupantCount: null, oneOnOne: false };
+
+/**
+ * One utterance from one speaker. Cancellation is Effect interruption: the handler is
+ * interrupted on leave, consent revocation, queue overflow, or shutdown.
+ */
+export type VoiceInput = SessionRef & {
+  readonly context: () => Effect.Effect<RoomContext>;
+  /** The session's scope: fork work here that should outlive this utterance. */
+  readonly scope: Scope.Scope;
+  /** Requests teardown outside the calling fiber, which belongs to this session. */
+  readonly leave: Effect.Effect<void>;
+  readonly speakerId: string;
+  /** Best-effort display name. */
+  readonly speakerName: string;
+  /** Each element is one raw Opus packet (not Ogg/WAV/PCM/RTP); ends after a pause. */
+  readonly packets: Stream.Stream<Uint8Array>;
+  readonly format: { codec: 'opus'; container: 'raw-packets'; clockRate: 48000 };
+};
+
+export type ParticipantInput = SessionRef & {
+  readonly participantId: string;
+  readonly displayName: string;
+  /** Whether they are in the room right now; re-check after slow work (synthesis, a model call). */
+  readonly isPresent: Effect.Effect<boolean>;
+};
+
+export type SessionEndReason = 'left' | 'replaced' | 'lost' | 'shutdown';
+
+export type SessionEndInput = SessionRef & {
+  readonly reason: SessionEndReason;
+  /** False once the connection is gone: there is nobody left to talk to. */
+  readonly connected: boolean;
+};
+
+export type MessageInput = {
+  readonly host: string;
+  readonly roomId: string;
+  readonly spaceId?: string | undefined;
+  readonly messageId: string;
+  readonly authorId: string;
+  readonly content: string;
+  /** Reply in the originating room. */
+  readonly reply: (text: string) => Effect.Effect<void>;
+};
+
+export type Handlers = {
+  /** Text message in a room the host routes. */
+  readonly onMessage: (input: MessageInput) => Effect.Effect<void, unknown>;
+  /** One speaker's utterance; at most one consumer. */
+  readonly onVoiceStream: (input: VoiceInput) => Effect.Effect<void, unknown>;
+  /** Connected and able to play audio. Participant hooks wait for this to finish. */
+  readonly onSessionStart?: (input: SessionRef) => Effect.Effect<void, unknown>;
+  /** Runs before teardown (bounded by the host), so a last word is possible when connected. */
+  readonly onSessionEnd?: (input: SessionEndInput) => Effect.Effect<void, unknown>;
+  readonly onParticipantJoin?: (input: ParticipantInput) => Effect.Effect<void, unknown>;
+  readonly onParticipantLeave?: (input: ParticipantInput) => Effect.Effect<void, unknown>;
+};
+
+/** What the agent does with a host's events. Hosts depend on this; features provide it. */
+export class Hooks extends Context.Service<Hooks, Handlers>()('@teno/core/Hooks') {
+  static readonly noop: Handlers = {
+    onMessage: () => Effect.void,
+    onVoiceStream: ({ packets }) => Stream.runDrain(packets),
+  };
+
+  /** Build a Hooks layer from partial handler sets; see {@link compose}. */
+  static readonly layer = (...parts: ReadonlyArray<Partial<Handlers>>) =>
+    Layer.succeed(Hooks, compose(...parts));
+}
+
+export class VoiceOutputError extends Data.TaggedError('VoiceOutputError')<{ reason: string }> {}
+
+/**
+ * Playback into live sessions. Hosts provide it; features depend on it.
+ * `play` resolves when the clip finishes; interrupting it stops playback immediately.
+ */
+export class VoiceOutput extends Context.Service<
+  VoiceOutput,
+  {
+    /** Ogg Opus bytes. Fails if the session is no longer live. */
+    readonly play: (
+      sessionId: string,
+      oggOpus: Uint8Array,
+    ) => Effect.Effect<void, VoiceOutputError>;
+    /** Stop whatever is playing in the session (barge-in). */
+    readonly stop: (sessionId: string) => Effect.Effect<void>;
+    readonly isPlaying: (sessionId: string) => boolean;
+  }
+>()('@teno/core/VoiceOutput') {}
+
+/** Content-free voice counters. */
+export type VoiceStats = { streams: number; packets: number; bytes: number };
+
+/** Baseline voice handler: drains and discards packets, counting only sizes. Never retains audio. */
+export const discardVoice =
+  (stats: VoiceStats): Handlers['onVoiceStream'] =>
+  ({ packets }) =>
+    Effect.suspend(() => {
+      stats.streams++;
+      return Stream.runForEach(packets, (pkt) =>
+        Effect.sync(() => {
+          stats.packets++;
+          stats.bytes += pkt.byteLength;
+        }),
+      );
+    });
+
+/** Merge partial handler sets: every handler runs in order, except at most one onVoiceStream. */
+export const compose = (...parts: ReadonlyArray<Partial<Handlers>>): Handlers => {
+  const voice = parts.flatMap((p) => (p.onVoiceStream ? [p.onVoiceStream] : []));
+  if (voice.length > 1) throw new Error('only one onVoiceStream consumer is supported');
+  const all = <K extends Exclude<keyof Handlers, 'onVoiceStream'>>(key: K) => {
+    const fns = parts.flatMap((p) => (p[key] ? [p[key]] : [])) as ReadonlyArray<
+      (input: never) => Effect.Effect<void, unknown>
+    >;
+    return (input: Parameters<NonNullable<Handlers[K]>>[0]) =>
+      Effect.forEach(fns, (f) => f(input as never), { discard: true });
+  };
+  return {
+    onMessage: all('onMessage'),
+    onVoiceStream: voice[0] ?? Hooks.noop.onVoiceStream,
+    onSessionStart: all('onSessionStart'),
+    onSessionEnd: all('onSessionEnd'),
+    onParticipantJoin: all('onParticipantJoin'),
+    onParticipantLeave: all('onParticipantLeave'),
+  };
+};

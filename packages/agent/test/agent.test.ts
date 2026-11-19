@@ -1,0 +1,328 @@
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Floor, Inbox, InboxFeed, Speaker, publishing } from '@teno/conversations';
+import { VoiceOutput } from '@teno/core';
+import { TextToSpeech } from '@teno/speech';
+import { ConfigProvider, Effect, Layer, Stream } from 'effect';
+import { AiError, DecisionModel, LanguageModel, type Response } from 'effect/ai';
+import { describe, expect, it } from 'vite-plus/test';
+import {
+  AgentRuntime,
+  Gates,
+  Sandbox,
+  addresses,
+  decideOverlap,
+  decideReply,
+  stringFields,
+  type TurnVerdict,
+} from '../src/index.ts';
+
+const config = (env: Record<string, string> = {}) =>
+  Layer.succeed(ConfigProvider.ConfigProvider, ConfigProvider.fromEnvRecord(env));
+
+describe('stringFields', () => {
+  const read = (fragments: string[]) => {
+    const out: Record<string, string> = {};
+    const ended: string[] = [];
+    const feed = stringFields({
+      onChunk: (field, chunk) => void (out[field] = (out[field] ?? '') + chunk),
+      onEnd: (field) => void ended.push(field),
+    });
+    for (const f of fragments) feed(f);
+    return { out, ended };
+  };
+
+  it('reads top-level strings from any fragmentation, decoding escapes', () => {
+    const json = JSON.stringify({
+      sessionId: 's-1',
+      meta: { text: 'nested, ignored', list: ['"x"', { text: 'no' }] },
+      n: 3,
+      text: 'He said "hi".\nTab\there é \\ done',
+    }).replace('é', '\\u00e9');
+    const expected = { sessionId: 's-1', text: 'He said "hi".\nTab\there é \\ done' };
+    for (const size of [1, 2, 3, 7, json.length]) {
+      const fragments = json.match(new RegExp(`[\\s\\S]{1,${size}}`, 'g'))!;
+      const { out, ended } = read(fragments);
+      expect(out).toEqual(expected);
+      expect(ended).toEqual(['sessionId', 'text']);
+    }
+  });
+
+  it('reports text before the value is finished', () => {
+    const { out, ended } = read(['{"text":"Hello the', 're. How']);
+    expect(out).toEqual({ text: 'Hello there. How' });
+    expect(ended).toEqual([]);
+  });
+});
+
+describe('Gates', () => {
+  const transcript = [{ speaker: 'Sam', text: 'hey te no, are you there' }];
+  const verdict = (v: Partial<TurnVerdict>): TurnVerdict => ({
+    complete: 0.95,
+    namesAgent: 0.02,
+    toAgent: 0.1,
+    toSomeoneElse: 0.1,
+    expectsResponse: 0.98,
+    answersAgent: 0.02,
+    onAgentTopic: 0.05,
+    needsResearch: 0.1,
+    ...v,
+  });
+  const cold = { named: false, engaged: false, oneOnOne: false, sameSpeaker: false };
+
+  it('decides replies from the atomic answers and what the code knows', () => {
+    // Called by name, exactly or as the model heard it.
+    expect(decideReply(verdict({ toAgent: 0.98 }), { ...cold, named: true })).toBe('reply');
+    expect(decideReply(verdict({ toAgent: 0.97, namesAgent: 0.9 }), cold)).toBe('reply');
+    // The name while talking about the agent to someone else.
+    expect(
+      decideReply(verdict({ toAgent: 0.15, toSomeoneElse: 0.7 }), { ...cold, named: true }),
+    ).toBe('ignore');
+    // People talking to each other, even right after the agent spoke.
+    expect(
+      decideReply(verdict({ toAgent: 0.03, toSomeoneElse: 0.98 }), { ...cold, engaged: true }),
+    ).toBe('ignore');
+    // Aimed at the agent but nothing to answer: "oh right, yeah".
+    expect(
+      decideReply(verdict({ toAgent: 0.96, expectsResponse: 0.03 }), { ...cold, engaged: true }),
+    ).toBe('ignore');
+    // ...unless it answers what the agent asked, or trails off after its name.
+    expect(
+      decideReply(verdict({ toAgent: 0.98, expectsResponse: 0.3, answersAgent: 0.96 }), cold),
+    ).toBe('reply');
+    expect(
+      decideReply(verdict({ toAgent: 0.98, expectsResponse: 0.3, complete: 0.02 }), {
+        ...cold,
+        named: true,
+      }),
+    ).toBe('reply');
+    // Unnamed: sure only on topic while engaged, or when nobody else could be meant.
+    const unnamed = verdict({ toAgent: 0.85 });
+    expect(decideReply(unnamed, cold)).toBe('maybe');
+    expect(decideReply(unnamed, { ...cold, engaged: true, sameSpeaker: true })).toBe('maybe');
+    // Someone else changing the subject mid-exchange is talking to the other people.
+    expect(decideReply(unnamed, { ...cold, engaged: true })).toBe('ignore');
+    expect(
+      decideReply(verdict({ toAgent: 0.85, onAgentTopic: 0.97 }), { ...cold, engaged: true }),
+    ).toBe('reply');
+    expect(decideReply(unnamed, { ...cold, oneOnOne: true })).toBe('reply');
+    expect(decideReply(verdict({ toAgent: 0.4 }), cold)).toBe('ignore');
+    expect(decideReply(verdict({ toAgent: 0.4 }), { ...cold, engaged: true })).toBe('maybe');
+  });
+
+  it('stops only for speech that wants a stop and is aimed at the agent', () => {
+    expect(decideOverlap({ wantsStop: 0.96, toAgent: 0.95 })).toBe('stop');
+    expect(decideOverlap({ wantsStop: 0.04, toAgent: 0.94 })).toBe('continue'); // mm-hmm
+    expect(decideOverlap({ wantsStop: 0.69, toAgent: 0.16 })).toBe('continue'); // to someone else
+  });
+
+  it('heuristics: the name decides replies, length decides interruptions', async () => {
+    expect(addresses('Teno', 'Hey, te-no!')).toBe(true);
+    const [turn, short, long] = await Effect.runPromise(
+      Effect.gen(function* () {
+        const gates = yield* Gates;
+        const said = (text: string) => ({
+          agent: 'Teno',
+          agentSaying: '…',
+          said: { speaker: 'Sam', text },
+        });
+        return [
+          yield* gates.turn({ agent: 'Teno', transcript }),
+          yield* gates.overlap(said('yeah')),
+          yield* gates.overlap(said('no wait stop')),
+        ] as const;
+      }).pipe(Effect.provide(Gates.heuristic)),
+    );
+    expect(decideReply(turn, { ...cold, named: true })).toBe('reply');
+    expect([decideOverlap(short), decideOverlap(long)]).toEqual(['continue', 'stop']);
+  });
+
+  it('uses the decision model, and falls back to heuristics when it fails', async () => {
+    let fail = false;
+    const model = Layer.effect(
+      DecisionModel.DecisionModel,
+      DecisionModel.make({
+        decide: ({ decisions }) =>
+          fail
+            ? Effect.fail(
+                AiError.make({
+                  module: 'test',
+                  method: 'decide',
+                  reason: new AiError.UnknownError({ description: 'down' }),
+                }),
+              )
+            : Effect.succeed({
+                usage: { inputTokens: 1, outputTokens: 0 },
+                answers: Object.fromEntries(
+                  Object.keys(decisions).map((key) => [
+                    key,
+                    { _tag: 'Probability' as const, probability: 0.25 },
+                  ]),
+                ),
+              }),
+      }),
+    );
+    const [answered, overlap, fallback] = await Effect.runPromise(
+      Effect.gen(function* () {
+        const gates = yield* Gates;
+        const input = { agent: 'Teno', transcript };
+        const answered = yield* gates.turn(input);
+        const overlap = yield* gates.overlap({
+          agent: 'Teno',
+          agentSaying: '…',
+          said: { speaker: 'Sam', text: 'no wait stop' },
+        });
+        fail = true;
+        return [answered, overlap, yield* gates.turn(input)] as const;
+      }).pipe(Effect.provide(Gates.decisionModel.pipe(Layer.provide(model)))),
+    );
+    expect(new Set(Object.values(answered))).toEqual(new Set([0.25]));
+    expect(overlap).toEqual({ wantsStop: 0.25, toAgent: 0.25 });
+    expect(fallback.toAgent).toBe(1);
+  });
+});
+
+describe('Sandbox.justBash', () => {
+  it('shares one confined workspace and survives concurrent commands', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'teno-'));
+    const results = await Effect.runPromise(
+      Effect.gen(function* () {
+        const sandbox = yield* Sandbox;
+        yield* Effect.all(
+          Array.from({ length: 12 }, (_, i) => sandbox.exec(`echo line-${i} >> /notes/log.txt`)),
+          { concurrency: 'unbounded' },
+        );
+        return {
+          lines: yield* sandbox.exec('wc -l < /notes/log.txt'),
+          escape: yield* sandbox.exec('cat /../../etc/hosts'),
+          json: yield* sandbox.exec(`echo '{"a":{"b":7}}' | jq .a.b`),
+        };
+      }).pipe(Effect.provide(Sandbox.justBash), Effect.provide(config({ TENO_HOME: home }))),
+    );
+    expect(results.lines.stdout.trim()).toBe('12');
+    expect(results.escape.exitCode).not.toBe(0);
+    expect(results.json.stdout.trim()).toBe('7');
+    expect(readFileSync(join(home, 'notes', 'log.txt'), 'utf8').split('\n')).toHaveLength(13);
+  });
+});
+
+/** A model that replays scripted rounds of stream parts, recording the prompts it was given. */
+const scripted = (rounds: ReadonlyArray<ReadonlyArray<Response.StreamPartEncoded>>) => {
+  const prompts: string[] = [];
+  let round = 0;
+  const layer = Layer.effect(
+    LanguageModel.LanguageModel,
+    LanguageModel.make({
+      generateText: () => Effect.succeed([]),
+      streamText: ({ prompt }) => {
+        prompts.push(JSON.stringify(prompt.content.at(-1)));
+        return Stream.fromIterable(rounds[round++] ?? [finish('stop')]);
+      },
+    }),
+  );
+  return { layer, prompts };
+};
+const finish = (reason: 'stop' | 'tool-calls'): Response.StreamPartEncoded => ({
+  type: 'finish',
+  reason,
+  usage: {
+    inputTokens: { uncached: 1, total: 1, cacheRead: 0, cacheWrite: 0 },
+    outputTokens: { total: 1, text: 1, reasoning: 0 },
+  },
+});
+const call = (id: string, name: string, params: object): Response.StreamPartEncoded[] => {
+  const json = JSON.stringify(params);
+  const mid = Math.ceil(json.length / 2);
+  return [
+    { type: 'tool-params-start', id, name },
+    { type: 'tool-params-delta', id, delta: json.slice(0, mid) },
+    { type: 'tool-params-delta', id, delta: json.slice(mid) },
+    { type: 'tool-params-end', id },
+    { type: 'tool-call', id, name, params },
+    finish('tool-calls'),
+  ];
+};
+
+describe('AgentRuntime', () => {
+  const stack = (model: Layer.Layer<LanguageModel.LanguageModel>, home: string, heard: string[]) =>
+    AgentRuntime.pipe(
+      Layer.provideMerge(Speaker.layer),
+      Layer.provideMerge(
+        Layer.mergeAll(
+          publishing(Inbox.memory),
+          Floor.layer,
+          Sandbox.justBash,
+          Gates.heuristic,
+          Layer.succeed(
+            TextToSpeech,
+            TextToSpeech.of({ synthesize: (t) => Effect.succeed(new TextEncoder().encode(t)) }),
+          ),
+          Layer.succeed(
+            VoiceOutput,
+            VoiceOutput.of({
+              play: (_s, clip) =>
+                Effect.sync(() => void heard.push(new TextDecoder().decode(clip))),
+              stop: () => Effect.void,
+              isPlaying: () => false,
+            }),
+          ),
+        ),
+      ),
+      Layer.provideMerge(InboxFeed.layer),
+      Layer.provide(model),
+      Layer.provide(config({ TENO_HOME: home })),
+    );
+  const say = (speaker: string, text: string) =>
+    ({
+      type: 'utterance',
+      t: Date.now(),
+      speakerId: speaker,
+      speaker,
+      text,
+      voicedMs: 900,
+    }) as const;
+
+  it('wakes the speaker only for lines that pass the gate, and speaks its respond call', async () => {
+    const heard: string[] = [];
+    const model = scripted([
+      call('c1', 'respond', { sessionId: 's', text: 'It is noon. Anything else?' }),
+      [finish('stop')],
+    ]);
+    const events = await Effect.runPromise(
+      Effect.gen(function* () {
+        const inbox = yield* Inbox;
+        yield* Effect.sleep('20 millis'); // let the runtime subscribe
+        yield* inbox.append('s', say('Alex', 'did you feed the dog'));
+        yield* Effect.sleep('60 millis');
+        expect(model.prompts).toEqual([]);
+        yield* inbox.append('s', say('Sam', 'Teno, what time is it?'));
+        yield* Effect.sleep('200 millis');
+        return yield* inbox.read('s');
+      }).pipe(Effect.provide(stack(model.layer, mkdtempSync(join(tmpdir(), 'teno-')), heard))),
+    );
+    expect(heard).toEqual(['It is noon.', 'Anything else?']);
+    expect(events.at(-1)).toMatchObject({ type: 'said', text: 'It is noon. Anything else?' });
+    // The wake carried both unseen lines, and the tool result told the model what was heard.
+    expect(model.prompts[0]).toContain('did you feed the dog');
+    expect(model.prompts[0]).toContain('what time is it');
+    expect(model.prompts[1]).toContain('Spoken: \\"It is noon. Anything else?\\"');
+  });
+
+  it('gives the speaker a shell over the shared workspace', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'teno-'));
+    const model = scripted([
+      call('c1', 'bash', { command: 'echo remembered > /notes/a.md && cat /notes/a.md' }),
+      [finish('stop')],
+    ]);
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* Effect.sleep('20 millis');
+        yield* (yield* Inbox).append('s', say('Sam', 'Teno, remember this'));
+        yield* Effect.sleep('200 millis');
+      }).pipe(Effect.provide(stack(model.layer, home, []))),
+    );
+    expect(readFileSync(join(home, 'notes', 'a.md'), 'utf8').trim()).toBe('remembered');
+    expect(model.prompts[1]).toContain('remembered');
+  });
+});

@@ -1,0 +1,14 @@
+[project]
+name = "teno-tts"
+version = "0.0.0"
+description = "fiato TTS behind an OpenAI-style /v1/audio/speech endpoint"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "dizione @ git+https://github.com/n4ze3m/dizione@8cd889e4de7be6bd1dd2e6891344a0729fa14dd4",
+  "fastapi==0.121.2",
+  "uvicorn==0.38.0",
+  "onnxruntime==1.23.2",
+  "numpy==2.3.4",
+  "soundfile==0.13.1",
+  "huggingface-hub==1.1.4",
+]

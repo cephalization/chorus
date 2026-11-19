@@ -1,0 +1,22 @@
+{
+  "name": "@teno/app",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --env-file-if-exists=../../.env --watch src/index.ts",
+    "start": "node src/index.ts"
+  },
+  "dependencies": {
+    "@effect/platform-node": "catalog:",
+    "@teno/agent": "workspace:*",
+    "@teno/conversations": "workspace:*",
+    "@teno/core": "workspace:*",
+    "@teno/host-discord": "workspace:*",
+    "@teno/speech": "workspace:*",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:"
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "name": "@teno/agent",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@effect/ai-openai-compat": "catalog:",
+    "@effect/ai-typesafe": "catalog:",
+    "@teno/conversations": "workspace:*",
+    "@teno/core": "workspace:*",
+    "@teno/speech": "workspace:*",
+    "effect": "catalog:",
+    "just-bash": "3.6.1"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:"
+  }
+}

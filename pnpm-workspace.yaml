@@ -1,0 +1,24 @@
+packages:
+  - apps/*
+  - packages/*
+
+catalogMode: prefer
+
+catalog:
+  '@effect/ai-openai-compat': 4.1.4
+  '@effect/ai-typesafe': 4.1.4
+  '@effect/platform-node': 4.1.4
+  '@types/node': 26.6.6
+  dfx: 1.1.1
+  effect: 4.1.4
+  typescript: 7.0.2
+  vite-plus: 1.6.0
+
+overrides:
+  vite: npm:@voidzero-dev/vite-plus-core@1.6.0
+  vitest: 5.1.0
+
+# Optional native compression for just-bash's archive commands; the pure-JS paths are enough.
+allowBuilds:
+  '@mongodb-js/zstd': false
+  node-liblzma: false

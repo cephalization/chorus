@@ -1,0 +1,217 @@
+import { Speaker, type SayResult } from '@teno/conversations';
+import type { VoiceOutputError } from '@teno/core';
+import type { UpstreamError } from '@teno/speech';
+import { Cause, Effect, Fiber, Queue, Ref, Semaphore, Stream } from 'effect';
+import { type AiError, Chat, LanguageModel, Prompt, type Response, type Toolkit } from 'effect/ai';
+import { stringFields } from './json-fields.ts';
+import { Sandbox } from './sandbox.ts';
+import { SpeakerTools, WorkerTools } from './tools.ts';
+
+export type WakeOptions = {
+  /** Hold the first spoken word at least this long (the speaker may still be mid-thought). */
+  readonly waitMs?: number | undefined;
+};
+
+export type Agent = {
+  readonly name: string;
+  /** Give the agent one turn. Turns of one agent run one at a time, in order. */
+  readonly wake: (message: string, options?: WakeOptions) => Effect.Effect<void>;
+};
+
+type AgentOptions = {
+  readonly name: string;
+  readonly system: string;
+  /** Model rounds per wake: each round may call tools and read their results. */
+  readonly maxSteps: number;
+  /** Start over (keeping the system prompt) once the monologue passes this many messages. */
+  readonly maxHistory: number;
+};
+
+const describeSay = (r: SayResult) =>
+  r.yieldedTo !== undefined
+    ? `Not spoken: ${r.yieldedTo} took the floor before your first word.`
+    : r.interrupted
+      ? `Interrupted. Only this was heard: "${r.spoken}"`
+      : r.spoken
+        ? `Spoken: "${r.spoken}"`
+        : 'Nothing speakable in that text.';
+
+/** One streamed `respond` call: its text is spoken while the model is still writing it. */
+type Speech = {
+  readonly text: Queue.Queue<string, Cause.Done>;
+  sessionId: string;
+  ready: boolean;
+  fiber?: Fiber.Fiber<SayResult, UpstreamError | VoiceOutputError>;
+};
+
+const makeLoop = Effect.fnUntraced(function* (options: AgentOptions) {
+  const model = yield* LanguageModel.LanguageModel;
+  const turns = yield* Semaphore.make(1);
+  const fresh = Chat.fromPrompt([{ role: 'system', content: options.system }]);
+  const chat = yield* Ref.make(yield* fresh);
+
+  const run = (
+    message: string,
+    toolkit: Toolkit.WithHandler<any>,
+    onPart: (part: Response.StreamPart<any>) => Effect.Effect<void>,
+  ) =>
+    turns.withPermit(
+      Effect.gen(function* () {
+        let current = yield* Ref.get(chat);
+        if ((yield* Ref.get(current.history)).content.length > options.maxHistory) {
+          current = yield* fresh;
+          yield* Ref.set(chat, current);
+          message = `(Your earlier monologue was cleared to save space; rely on the files.)\n\n${message}`;
+        }
+        const before = yield* Ref.get(current.history);
+        // The toolkit's handlers are already bound, so the model is the only requirement left.
+        const round = current
+          .streamText({ prompt: message, toolkit, maxSteps: options.maxSteps })
+          .pipe(Stream.runForEach(onPart)) as Effect.Effect<
+          void,
+          AiError.AiError,
+          LanguageModel.LanguageModel
+        >;
+        yield* round.pipe(
+          Effect.provideService(LanguageModel.LanguageModel, model),
+          // A cut-off turn would leave a half-written round behind: rewind, and say what happened.
+          Effect.onInterrupt(() =>
+            Ref.set(
+              current.history,
+              Prompt.concat(
+                before,
+                Prompt.make(
+                  `${message}\n\n(This turn was cut off before you finished: the conversation moved on.)`,
+                ),
+              ),
+            ),
+          ),
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.interrupt
+              : Effect.logWarning(`agent ${options.name} turn failed`, Cause.squash(cause)),
+          ),
+          Effect.withSpan(`agent.${options.name}`, {
+            attributes: { 'openinference.span.kind': 'AGENT', 'input.value': message },
+          }),
+        );
+      }),
+    );
+  return { run };
+});
+
+const shell = (sandbox: Sandbox['Service']) => (params: { readonly command: string }) =>
+  Effect.map(sandbox.exec(params.command), (r) =>
+    [r.stdout, r.stderr && `stderr: ${r.stderr}`, r.exitCode ? `exit code ${r.exitCode}` : '']
+      .filter(Boolean)
+      .join('\n'),
+  );
+
+/**
+ * The speaker: the only agent with a voice. As the model streams a `respond` call, the text
+ * argument is piped straight into the Speaker, so the first sentence is heard while the rest is
+ * still being generated. The tool's result tells the model what was actually said.
+ */
+export const makeSpeakerAgent = Effect.fnUntraced(function* (options: AgentOptions) {
+  const speaker = yield* Speaker;
+  const sandbox = yield* Sandbox;
+  const loop = yield* makeLoop(options);
+  const speeches = new Map<string, Speech>();
+  let waitMs: number | undefined;
+
+  const begin = (speech: Speech) =>
+    Effect.gen(function* () {
+      if (!speech.ready || speech.fiber) return;
+      const wait = waitMs;
+      waitMs = undefined; // only the first words of a turn wait
+      speech.fiber = yield* Effect.forkChild(
+        speaker.say(speech.sessionId, Stream.fromQueue(speech.text), { waitMs: wait }),
+      );
+    });
+
+  const onPart = (part: Response.StreamPart<any>) =>
+    Effect.suspend(() => {
+      if (part.type === 'tool-params-start' && part.name === 'respond') {
+        return Effect.map(Queue.unbounded<string, Cause.Done>(), (text) => {
+          const speech: Speech = { text, sessionId: '', ready: false };
+          const read = stringFields({
+            onChunk: (field, chunk) => {
+              if (field === 'sessionId') speech.sessionId += chunk;
+              else if (field === 'text') Queue.offerUnsafe(text, chunk);
+            },
+            onEnd: (field) => {
+              if (field === 'sessionId') speech.ready = true;
+              else if (field === 'text') Queue.endUnsafe(text);
+            },
+          });
+          speeches.set(part.id, Object.assign(speech, { read }));
+        });
+      }
+      const speech = speeches.get((part as { id?: string }).id ?? '') as
+        | (Speech & { read: (fragment: string) => void })
+        | undefined;
+      if (!speech) return Effect.void;
+      if (part.type === 'tool-params-delta') {
+        speech.read(part.delta);
+        return begin(speech);
+      }
+      if (part.type === 'tool-params-end') Queue.endUnsafe(speech.text);
+      return Effect.void;
+    });
+
+  const toolkit = yield* SpeakerTools.pipe(
+    Effect.provide(
+      SpeakerTools.toLayer({
+        bash: shell(sandbox),
+        respond: (params, context) =>
+          Effect.suspend(() => {
+            const speech = speeches.get(context.toolCallId ?? '');
+            speeches.delete(context.toolCallId ?? '');
+            if (speech?.fiber) {
+              Queue.endUnsafe(speech.text);
+              return Fiber.join(speech.fiber);
+            }
+            // The provider did not stream the arguments: say the finished text.
+            const wait = waitMs;
+            waitMs = undefined;
+            return speaker.say(params.sessionId, params.text, { waitMs: wait });
+          }).pipe(
+            Effect.map(describeSay),
+            Effect.catch((error) => Effect.succeed(`Could not speak: ${error.reason}`)),
+          ),
+      }),
+    ),
+  );
+
+  return {
+    name: options.name,
+    wake: (message: string, wake?: WakeOptions) =>
+      Effect.suspend(() => {
+        waitMs = wake?.waitMs;
+        return loop.run(message, toolkit, onPart);
+      }).pipe(Effect.ensuring(Effect.sync(() => speeches.clear()))),
+  } satisfies Agent;
+});
+
+/** The background worker: no voice, a shell, and a way to hand results to the speaker. */
+export const makeWorkerAgent = Effect.fnUntraced(function* (
+  options: AgentOptions & {
+    readonly handoff: (sessionId: string, summary: string) => Effect.Effect<void>;
+  },
+) {
+  const sandbox = yield* Sandbox;
+  const loop = yield* makeLoop(options);
+  const toolkit = yield* WorkerTools.pipe(
+    Effect.provide(
+      WorkerTools.toLayer({
+        bash: shell(sandbox),
+        handoff: ({ sessionId, summary }) =>
+          Effect.as(options.handoff(sessionId, summary), 'The speaker has been told.'),
+      }),
+    ),
+  );
+  return {
+    name: options.name,
+    wake: (message) => loop.run(message, toolkit, () => Effect.void),
+  } satisfies Agent;
+});

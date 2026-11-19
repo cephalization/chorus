@@ -1,0 +1,16 @@
+{
+  "name": "@teno/speech",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "prism-media": "1.3.5"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "name": "teno",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "ready": "vp check && vp test",
+    "dev": "vp run @teno/app#dev",
+    "start": "vp run @teno/app#start",
+    "register:guild": "vp run @teno/host-discord#register:guild"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "engines": {
+    "node": "26.13.1"
+  },
+  "packageManager": "pnpm@12.21.0"
+}

@@ -1,0 +1,74 @@
+# The whole stack on one machine: `cp .env.example .env`, fill in the Discord token, then
+# `docker compose up --build`. Nothing here needs a public port: Discord is outbound-only.
+#
+# Every service is a seam. Point STT_URL / TTS_URL at hosted OpenAI-compatible endpoints and
+# drop the matching service; the runtime does not care where they live.
+services:
+  teno:
+    build: .
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      TENO_HOME: /data
+      STT_URL: ${STT_URL:-http://stt:5092/v1}
+      TTS_URL: ${TTS_URL:-http://tts:8000/v1}
+      PORT: '8080'
+    volumes:
+      - teno-data:/data
+    depends_on:
+      stt:
+        condition: service_started
+      tts:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:8080/readyz').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+    stop_grace_period: 10s
+    restart: unless-stopped
+
+  # Speech to text: Parakeet behind an OpenAI-style /v1/audio/transcriptions.
+  stt:
+    image: ghcr.io/achetronic/parakeet:0.11.0-int8
+    restart: unless-stopped
+
+  # Text to speech: fiato (ONNX, CPU) behind an OpenAI-style /v1/audio/speech.
+  tts:
+    build: services/tts
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'python',
+          '-c',
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')",
+        ]
+      interval: 15s
+      timeout: 5s
+      start_period: 60s
+    restart: unless-stopped
+
+  # Optional traces: `docker compose --profile tracing up`, then set
+  # PHOENIX_COLLECTOR_ENDPOINT=http://phoenix:6006 in .env and open http://localhost:6006.
+  phoenix:
+    profiles: [tracing]
+    image: arizephoenix/phoenix:latest
+    ports:
+      - '6006:6006'
+    volumes:
+      - phoenix-data:/mnt/data
+    environment:
+      PHOENIX_WORKING_DIR: /mnt/data
+    restart: unless-stopped
+
+volumes:
+  teno-data:
+  phoenix-data:
