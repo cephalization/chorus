@@ -6,9 +6,6 @@
   "exports": {
     ".": "./src/index.ts"
   },
-  "scripts": {
-    "register:guild": "node --env-file-if-exists=../../.env src/register-guild.ts"
-  },
   "dependencies": {
     "@discordjs/voice": "0.19.2",
     "@effect/platform-node": "catalog:",

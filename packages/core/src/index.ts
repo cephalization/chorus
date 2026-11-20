@@ -151,3 +151,106 @@ export const compose = (...parts: ReadonlyArray<Partial<Handlers>>): Handlers =>
     onParticipantLeave: all('onParticipantLeave'),
   };
 };
+
+/**
+ * What the runtime is doing, for whoever is watching (an operations console, a test). Unlike
+ * the conversation inbox this is not a record: it is live, lossy, and may carry content.
+ * `t` is epoch milliseconds.
+ */
+export type ActivityEvent =
+  | {
+      /** A cheap gate judged one line: the probabilities it returned and what was decided. */
+      readonly type: 'gate';
+      readonly t: number;
+      readonly sessionId: string;
+      readonly gate: 'turn' | 'overlap';
+      readonly decision: string;
+      readonly ms: number;
+      readonly speaker: string;
+      readonly text: string;
+      readonly verdict: Readonly<Record<string, number>>;
+    }
+  | {
+      readonly type: 'agent_wake';
+      readonly t: number;
+      readonly agent: string;
+      readonly turn: string;
+      readonly message: string;
+    }
+  | {
+      /** Model output as it streams: the agent's monologue. */
+      readonly type: 'agent_text';
+      readonly t: number;
+      readonly agent: string;
+      readonly turn: string;
+      readonly kind: 'text' | 'reasoning';
+      readonly delta: string;
+    }
+  | {
+      readonly type: 'agent_tool_call';
+      readonly t: number;
+      readonly agent: string;
+      readonly turn: string;
+      readonly id: string;
+      readonly name: string;
+      readonly params: unknown;
+    }
+  | {
+      readonly type: 'agent_tool_result';
+      readonly t: number;
+      readonly agent: string;
+      readonly turn: string;
+      readonly id: string;
+      readonly name: string;
+      readonly result: string;
+      readonly failed: boolean;
+    }
+  | {
+      /** One model round finished. */
+      readonly type: 'agent_usage';
+      readonly t: number;
+      readonly agent: string;
+      readonly turn: string;
+      readonly inputTokens: number;
+      readonly outputTokens: number;
+    }
+  | {
+      readonly type: 'agent_done';
+      readonly t: number;
+      readonly agent: string;
+      readonly turn: string;
+      readonly outcome: 'done' | 'interrupted' | 'failed';
+      readonly ms: number;
+      readonly error?: string | undefined;
+    }
+  | {
+      /** One call to a speech service. */
+      readonly type: 'speech';
+      readonly t: number;
+      readonly kind: 'stt' | 'tts';
+      readonly ms: number;
+      readonly ok: boolean;
+    }
+  | {
+      /** A sentence started playing in a session. */
+      readonly type: 'speaking';
+      readonly t: number;
+      readonly sessionId: string;
+      readonly text: string;
+    }
+  | {
+      /** Captured audio that was dropped before the inbox (not speech, filler, or echo). */
+      readonly type: 'noise';
+      readonly t: number;
+      readonly sessionId: string;
+      readonly reason: string;
+    };
+
+/**
+ * Where activity goes. Emitting is synchronous and never fails; with nothing provided it goes
+ * nowhere, so instrumented code needs no observer to run.
+ */
+export const Activity = Context.Reference<{ readonly emit: (event: ActivityEvent) => void }>(
+  '@teno/core/Activity',
+  { defaultValue: () => ({ emit: () => {} }) },
+);

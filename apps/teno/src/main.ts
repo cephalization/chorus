@@ -1,6 +1,7 @@
 import { AgentRuntime, GatesLive, LanguageModelLive, Sandbox } from '@teno/agent';
 import { ConversationsLive, Inbox, InboxFeed, publishing } from '@teno/conversations';
-import { DiscordHost } from '@teno/host-discord';
+import { DiscordHost, discordCounters } from '@teno/host-discord';
+import { Ops } from '@teno/ops';
 import { PhoenixTracing, SpeechSelfCheck, SpeechToText, TextToSpeech } from '@teno/speech';
 import { Config, Effect, Layer, Option } from 'effect';
 
@@ -13,6 +14,7 @@ import { Config, Effect, Layer, Option } from 'effect';
  *   sandbox   the workspace the agents share        just-bash over TENO_HOME
  *   gates     cheap checks before waking an agent   TypeSafe Jev (heuristics without a key)
  *   model     what the agents think with            any OpenAI-compatible chat endpoint
+ *   ops       what you can watch                    the operations API behind the console
  */
 const Speech = Layer.mergeAll(SpeechToText.openAiCompatible, TextToSpeech.openAiCompatible);
 
@@ -34,10 +36,13 @@ const Agents = Layer.unwrap(
 const Conversations = Layer.mergeAll(Agents, SpeechSelfCheck).pipe(
   Layer.provideMerge(ConversationsLive),
   Layer.provide([Speech, publishing(Inbox.files), PhoenixTracing]),
-  Layer.provide(InboxFeed.layer),
 );
 
-export const app = DiscordHost.layer.pipe(
+export const app = Layer.mergeAll(
+  DiscordHost.layer,
+  Ops.server({ counters: () => discordCounters }),
+).pipe(
   Layer.provideMerge(Conversations),
   Layer.provideMerge(DiscordHost.output),
+  Layer.provide([InboxFeed.layer, Ops.activity]),
 );

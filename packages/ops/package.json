@@ -1,0 +1,22 @@
+{
+  "name": "@teno/ops",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./state": "./src/state.ts"
+  },
+  "scripts": {
+    "simulate": "node scripts/simulate.ts"
+  },
+  "dependencies": {
+    "@teno/conversations": "workspace:*",
+    "@teno/core": "workspace:*",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/platform-node": "catalog:",
+    "@types/node": "catalog:"
+  }
+}

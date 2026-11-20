@@ -6,12 +6,14 @@ FROM ghcr.io/voidzero-dev/vite-plus:1.6.0 AS deps
 WORKDIR /app
 COPY --chown=vp:vp package.json pnpm-lock.yaml pnpm-workspace.yaml .node-version ./
 COPY --chown=vp:vp apps/teno/package.json apps/teno/
+COPY --chown=vp:vp apps/console/package.json apps/console/
 COPY --chown=vp:vp packages/agent/package.json packages/agent/
 COPY --chown=vp:vp packages/core/package.json packages/core/
 COPY --chown=vp:vp packages/speech/package.json packages/speech/
 COPY --chown=vp:vp packages/conversations/package.json packages/conversations/
 COPY --chown=vp:vp packages/host-discord/package.json packages/host-discord/
-RUN vp install --frozen-lockfile --prod
+COPY --chown=vp:vp packages/ops/package.json packages/ops/
+RUN vp install --frozen-lockfile --prod --filter @teno/app...
 RUN cp "$(vp env which node | head -1)" /tmp/node
 
 # --- runtime: slim glibc image with just node, prod deps, and sources ---
@@ -29,6 +31,7 @@ COPY packages/core/src packages/core/src
 COPY packages/speech/src packages/speech/src
 COPY packages/conversations/src packages/conversations/src
 COPY packages/host-discord/src packages/host-discord/src
+COPY packages/ops/src packages/ops/src
 # Fail the image build if the DAVE native binding can't load on this platform.
 RUN cd packages/host-discord && node -e "import('@discordjs/voice').then(v => { const r = v.generateDependencyReport(); console.log(r); if (/davey: not found/.test(r)) process.exit(1); })"
 USER nobody

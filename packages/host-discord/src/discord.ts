@@ -1,5 +1,5 @@
 import { NodeHttpClient, NodeSocket } from '@effect/platform-node';
-import { Discord, DiscordConfig } from 'dfx';
+import { Discord, DiscordConfig, DiscordRESTMemoryLive } from 'dfx';
 import { DiscordLive } from 'dfx/gateway';
 import { Effect, Layer } from 'effect';
 import { BotConfig } from './config.ts';
@@ -25,4 +25,9 @@ export const DiscordLayer = DiscordLive.pipe(
     NodeHttpClient.layerUndici,
     NodeSocket.layerWebSocketConstructor,
   ]),
+);
+
+/** REST only, no gateway connection: for checks that must finish before the gateway starts. */
+export const DiscordRestOnly = DiscordRESTMemoryLive.pipe(
+  Layer.provide([DiscordConfigLive, NodeHttpClient.layerUndici]),
 );

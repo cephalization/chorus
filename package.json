@@ -6,8 +6,7 @@
   "scripts": {
     "ready": "vp check && vp test",
     "dev": "vp run @teno/app#dev",
-    "start": "vp run @teno/app#start",
-    "register:guild": "vp run @teno/host-discord#register:guild"
+    "start": "vp run @teno/app#start"
   },
   "devDependencies": {
     "@types/node": "catalog:",

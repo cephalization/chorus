@@ -14,6 +14,7 @@ services:
       STT_URL: ${STT_URL:-http://stt:5092/v1}
       TTS_URL: ${TTS_URL:-http://tts:8000/v1}
       PORT: '8080'
+      OPS_PORT: '8090'
     volumes:
       - teno-data:/data
     depends_on:
@@ -33,6 +34,20 @@ services:
       timeout: 5s
       start_period: 30s
     stop_grace_period: 10s
+    restart: unless-stopped
+
+  # The operations console: live sessions, the agents' monologue, gate decisions, files and
+  # metrics, at http://localhost:3000. It has no login and shows everything the agents hear
+  # and write, so it is published on this machine only; put your own auth in front of it
+  # before exposing it anywhere else.
+  console:
+    build:
+      context: .
+      dockerfile: apps/console/Dockerfile
+    environment:
+      OPS_URL: http://teno:8090
+    ports:
+      - '127.0.0.1:${CONSOLE_PORT:-3000}:80'
     restart: unless-stopped
 
   # Speech to text: Parakeet behind an OpenAI-style /v1/audio/transcriptions.

@@ -10,7 +10,7 @@ import { Sessions } from './sessions.ts';
 
 const GUILD_ONLY = [Discord.InteractionContextType.GUILD];
 
-/** Registered explicitly via `pnpm register:guild`, never on reconnect. */
+/** Registered per server by `RegisterCommands` as the gateway announces each one. */
 export const commandDefinitions = [
   { name: 'join', description: 'Join your current voice channel', contexts: GUILD_ONLY },
   { name: 'leave', description: 'Leave the voice channel', contexts: GUILD_ONLY },

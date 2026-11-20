@@ -35,39 +35,40 @@ whole deployment is composed in one file: [`apps/teno/src/main.ts`](./apps/teno/
 | Agent model   | Effect's `LanguageModel`                              | Any OpenAI-compatible chat endpoint                        | `LLM_*`, or another provider's layer                    |
 | Sandbox       | `Sandbox` (`@teno/agent`)                             | just-bash over `TENO_HOME`, no network                     | Another layer (a container, a microVM)                  |
 | Tracing       | `PhoenixTracing` (`@teno/speech`)                     | Off; OpenInference spans over OTLP when configured         | `PHOENIX_COLLECTOR_ENDPOINT`                            |
+| Operations    | `Activity` (`@teno/core`), `Ops` (`@teno/ops`)        | An HTTP API on `OPS_PORT` and the [console](#console)      | Another `Activity` layer; or leave `OPS_PORT` unset     |
 
 ## Layout
 
 ```text
 apps/teno/               # the deployment: one Layer graph, composed in src/main.ts
+apps/console/            # the operations console (React, Tailwind, shadcn/ui), its own container
 packages/core/           # host-agnostic contracts: SessionRef, Hooks, VoiceOutput
 packages/speech/         # SpeechToText, TextToSpeech, Ogg Opus muxer, boot self-check, tracing
 packages/conversations/  # Listener (ears), Speaker (mouth), Inbox, Floor (who is talking)
 packages/agent/          # gates, sandbox, the speaker and worker agents, and what wakes them
 packages/host-discord/   # Discord: gateway, slash commands, voice sessions, consent, autojoin
+packages/ops/            # the operations API: live state, events, and the agents' files
 services/tts/            # fiato TTS (Python, ONNX) behind /v1/audio/speech
-docker-compose.yml       # teno + stt + tts (+ phoenix with --profile tracing)
+docker-compose.yml       # teno + console + stt + tts (+ phoenix with --profile tracing)
 docs/historical-analysis.md  # the original Teno analysis this rebuild started from
 ```
 
 ## Run it
 
 ```sh
-cp .env.example .env          # DISCORD_TOKEN, DISCORD_APPLICATION_ID, VOICE_CAPTURE=true
+cp .env.example .env          # DISCORD_TOKEN, VOICE_CAPTURE=true
                               # plus LLM_API_KEY and TYPESAFE_API_KEY for the agents
-docker compose up --build     # teno, stt (Parakeet) and tts (fiato); the first build downloads models
+docker compose up --build     # teno, console, stt (Parakeet) and tts (fiato); the first build downloads models
 ```
+
+Then open the [console](#console) at <http://localhost:3000>.
 
 Nothing needs a public port: Discord voice is outbound WebSocket and UDP. Conversations are
 written to the `teno-data` volume at `/data/conversations/`. On boot, teno synthesizes a line
 and transcribes it back, and logs `speech pipeline ok` when both speech services work.
 
-Register the slash commands once per server (and again whenever their definitions change).
-This uses `DISCORD_GUILD_ID` from `.env`:
-
-```sh
-docker compose run --rm --no-deps teno node packages/host-discord/src/register-guild.ts
-```
+Slash commands register themselves on boot in every server the bot is in (and when it is
+invited to a new one), so there is nothing to run by hand.
 
 Then in Discord: join a voice channel and run `/join`. Everyone in the call is heard by
 default; anyone can opt out with `/consent enabled:false`.
@@ -219,6 +220,43 @@ says with timings, and dumps the conversation file and any notes the worker wrot
 - Agents cannot yet leave a session. They see occupancy only as a count on each utterance.
 - just-bash never settles concurrent writes through its disk-backed filesystem, so sandbox
   commands run one at a time across all agents.
+
+## Console
+
+`docker compose up` also starts the operations console at <http://localhost:3000>
+(`CONSOLE_PORT` changes the port). It is a separate container that only talks to teno's
+operations API, and everything in it updates live:
+
+| Page     | What it shows                                                                                    |
+| -------- | ------------------------------------------------------------------------------------------------ |
+| Overview | Live rooms with their transcripts, headline latencies, agent status, the activity feed           |
+| Sessions | Every conversation, live or from disk, with the gate's verdict on each line ("why")              |
+| Agents   | Each agent's monologue turn by turn: what woke it, what it thought, its tool calls, tokens       |
+| Gates    | Every gate decision with its probabilities, the reply/maybe/ignore split, gate latency           |
+| Files    | The workspace under `TENO_HOME`: a file tree, a viewer, and what changed since you opened a file |
+| System   | CPU, memory, event loop delay, speech and agent latencies, counters, deployment settings         |
+
+How it gets its data: the runtime emits `Activity` events (gate verdicts, agent turns, tool
+calls, speech timings). `Ops.activity` folds them, together with the conversation feed, into
+one state object with a plain reducer (`packages/ops/src/state.ts`). `Ops.server` serves that
+state on `OPS_PORT` as a snapshot followed by server-sent events, and the console folds the
+same events with the same reducer. The state lives in memory and starts empty on each boot;
+conversations and files are read from disk.
+
+**The console and the operations API have no login**, and they show everything the agents
+hear, say and write. Compose publishes the console on `127.0.0.1` only and does not publish
+the API at all. Put your own authentication in front before exposing either.
+
+To work on the console without a voice host or any keys, run it against a made-up room:
+
+```sh
+node packages/ops/scripts/simulate.ts        # the operations API on :8090, with fake traffic
+vp run @teno/console#dev                     # the console on http://localhost:3000
+```
+
+The console uses [`@pierre/trees`](https://trees.software/) for the file tree,
+[`@pierre/diffs`](https://diffs.com/) for files and diffs, and
+[`@pierre/words`](https://diffs.com/words) for streaming Markdown.
 
 ## Discord host
 

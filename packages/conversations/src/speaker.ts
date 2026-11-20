@@ -1,4 +1,4 @@
-import { VoiceOutput, type VoiceOutputError } from '@teno/core';
+import { Activity, VoiceOutput, type VoiceOutputError } from '@teno/core';
 import { OI, TextToSpeech, kind, type SpeechOptions, type UpstreamError } from '@teno/speech';
 import {
   Cause,
@@ -69,6 +69,7 @@ export class Speaker extends Context.Service<
       const output = yield* VoiceOutput;
       const inbox = yield* Inbox;
       const floor = yield* Floor;
+      const activity = yield* Activity;
       // Captured so spans don't depend on the caller's tracer (hosts run without one).
       const tracer = yield* Effect.tracer;
       const speaking = yield* FiberMap.make<string>();
@@ -122,7 +123,23 @@ export class Speaker extends Context.Service<
             Stream.map(speakable),
             Stream.filter(hasWords),
             Stream.mapEffect(
-              (s) => Effect.map(tts.synthesize(s, options), (audio) => [s, audio] as const),
+              (s) => {
+                const began = Date.now();
+                return tts.synthesize(s, options).pipe(
+                  Effect.onExit((exit) =>
+                    Effect.sync(() =>
+                      activity.emit({
+                        type: 'speech',
+                        t: Date.now(),
+                        kind: 'tts',
+                        ms: Date.now() - began,
+                        ok: exit._tag === 'Success',
+                      }),
+                    ),
+                  ),
+                  Effect.map((audio) => [s, audio] as const),
+                );
+              },
               { concurrency: 2 },
             ),
           );
@@ -135,6 +152,7 @@ export class Speaker extends Context.Service<
               progress.spoken.push(text);
               floor.setSaying(sessionId, text);
               floor.noteSaid(sessionId, text);
+              activity.emit({ type: 'speaking', t: Date.now(), sessionId, text });
               yield* play(sessionId, text, audio);
             }),
           ).pipe(

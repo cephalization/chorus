@@ -1,4 +1,4 @@
-import type { Handlers, VoiceInput } from '@teno/core';
+import { Activity, type Handlers, type VoiceInput } from '@teno/core';
 import { SpeechToText, muxOggOpus, opusPacketSamples } from '@teno/speech';
 import { Cause, Effect, Stream } from 'effect';
 import { conversationConfig } from './config.ts';
@@ -18,6 +18,7 @@ export const Listener = Effect.gen(function* () {
   const inbox = yield* Inbox;
   const floor = yield* Floor;
   const speaker = yield* Speaker;
+  const activity = yield* Activity;
   // Captured so spans don't depend on the caller's tracer (hosts run without one).
   const tracer = yield* Effect.tracer;
 
@@ -38,7 +39,20 @@ export const Listener = Effect.gen(function* () {
     endedAt: number,
   ) =>
     Effect.gen(function* () {
-      const text = yield* stt.transcribe(muxOggOpus(packets), 'audio/ogg');
+      const began = Date.now();
+      const text = yield* stt.transcribe(muxOggOpus(packets), 'audio/ogg').pipe(
+        Effect.onExit((exit) =>
+          Effect.sync(() =>
+            activity.emit({
+              type: 'speech',
+              t: Date.now(),
+              kind: 'stt',
+              ms: Date.now() - began,
+              ok: exit._tag === 'Success',
+            }),
+          ),
+        ),
+      );
       const noise = !hasWords(text)
         ? 'unrecognized'
         : voicedMs < cfg.fillerMaxMs && isFiller(text)
@@ -49,6 +63,7 @@ export const Listener = Effect.gen(function* () {
             : undefined;
       floor.noteClip(sessionId, speakerId, noise === undefined || noise === 'filler');
       if (noise) {
+        activity.emit({ type: 'noise', t: Date.now(), sessionId, reason: noise });
         yield* Effect.logDebug('dropped noise', { sessionId, noise, voicedMs });
         return;
       }

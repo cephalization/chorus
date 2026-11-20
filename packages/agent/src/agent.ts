@@ -1,5 +1,5 @@
 import { Speaker, type SayResult } from '@teno/conversations';
-import type { VoiceOutputError } from '@teno/core';
+import { Activity, type VoiceOutputError } from '@teno/core';
 import type { UpstreamError } from '@teno/speech';
 import { Cause, Effect, Fiber, Queue, Ref, Semaphore, Stream } from 'effect';
 import { type AiError, Chat, LanguageModel, Prompt, type Response, type Toolkit } from 'effect/ai';
@@ -46,7 +46,42 @@ type Speech = {
 
 const makeLoop = Effect.fnUntraced(function* (options: AgentOptions) {
   const model = yield* LanguageModel.LanguageModel;
+  const activity = yield* Activity;
   const turns = yield* Semaphore.make(1);
+  let turnCount = 0;
+
+  /** Mirror what the model streams into the activity feed, then pass the part on. */
+  const observe = (turn: string, part: Response.StreamPart<any>) => {
+    const at = { t: Date.now(), agent: options.name, turn };
+    if (part.type === 'text-delta' || part.type === 'reasoning-delta') {
+      const kind = part.type === 'text-delta' ? 'text' : 'reasoning';
+      activity.emit({ type: 'agent_text', ...at, kind, delta: part.delta });
+    } else if (part.type === 'tool-call') {
+      activity.emit({
+        type: 'agent_tool_call',
+        ...at,
+        id: part.id,
+        name: part.name,
+        params: part.params,
+      });
+    } else if (part.type === 'tool-result') {
+      activity.emit({
+        type: 'agent_tool_result',
+        ...at,
+        id: part.id,
+        name: part.name,
+        result: typeof part.result === 'string' ? part.result : JSON.stringify(part.result),
+        failed: part.isFailure,
+      });
+    } else if (part.type === 'finish') {
+      activity.emit({
+        type: 'agent_usage',
+        ...at,
+        inputTokens: part.usage.inputTokens.total ?? 0,
+        outputTokens: part.usage.outputTokens.total ?? 0,
+      });
+    }
+  };
   const fresh = Chat.fromPrompt([{ role: 'system', content: options.system }]);
   const chat = yield* Ref.make(yield* fresh);
 
@@ -64,14 +99,28 @@ const makeLoop = Effect.fnUntraced(function* (options: AgentOptions) {
           message = `(Your earlier monologue was cleared to save space; rely on the files.)\n\n${message}`;
         }
         const before = yield* Ref.get(current.history);
+        const turn = `${options.name}-${++turnCount}`;
+        const began = Date.now();
+        const done = (outcome: 'done' | 'interrupted' | 'failed', error?: string) =>
+          activity.emit({
+            type: 'agent_done',
+            t: Date.now(),
+            agent: options.name,
+            turn,
+            outcome,
+            ms: Date.now() - began,
+            error,
+          });
+        activity.emit({ type: 'agent_wake', t: began, agent: options.name, turn, message });
         // The toolkit's handlers are already bound, so the model is the only requirement left.
         const round = current
           .streamText({ prompt: message, toolkit, maxSteps: options.maxSteps })
-          .pipe(Stream.runForEach(onPart)) as Effect.Effect<
-          void,
-          AiError.AiError,
-          LanguageModel.LanguageModel
-        >;
+          .pipe(
+            Stream.runForEach((part) => {
+              observe(turn, part);
+              return onPart(part);
+            }),
+          ) as Effect.Effect<void, AiError.AiError, LanguageModel.LanguageModel>;
         yield* round.pipe(
           Effect.provideService(LanguageModel.LanguageModel, model),
           // A cut-off turn would leave a half-written round behind: rewind, and say what happened.
@@ -86,11 +135,15 @@ const makeLoop = Effect.fnUntraced(function* (options: AgentOptions) {
               ),
             ),
           ),
-          Effect.catchCause((cause) =>
-            Cause.hasInterruptsOnly(cause)
-              ? Effect.interrupt
-              : Effect.logWarning(`agent ${options.name} turn failed`, Cause.squash(cause)),
-          ),
+          Effect.tap(() => Effect.sync(() => done('done'))),
+          Effect.catchCause((cause) => {
+            if (Cause.hasInterruptsOnly(cause)) {
+              done('interrupted');
+              return Effect.interrupt;
+            }
+            done('failed', String(Cause.squash(cause)));
+            return Effect.logWarning(`agent ${options.name} turn failed`, Cause.squash(cause));
+          }),
           Effect.withSpan(`agent.${options.name}`, {
             attributes: { 'openinference.span.kind': 'AGENT', 'input.value': message },
           }),

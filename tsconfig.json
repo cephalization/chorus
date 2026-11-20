@@ -22,5 +22,6 @@
     "packages/*/spikes",
     "packages/*/scripts",
     "vite.config.ts"
-  ]
+  ],
+  "exclude": ["apps/console"]
 }

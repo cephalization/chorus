@@ -1,4 +1,5 @@
 import { Inbox, InboxFeed, Speaker, type ConversationEvent } from '@teno/conversations';
+import { Activity } from '@teno/core';
 import { Cause, Config, Effect, FiberMap, Layer, Stream } from 'effect';
 import { makeSpeakerAgent, makeWorkerAgent } from './agent.ts';
 import { Gates, addresses, decideOverlap, decideReply, type TranscriptLine } from './gates.ts';
@@ -50,6 +51,7 @@ export const AgentRuntime = Layer.effectDiscard(
     const inbox = yield* Inbox;
     const gates = yield* Gates;
     const voice = yield* Speaker;
+    const activity = yield* Activity;
     /** One pending or running speaker turn per conversation; a newer line replaces it. */
     const replies = yield* FiberMap.make<string>();
     const work = yield* FiberMap.make<string>();
@@ -132,24 +134,48 @@ export const AgentRuntime = Layer.effectDiscard(
 
         // They talked over the agent: a real interruption, or just "yeah" and side talk?
         if (voice.isSpeaking(sessionId)) {
+          const began = Date.now();
           const overlap = yield* gates.overlap({
             agent: cfg.name,
             agentSaying: voice.saying(sessionId) ?? saying.get(sessionId) ?? '',
             said: { speaker: said.speaker, text: said.text },
           });
           const action = decideOverlap(overlap);
+          activity.emit({
+            type: 'gate',
+            t: Date.now(),
+            sessionId,
+            gate: 'overlap',
+            decision: action,
+            ms: Date.now() - began,
+            speaker: said.speaker,
+            text: said.text,
+            verdict: overlap,
+          });
           yield* Effect.logInfo('overlap', { sessionId, action, ...overlap });
           if (action !== 'stop') return;
           yield* FiberMap.remove(replies, sessionId);
           yield* voice.stop(sessionId);
         }
 
+        const began = Date.now();
         const verdict = yield* gates.turn({ agent: cfg.name, transcript });
         const decision = decideReply(verdict, {
           named: addresses(cfg.name, said.text),
           engaged: Date.now() - (lastSpoke.get(sessionId) ?? 0) < cfg.engagedWindowMs,
           oneOnOne: said.oneOnOne === true,
           sameSpeaker: lastAnswered(events) === said.speakerId,
+        });
+        activity.emit({
+          type: 'gate',
+          t: Date.now(),
+          sessionId,
+          gate: 'turn',
+          decision,
+          ms: Date.now() - began,
+          speaker: said.speaker,
+          text: said.text,
+          verdict,
         });
         yield* Effect.logInfo('turn', { sessionId, decision, ...verdict });
         // Below the bar this line wakes nobody. A reply already on its way is left alone, so an

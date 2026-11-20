@@ -22,3 +22,6 @@ overrides:
 allowBuilds:
   '@mongodb-js/zstd': false
   node-liblzma: false
+
+minimumReleaseAgeExclude:
+  - lucide-react@1.76.0
