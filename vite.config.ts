@@ -9,12 +9,13 @@ export default defineConfig({
   lint: {
     plugins: ['typescript'],
     options: { typeAware: true, typeCheck: true },
-    ignorePatterns: ['**/dist/**', 'docs/**'],
+    // components/ui is shadcn's code, added by its CLI: formatted with ours, not linted.
+    ignorePatterns: ['**/dist/**', '**/build/**', 'docs/**', 'apps/console/src/components/ui/**'],
   },
   fmt: {
     singleQuote: true,
     semi: true,
     printWidth: 100,
-    ignorePatterns: ['docs/**'],
+    ignorePatterns: ['docs/**', '**/build/**'],
   },
 });

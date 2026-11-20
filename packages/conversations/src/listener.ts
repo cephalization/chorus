@@ -8,7 +8,7 @@ import { Speaker } from './speaker.ts';
 import { echoRatio, hasWords, isFiller, isSilenceFrame } from './text.ts';
 
 /**
- * The agent's ears, as host handlers: each speaker's utterance → Ogg Opus → STT → one
+ * Speech input, as host handlers: each speaker's utterance → Ogg Opus → STT → one
  * `utterance` line in the conversation's inbox. Session and participant changes are recorded
  * alongside. Noise that isn't speech never reaches the inbox.
  */
@@ -112,7 +112,7 @@ export const Listener = Effect.gen(function* () {
         const collected: Uint8Array[] = [];
         let ms = 0;
         let bargedIn = false;
-        // Publish this utterance to the floor gate while it's in progress.
+        // Publish this utterance to the floor check while it's in progress.
         const { handle, end } = floor.begin(sessionId, speakerId, speakerName);
         yield* Stream.runForEach(packets, (pkt) =>
           Effect.gen(function* () {

@@ -1,12 +1,17 @@
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { Config, Context, Effect, Layer, Semaphore } from 'effect';
+import { Config, Context, Effect, Layer, Option, Semaphore } from 'effect';
 import { Bash, ReadWriteFs } from 'just-bash';
 
 export type ExecResult = {
   readonly stdout: string;
   readonly stderr: string;
   readonly exitCode: number;
+};
+
+export type ExecOptions = {
+  /** Give up after this long; sandboxes cap it at their own maximum. */
+  readonly timeoutMs?: number | undefined;
 };
 
 const clip = (s: string, max: number) =>
@@ -21,7 +26,7 @@ export class Sandbox extends Context.Service<
   Sandbox,
   {
     /** Run a shell command. Each call is a fresh shell; only the filesystem persists. */
-    readonly exec: (command: string) => Effect.Effect<ExecResult>;
+    readonly exec: (command: string, options?: ExecOptions) => Effect.Effect<ExecResult>;
   }
 >()('@teno/agent/Sandbox') {
   /**
@@ -63,6 +68,86 @@ export class Sandbox extends Context.Service<
               Effect.withSpan('sandbox.exec', { attributes: { 'input.value': command } }),
             ),
       });
+    }),
+  );
+}
+
+/**
+ * Where the background worker runs commands. It is a separate seam from `Sandbox` because the
+ * two have different jobs: the speaker needs a shell that answers in milliseconds, the worker
+ * needs real tools (git, package managers, compilers) and the network. Both see the same files.
+ */
+export class WorkerSandbox extends Context.Service<WorkerSandbox, Sandbox['Service']>()(
+  '@teno/agent/WorkerSandbox',
+) {
+  /**
+   * A sandbox service over HTTP (`services/sandbox`): `POST <url>/exec` runs the whole command
+   * line in a real bash, in a container that shares the workspace volume and holds no secrets.
+   */
+  static readonly remote = (url: string) =>
+    Layer.effect(
+      WorkerSandbox,
+      Effect.gen(function* () {
+        const timeoutMs = yield* Config.Int('WORKER_SANDBOX_TIMEOUT_MS').pipe(
+          Config.withDefault(120_000),
+        );
+        const maxOutput = yield* Config.Int('WORKER_SANDBOX_MAX_OUTPUT').pipe(
+          Config.withDefault(16_000),
+        );
+        return WorkerSandbox.of({
+          exec: (command, options) => {
+            const limit = options?.timeoutMs ?? timeoutMs;
+            return Effect.tryPromise(async (signal) => {
+              const res = await fetch(`${url.replace(/\/$/, '')}/exec`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ command, timeoutMs: limit }),
+                // The service enforces the limit; this only covers a service that stopped answering.
+                signal: AbortSignal.any([signal, AbortSignal.timeout(limit + 15_000)]),
+              });
+              const body = (await res.json()) as Partial<ExecResult> & {
+                timedOut?: boolean;
+                error?: string;
+              };
+              if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
+              return body;
+            }).pipe(
+              Effect.map((r): ExecResult => ({
+                stdout: clip(r.stdout ?? '', maxOutput),
+                stderr: clip(
+                  r.timedOut
+                    ? `${r.stderr ?? ''}\ntimed out after ${limit} ms and was killed`
+                    : (r.stderr ?? ''),
+                  maxOutput,
+                ),
+                exitCode: r.exitCode ?? 1,
+              })),
+              Effect.catch((error) =>
+                Effect.succeed<ExecResult>({
+                  stdout: '',
+                  stderr: `sandbox: ${error.cause instanceof Error ? error.cause.message : String(error)}`,
+                  exitCode: 125,
+                }),
+              ),
+              Effect.withSpan('sandbox.exec', { attributes: { 'input.value': command } }),
+            );
+          },
+        });
+      }),
+    );
+
+  /** The worker uses the speaker's sandbox: no real tools, no network from the shell. */
+  static readonly shared = Layer.effect(WorkerSandbox, Sandbox);
+
+  /** `SANDBOX_URL` set: the sandbox service. Unset: the shared in-process shell. */
+  static readonly layer = Layer.unwrap(
+    Effect.gen(function* () {
+      const url = yield* Config.String('SANDBOX_URL').pipe(Config.option);
+      if (Option.isSome(url) && url.value) return WorkerSandbox.remote(url.value);
+      yield* Effect.logWarning(
+        'SANDBOX_URL is not set: the worker shares the in-process shell (no git, installs, or network)',
+      );
+      return WorkerSandbox.shared;
     }),
   );
 }

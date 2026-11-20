@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
-# The operations console: a static React app behind nginx, which also proxies /api to teno's
-# operations API. Build from the repository root:  docker build -f apps/console/Dockerfile .
+# The operations console: the built React app and a small Node server that also answers the
+# sync server's query requests and passes /api and /zero through. Build from the repository
+# root:  docker build -f apps/console/Dockerfile .
 
 FROM ghcr.io/voidzero-dev/vite-plus:1.6.0 AS build
 WORKDIR /app
@@ -15,12 +16,20 @@ COPY --chown=vp:vp packages/host-discord/package.json packages/host-discord/
 COPY --chown=vp:vp packages/ops/package.json packages/ops/
 RUN vp install --frozen-lockfile --filter @teno/console...
 COPY --chown=vp:vp apps/console apps/console
-# The console folds events with the same reducer as the server.
+# Row types shared with the runtime.
 COPY --chown=vp:vp packages/ops/src packages/ops/src
-RUN cd apps/console && vp build
+# The app, then the server as one file with its dependencies bundled in.
+RUN cd apps/console && vp build && vp build --ssr server/index.ts --outDir build/server
+RUN cp "$(vp env which node | head -1)" /tmp/node
 
-FROM nginx:1.29-alpine AS runtime
-ENV OPS_URL=http://teno:8090
-COPY apps/console/nginx.conf.template /etc/nginx/templates/default.conf.template
-COPY --from=build /app/apps/console/dist /usr/share/nginx/html
-EXPOSE 80
+FROM debian:bookworm-slim AS runtime
+WORKDIR /app
+ENV NODE_ENV=production PORT=3000 CONSOLE_DIST=/app/dist
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 \
+  && rm -rf /var/lib/apt/lists/* && echo '{"type":"module"}' > package.json
+COPY --from=build /tmp/node /usr/local/bin/node
+COPY --from=build /app/apps/console/dist dist
+COPY --from=build /app/apps/console/build/server/index.js server.js
+USER nobody
+EXPOSE 3000
+CMD ["node", "server.js"]

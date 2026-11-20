@@ -52,3 +52,19 @@ export const ago = (t: number, now: number) => {
 };
 
 export const percent = (value: number) => `${Math.round(value * 100)}%`;
+
+export const initials = (name: string) =>
+  name
+    .replace(/[^\p{L}\p{N}]/gu, '')
+    .slice(0, 2)
+    .toUpperCase();
+
+/** The p-th percentile (0..1) of a list, or null when it is empty. */
+export const percentile = (values: ReadonlyArray<number>, p: number): number | null => {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))]!;
+};
+
+/** A short, stable id for display: the start of a long one. */
+export const shortId = (id: string) => (id.length > 12 ? id.slice(0, 8) : id);

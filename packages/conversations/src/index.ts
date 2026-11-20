@@ -12,8 +12,8 @@ export * from './speaker.ts';
 export * from './text.ts';
 
 /**
- * Ears and mouth for any host: provides `Hooks` (speech in → the conversation inbox) and
- * `Speaker` (text out → speech in a session). What happens in between is the agent's business.
+ * Speech input and output for any host: provides `Hooks` (speech in → the conversation inbox) and
+ * `Speaker` (text out → speech in a session). What happens in between is up to the agents.
  * Requires SpeechToText, TextToSpeech, Inbox and the host's VoiceOutput.
  */
 export const ConversationsLive = Layer.effect(

@@ -2,7 +2,7 @@ import { OpenAiClient, OpenAiLanguageModel } from '@effect/ai-openai-compat';
 import { TypeSafeClient, TypeSafeDecisionModel } from '@effect/ai-typesafe';
 import { Config, Effect, Layer, Option } from 'effect';
 import { FetchHttpClient } from 'effect/http';
-import { Gates } from './gates.ts';
+import { Classifier } from './classifier.ts';
 
 /**
  * The agents' language model: any OpenAI-compatible chat endpoint, chosen by environment.
@@ -35,16 +35,16 @@ export const LanguageModelLive = Layer.unwrap(
   Layer.provide(FetchHttpClient.layer),
 );
 
-/** Jev (TypeSafe) answers the gates when TYPESAFE_API_KEY is set; otherwise heuristics do. */
-export const GatesLive = Layer.unwrap(
+/** The classifier uses Jev (TypeSafe) when TYPESAFE_API_KEY is set, and heuristics otherwise. */
+export const ClassifierLive = Layer.unwrap(
   Effect.gen(function* () {
     const key = yield* Config.Redacted('TYPESAFE_API_KEY').pipe(Config.option);
     if (Option.isNone(key)) {
-      yield* Effect.logWarning('TYPESAFE_API_KEY is not set: gates fall back to heuristics');
-      return Gates.heuristic;
+      yield* Effect.logWarning('TYPESAFE_API_KEY is not set: the classifier uses heuristics');
+      return Classifier.heuristic;
     }
-    const model = yield* Config.String('GATE_MODEL').pipe(Config.withDefault('jev-latest'));
-    return Gates.decisionModel.pipe(
+    const model = yield* Config.String('CLASSIFIER_MODEL').pipe(Config.withDefault('jev-latest'));
+    return Classifier.decisionModel.pipe(
       Layer.provide(TypeSafeDecisionModel.layer({ model })),
       Layer.provide(TypeSafeClient.layerConfig()),
       Layer.provide(FetchHttpClient.layer),

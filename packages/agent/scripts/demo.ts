@@ -1,4 +1,4 @@
-// End-to-end without a voice host: real gates and model, a fake room that prints what it hears.
+// End-to-end without a voice host: real classifier and model, and a fake room that prints the speech it is sent.
 //   LLM_API_KEY=… TYPESAFE_API_KEY=… node packages/agent/scripts/demo.ts
 import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,7 +7,13 @@ import { Floor, Inbox, InboxFeed, Speaker, publishing } from '@teno/conversation
 import { VoiceOutput } from '@teno/core';
 import { TextToSpeech } from '@teno/speech';
 import { ConfigProvider, Effect, Layer } from 'effect';
-import { AgentRuntime, GatesLive, LanguageModelLive, Sandbox } from '../src/index.ts';
+import {
+  AgentRuntime,
+  ClassifierLive,
+  LanguageModelLive,
+  Sandbox,
+  WorkerEnvironment,
+} from '../src/index.ts';
 
 const home = mkdtempSync(join(tmpdir(), 'teno-demo-'));
 const t0 = Date.now();
@@ -34,9 +40,10 @@ const Room = Layer.mergeAll(
 );
 
 const app = AgentRuntime.pipe(
+  Layer.provide(WorkerEnvironment),
   Layer.provideMerge(Speaker.layer),
   Layer.provideMerge(
-    Layer.mergeAll(publishing(Inbox.files), Floor.layer, Sandbox.justBash, GatesLive, Room),
+    Layer.mergeAll(publishing(Inbox.files), Floor.layer, Sandbox.justBash, ClassifierLive, Room),
   ),
   Layer.provideMerge(InboxFeed.layer),
   Layer.provide(LanguageModelLive),
@@ -54,8 +61,8 @@ const script: ReadonlyArray<readonly [speaker: string, text: string, pauseMs: nu
   ['Sam', 'And roughly how many people live there?', 9_000],
   [
     'Sam',
-    'Teno, can you read back through this call and note down every question I asked?',
-    25_000,
+    'Teno, can you look up what the latest release of the Bun runtime is, and what changed in it?',
+    60_000,
   ],
 ];
 

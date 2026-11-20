@@ -36,7 +36,7 @@ export type SayResult = {
 class FloorTaken extends Data.TaggedError('FloorTaken')<{ readonly by: string }> {}
 
 /**
- * The agent's mouth: text → sentences → speech (two syntheses in flight) → the session.
+ * Speech output: text → sentences → speech (two syntheses in flight) → the session.
  * The first word waits for a gap in the conversation. Whatever was actually said is appended
  * to the conversation's inbox as a `said` event, flagged when it was cut off.
  */

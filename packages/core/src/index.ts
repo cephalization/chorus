@@ -159,11 +159,11 @@ export const compose = (...parts: ReadonlyArray<Partial<Handlers>>): Handlers =>
  */
 export type ActivityEvent =
   | {
-      /** A cheap gate judged one line: the probabilities it returned and what was decided. */
-      readonly type: 'gate';
+      /** One line was classified: the probabilities returned and the resulting decision. */
+      readonly type: 'classification';
       readonly t: number;
       readonly sessionId: string;
-      readonly gate: 'turn' | 'overlap';
+      readonly classifier: 'turn' | 'overlap';
       readonly decision: string;
       readonly ms: number;
       readonly speaker: string;
@@ -171,14 +171,14 @@ export type ActivityEvent =
       readonly verdict: Readonly<Record<string, number>>;
     }
   | {
-      readonly type: 'agent_wake';
+      readonly type: 'agent_turn_started';
       readonly t: number;
       readonly agent: string;
       readonly turn: string;
       readonly message: string;
     }
   | {
-      /** Model output as it streams: the agent's monologue. */
+      /** Model output as it streams. */
       readonly type: 'agent_text';
       readonly t: number;
       readonly agent: string;

@@ -27,5 +27,26 @@ export const Handoff = Tool.make('handoff', {
   success: Schema.String,
 });
 
+/** The worker's shell: same name as the speaker's, so the model's habits carry over. */
+export const WorkerShell = Tool.make('bash', {
+  description:
+    'Run a command in your sandbox: a real Linux shell with git, node, npm, python3, uv, curl, ripgrep and jq, and internet access. Each call is a fresh shell starting in /work (clone and build there); files persist, shell state does not. /conversations/<id>.jsonl are live transcripts and /notes is shared with the other agents. Output is truncated when long, so filter it.',
+  parameters: Schema.Struct({
+    command: Schema.String,
+    timeoutSeconds: Schema.optional(
+      Schema.Number.annotate({ description: 'Give up after this long. Default 120, maximum 600.' }),
+    ),
+  }),
+  success: Schema.String,
+});
+
+export const FetchWeb = Tool.make('web_fetch', {
+  description:
+    'Read a public web page (http or https) as Markdown. Long pages are cut off; use bash with curl in the sandbox when you need the raw bytes or a file download.',
+  parameters: Schema.Struct({ url: Schema.String }),
+  success: Schema.String,
+});
+
 export const SpeakerTools = Toolkit.make(Respond, Shell);
-export const WorkerTools = Toolkit.make(Shell, Handoff);
+/** What every worker has. A provider's built-in tools (web search, …) are added per deployment. */
+export const WorkerTools = Toolkit.make(WorkerShell, FetchWeb, Handoff);

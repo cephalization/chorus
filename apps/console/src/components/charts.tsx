@@ -1,139 +1,114 @@
-import { useId } from 'react';
+import { useMemo } from 'react';
+import { Area, AreaChart, Bar, BarChart, XAxis, YAxis } from 'recharts';
+import {
+  ChartContainer,
+  ChartTooltip,
+  ChartTooltipContent,
+  type ChartConfig,
+} from '@/components/ui/chart';
+import { clock, ms } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
-/**
- * A small line with a soft fill and a dot on the latest value. It shows shape, not values: the
- * number it belongs to is always printed next to it.
- */
-export const Spark = ({
-  values,
-  className,
-  color = 'var(--primary)',
-  min,
-  max,
-  height = 36,
-}: {
-  values: ReadonlyArray<number>;
-  className?: string;
-  color?: string;
-  /** Fix the scale; by default it fits the data (from zero). */
-  min?: number;
-  max?: number;
-  height?: number;
-}) => {
-  const id = useId();
-  const width = 160;
-  if (values.length < 2) {
-    return (
-      <svg viewBox={`0 0 ${width} ${height}`} className={cn('w-full', className)} aria-hidden>
-        <line
-          x1="0"
-          x2={width}
-          y1={height - 1}
-          y2={height - 1}
-          stroke="var(--border)"
-          strokeDasharray="2 4"
-        />
-      </svg>
-    );
-  }
-  const lo = min ?? 0;
-  const hi = Math.max(max ?? Math.max(...values), lo + 1e-9);
-  const pad = 3;
-  const x = (i: number) => (i / (values.length - 1)) * (width - pad * 2) + pad;
-  const y = (v: number) =>
-    height - pad - ((Math.min(Math.max(v, lo), hi) - lo) / (hi - lo)) * (height - pad * 2);
-  const points = values.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`);
-  const last = values.length - 1;
-  return (
-    <svg
-      viewBox={`0 0 ${width} ${height}`}
-      preserveAspectRatio="none"
-      className={cn('w-full overflow-visible', className)}
-      style={{ height }}
-      aria-hidden
-    >
-      <defs>
-        <linearGradient id={id} x1="0" x2="0" y1="0" y2="1">
-          <stop offset="0" stopColor={color} stopOpacity="0.28" />
-          <stop offset="1" stopColor={color} stopOpacity="0" />
-        </linearGradient>
-      </defs>
-      <path
-        d={`M${x(0)},${height} L${points.join(' L')} L${x(last)},${height} Z`}
-        fill={`url(#${id})`}
-      />
-      <path
-        d={`M${points.join(' L')}`}
-        fill="none"
-        stroke={color}
-        strokeWidth="1.5"
-        strokeLinejoin="round"
-        strokeLinecap="round"
-        vectorEffect="non-scaling-stroke"
-      />
-      <circle cx={x(last)} cy={y(values[last]!)} r="2" fill={color} />
-    </svg>
-  );
-};
+export type ChartTone = 'live' | 'info' | 'warn' | 'stop';
 
-/** Latency distribution as bars: how many calls fell in each bucket. */
+const config = (label: string, tone: ChartTone): ChartConfig => ({
+  value: { label, color: `var(--${tone})` },
+});
+
+/** A small trend line with no axes. `points` are oldest first. */
+export const Sparkline = ({
+  points,
+  tone = 'live',
+  label = 'Value',
+  format = String,
+  className,
+}: {
+  points: ReadonlyArray<{ t: number; value: number }>;
+  tone?: ChartTone;
+  label?: string;
+  format?: (value: number) => string;
+  className?: string;
+}) => (
+  <ChartContainer config={config(label, tone)} className={cn('aspect-auto h-14 w-full', className)}>
+    <AreaChart
+      data={points as Array<{ t: number; value: number }>}
+      margin={{ top: 4, right: 0, bottom: 0, left: 0 }}
+    >
+      <YAxis hide domain={[0, (max: number) => (max > 0 ? max * 1.15 : 1)]} />
+      <XAxis hide dataKey="t" />
+      <ChartTooltip
+        cursor={false}
+        content={
+          <ChartTooltipContent
+            hideIndicator
+            labelFormatter={(_, payload) => clock(Number(payload[0]?.payload?.t ?? 0))}
+            formatter={(value) => format(Number(value))}
+          />
+        }
+      />
+      <Area
+        dataKey="value"
+        type="monotone"
+        stroke="var(--color-value)"
+        fill="var(--color-value)"
+        fillOpacity={0.12}
+        strokeWidth={1.5}
+        isAnimationActive={false}
+        dot={false}
+      />
+    </AreaChart>
+  </ChartContainer>
+);
+
+/** How a set of durations is distributed, in equal buckets from fastest to slowest. */
 export const Histogram = ({
   values,
-  buckets = 24,
-  color = 'var(--primary)',
-  format,
+  tone = 'info',
+  buckets = 16,
+  className,
 }: {
   values: ReadonlyArray<number>;
+  tone?: ChartTone;
   buckets?: number;
-  color?: string;
-  format: (value: number) => string;
+  className?: string;
 }) => {
-  if (!values.length) {
-    return <div className="text-muted-foreground py-6 text-center text-xs">No samples yet</div>;
-  }
-  const hi = Math.max(...values);
-  const lo = Math.min(...values);
-  const span = Math.max(hi - lo, 1e-9);
-  const counts = Array.from({ length: buckets }, () => 0);
-  for (const v of values) counts[Math.min(buckets - 1, Math.floor(((v - lo) / span) * buckets))]!++;
-  const peak = Math.max(...counts);
+  const data = useMemo(() => {
+    if (!values.length) return [];
+    const sorted = [...values].sort((a, b) => a - b);
+    const low = sorted[0]!;
+    // The slowest few would flatten everything else; they land in the last bucket.
+    const high = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.98))]!;
+    const width = Math.max(1, (high - low) / buckets);
+    const counts = Array.from({ length: buckets }, (_, i) => ({ from: low + i * width, value: 0 }));
+    for (const v of sorted) counts[Math.min(buckets - 1, Math.floor((v - low) / width))]!.value++;
+    return counts;
+  }, [values, buckets]);
   return (
-    <div>
-      <div className="flex h-16 items-end gap-px">
-        {counts.map((c, i) => (
-          <div
-            key={i}
-            className="flex-1 rounded-t-[2px]"
-            title={`${format(lo + (i / buckets) * span)} – ${format(lo + ((i + 1) / buckets) * span)}: ${c}`}
-            style={{
-              height: `${c ? Math.max(6, (c / peak) * 100) : 2}%`,
-              background: c ? color : 'var(--border)',
-              opacity: c ? 0.85 : 1,
-            }}
-          />
-        ))}
-      </div>
-      <div className="text-muted-foreground tnum mt-1 flex justify-between text-[10px]">
-        <span>{format(lo)}</span>
-        <span>{format(hi)}</span>
-      </div>
-    </div>
+    <ChartContainer
+      config={config('Calls', tone)}
+      className={cn('aspect-auto h-24 w-full', className)}
+    >
+      <BarChart data={data} margin={{ top: 4, right: 0, bottom: 0, left: 0 }} barCategoryGap={1}>
+        <XAxis
+          dataKey="from"
+          tickLine={false}
+          axisLine={false}
+          interval="preserveStartEnd"
+          ticks={data.length ? [data[0]!.from, data.at(-1)!.from] : []}
+          tickFormatter={(v: number) => ms(v)}
+          height={18}
+        />
+        <ChartTooltip
+          cursor={false}
+          content={
+            <ChartTooltipContent
+              hideIndicator
+              labelFormatter={(_, p) => `from ${ms(Number(p[0]?.payload?.from ?? 0))}`}
+            />
+          }
+        />
+        <Bar dataKey="value" fill="var(--color-value)" radius={2} isAnimationActive={false} />
+      </BarChart>
+    </ChartContainer>
   );
 };
-
-/** Equaliser bars that move while the agent is speaking. */
-export const VoiceBars = ({ active, className }: { active: boolean; className?: string }) => (
-  <span className={cn('inline-flex h-3 items-center gap-[2px]', className)} aria-hidden>
-    {[0, 1, 2, 3].map((i) => (
-      <span
-        key={i}
-        className={cn(
-          'w-[2px] rounded-full',
-          active ? 'bg-live animate-voice h-3' : 'bg-muted-foreground/40 h-1',
-        )}
-        style={active ? { animationDelay: `${i * 0.13}s` } : undefined}
-      />
-    ))}
-  </span>
-);

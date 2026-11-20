@@ -1,4 +1,10 @@
-import { AgentRuntime, GatesLive, LanguageModelLive, Sandbox } from '@teno/agent';
+import {
+  AgentRuntime,
+  ClassifierLive,
+  LanguageModelLive,
+  Sandbox,
+  WorkerEnvironment,
+} from '@teno/agent';
 import { ConversationsLive, Inbox, InboxFeed, publishing } from '@teno/conversations';
 import { DiscordHost, discordCounters } from '@teno/host-discord';
 import { Ops } from '@teno/ops';
@@ -9,12 +15,14 @@ import { Config, Effect, Layer, Option } from 'effect';
  * The whole deployment is this file: pick a layer for each seam.
  *
  *   host      where the conversations happen        DiscordHost (or your own voice server)
- *   speech    ears and mouth                        any OpenAI-compatible STT / TTS
+ *   speech    speech to text, text to speech        any OpenAI-compatible STT / TTS
  *   inbox     where transcripts land for the agents JSONL files under TENO_HOME
  *   sandbox   the workspace the agents share        just-bash over TENO_HOME
- *   gates     cheap checks before waking an agent   TypeSafe Jev (heuristics without a key)
- *   model     what the agents think with            any OpenAI-compatible chat endpoint
- *   ops       what you can watch                    the operations API behind the console
+ *   worker    where the worker runs real tools      the sandbox service (SANDBOX_URL)
+ *   web       how the worker looks things up        guarded page fetch; its provider's search
+ *   classifier decides which lines start a turn     TypeSafe Jev (heuristics without a key)
+ *   model     the agents' language model            any OpenAI-compatible chat endpoint
+ *   ops       what you can watch                    recorded to Postgres for the console
  */
 const Speech = Layer.mergeAll(SpeechToText.openAiCompatible, TextToSpeech.openAiCompatible);
 
@@ -29,7 +37,10 @@ const Agents = Layer.unwrap(
       yield* Effect.logWarning('LLM_API_KEY is not set: listening and recording only, no agents');
       return Layer.empty;
     }
-    return AgentRuntime.pipe(Layer.provide([Sandbox.justBash, GatesLive, LanguageModelLive]));
+    return AgentRuntime.pipe(
+      Layer.provide([WorkerEnvironment, ClassifierLive, LanguageModelLive]),
+      Layer.provide(Sandbox.justBash),
+    );
   }),
 );
 

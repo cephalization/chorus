@@ -13,7 +13,9 @@
     "@teno/core": "workspace:*",
     "@teno/speech": "workspace:*",
     "effect": "catalog:",
-    "just-bash": "3.6.1"
+    "just-bash": "3.6.1",
+    "node-html-markdown": "2.0.0",
+    "undici": "8.12.4"
   },
   "devDependencies": {
     "@types/node": "catalog:"

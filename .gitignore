@@ -10,3 +10,4 @@ dist
 .claude/worktrees/
 __pycache__/
 .teno/
+apps/console/build

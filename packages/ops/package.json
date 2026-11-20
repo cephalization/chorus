@@ -5,7 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./state": "./src/state.ts"
+    "./rows": "./src/rows.ts"
   },
   "scripts": {
     "simulate": "node scripts/simulate.ts"
@@ -13,7 +13,8 @@
   "dependencies": {
     "@teno/conversations": "workspace:*",
     "@teno/core": "workspace:*",
-    "effect": "catalog:"
+    "effect": "catalog:",
+    "postgres": "catalog:"
   },
   "devDependencies": {
     "@effect/platform-node": "catalog:",

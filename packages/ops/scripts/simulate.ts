@@ -1,6 +1,9 @@
 /**
- * The ops API over a made-up room, for working on the console without a voice host or any
- * keys:  OPS_PORT=8090 node packages/ops/scripts/simulate.ts
+ * A made-up room recorded like a real one, for working on the console without a voice host or
+ * any keys. It needs the database and sync services from docker-compose.dev.yml:
+ *
+ *   docker compose -f docker-compose.dev.yml up -d
+ *   node packages/ops/scripts/simulate.ts
  */
 import { mkdir, mkdtemp, writeFile, appendFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -46,6 +49,8 @@ const program = Effect.gen(function* () {
     Effect.promise(() => appendFile(file, `${JSON.stringify(event)}\n`)).pipe(
       Effect.andThen(PubSub.publish(feed, { conversationId: sessionId, event })),
     );
+  // Let the feed's subscriber attach first, as it has in a real boot.
+  yield* Effect.sleep('500 millis');
   yield* record({ type: 'session_started', t: Date.now(), host: 'sim', roomId: 'lounge' });
   for (const [id, name] of [
     ['u1', 'Sam'],
@@ -79,10 +84,10 @@ const program = Effect.gen(function* () {
       yield* Effect.sleep(`${Math.round(rand(70, 130))} millis`);
       const decision = line.to >= 0.7 ? 'reply' : line.to >= 0.3 ? 'maybe' : 'ignore';
       activity.emit({
-        type: 'gate',
+        type: 'classification',
         t: Date.now(),
         sessionId,
-        gate: 'turn',
+        classifier: 'turn',
         decision,
         ms: rand(70, 130),
         speaker: line.speaker,
@@ -103,7 +108,7 @@ const program = Effect.gen(function* () {
       const id = `speaker-${++turn}`;
       const at = () => ({ t: Date.now(), agent: 'speaker', turn: id });
       activity.emit({
-        type: 'agent_wake',
+        type: 'agent_turn_started',
         ...at(),
         message: `${line.speaker} said: ${JSON.stringify(line.text)}\nConversation ${sessionId} (/conversations/${sessionId}.jsonl), new lines: …`,
       });
@@ -182,7 +187,13 @@ const program = Effect.gen(function* () {
 const Config = Layer.succeed(
   ConfigProvider.ConfigProvider,
   ConfigProvider.fromEnv({
-    env: { OPS_PORT: '8090', LLM_API_KEY: 'sim', ...process.env, TENO_HOME: home },
+    env: {
+      OPS_PORT: '8090',
+      OPS_DATABASE_URL: 'postgres://postgres:teno@127.0.0.1:5433/teno',
+      LLM_API_KEY: 'sim',
+      ...process.env,
+      TENO_HOME: home,
+    },
   }),
 );
 

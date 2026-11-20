@@ -100,7 +100,7 @@ export class Inbox extends Context.Service<
 
 export type FeedItem = { readonly conversationId: string; readonly event: ConversationEvent };
 
-/** Live notifications of what lands in the inbox, for whatever wakes on it. */
+/** Live notifications of what lands in the inbox, for whatever subscribes to it. */
 export class InboxFeed extends Context.Service<InboxFeed, PubSub.PubSub<FeedItem>>()(
   '@teno/conversations/InboxFeed',
 ) {

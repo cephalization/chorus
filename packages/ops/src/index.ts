@@ -1,27 +1,36 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { readFile, readdir } from 'node:fs/promises';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
-import { resolve } from 'node:path';
-import { InboxFeed } from '@teno/conversations';
+import { join, resolve } from 'node:path';
+import { InboxFeed, type ConversationEvent } from '@teno/conversations';
 import { Activity } from '@teno/core';
-import { Config, Context, Effect, Layer, Option, Stream } from 'effect';
+import { Config, Context, Effect, Layer, Option, Redacted, Schedule, Stream } from 'effect';
+import { openDb, type OpsDb } from './db.ts';
 import { fingerprint, listFiles, readFileUnder } from './files.ts';
-import { emptyState, reduce, type Info, type OpsEvent, type OpsState } from './state.ts';
+import { makeProjector, type OpsEvent } from './project.ts';
+import type { RuntimeRow } from './rows.ts';
 
-export * from './state.ts';
+export * from './rows.ts';
+export { makeProjector, type Batch, type OpsEvent, type Projector } from './project.ts';
+export { batchStatements, insertStatement, openDb, type OpsDb } from './db.ts';
+export { schemaSql } from './schema.ts';
 export { listFiles, readFileUnder, type FileContent, type FileInfo } from './files.ts';
 
-/** The folded state plus a way to hear each event as it lands. */
+/** Where operations events go. Without a database, nowhere. */
 export class OpsStore extends Context.Service<
   OpsStore,
   {
-    readonly state: OpsState;
     readonly home: string;
+    /** False when OPS_DATABASE_URL is not set: nothing is recorded. */
+    readonly recording: boolean;
     readonly publish: (event: OpsEvent) => void;
-    readonly subscribe: (listener: (event: OpsEvent) => void) => () => void;
   }
 >()('@teno/ops/OpsStore') {}
 
-const info = Config.all({
+const settings = Config.all({
+  database: Config.Redacted('OPS_DATABASE_URL').pipe(Config.option),
+  retentionDays: Config.Int('OPS_RETENTION_DAYS').pipe(Config.withDefault(14)),
+  flushMs: Config.Int('OPS_FLUSH_MS').pipe(Config.withDefault(150)),
   agent: Config.String('AGENT_NAME').pipe(Config.withDefault('Teno')),
   release: Config.String('RELEASE').pipe(Config.withDefault('local')),
   llmKey: Config.Redacted('LLM_API_KEY').pipe(
@@ -31,41 +40,138 @@ const info = Config.all({
   model: Config.String('LLM_MODEL').pipe(
     Config.withDefault('accounts/fireworks/models/deepseek-v4p1-flash'),
   ),
-  gateKey: Config.Redacted('TYPESAFE_API_KEY').pipe(Config.option),
-  gateModel: Config.String('GATE_MODEL').pipe(Config.withDefault('jev-latest')),
+  classifierKey: Config.Redacted('TYPESAFE_API_KEY').pipe(Config.option),
+  classifierModel: Config.String('CLASSIFIER_MODEL').pipe(Config.withDefault('jev-latest')),
   sttUrl: Config.String('STT_URL').pipe(Config.withDefault('http://stt:5092/v1')),
   ttsUrl: Config.String('TTS_URL').pipe(Config.withDefault('http://tts:8000/v1')),
   home: Config.String('TENO_HOME').pipe(Config.withDefault('.teno')),
 });
 
+/** Conversations on disk that the database has never seen, replayed as if they just happened. */
+const importHistory = async (
+  home: string,
+  db: OpsDb,
+  /** Conversations this process has already received events for: they are live, not history. */
+  seen: ReadonlySet<string>,
+  publish: (event: OpsEvent) => void,
+) => {
+  const dir = join(home, 'conversations');
+  const names = (await readdir(dir).catch(() => [])).filter((n) => n.endsWith('.jsonl'));
+  const known = await db.knownSessions();
+  let imported = 0;
+  for (const name of names) {
+    const id = name.slice(0, -'.jsonl'.length);
+    if (known.has(id) || seen.has(id)) continue;
+    const text = await readFile(join(dir, name), 'utf8').catch(() => '');
+    const events: ConversationEvent[] = [];
+    for (const row of text.split('\n')) {
+      if (!row) continue;
+      try {
+        events.push(JSON.parse(row) as ConversationEvent);
+      } catch {
+        // A half-written last line.
+      }
+    }
+    const last = events.at(-1);
+    if (!last) continue;
+    for (const event of events) publish({ type: 'feed', conversationId: id, event });
+    if (last.type !== 'session_ended') {
+      publish({
+        type: 'feed',
+        conversationId: id,
+        event: { type: 'session_ended', t: last.t, reason: 'unknown' },
+      });
+    }
+    imported++;
+  }
+  return imported;
+};
+
 const store = Layer.effect(
   OpsStore,
   Effect.gen(function* () {
-    const c = yield* info;
+    const c = yield* settings;
+    const home = resolve(c.home);
+    if (Option.isNone(c.database)) {
+      yield* Effect.logInfo('OPS_DATABASE_URL is not set: operations are not recorded');
+      return OpsStore.of({ home, recording: false, publish: () => {} });
+    }
+    const url = Redacted.value(c.database.value);
+    const db = yield* Effect.acquireRelease(
+      Effect.sync(() => openDb(url)),
+      (db) => Effect.promise(() => db.close().catch(() => {})),
+    );
     const agents = Option.isSome(c.llmKey);
-    const about: Info = {
+    const now = Date.now();
+    const runtime: RuntimeRow = {
+      id: 'runtime',
       agent: c.agent,
       release: c.release,
       model: agents ? c.model : null,
-      gates: !agents ? 'off' : Option.isSome(c.gateKey) ? c.gateModel : 'heuristics',
+      classifier: !agents
+        ? 'off'
+        : Option.isSome(c.classifierKey)
+          ? c.classifierModel
+          : 'heuristics',
       sttUrl: c.sttUrl,
       ttsUrl: c.ttsUrl,
-      home: resolve(c.home),
+      home,
       node: process.version,
       pid: process.pid,
+      startedAt: now,
+      heartbeatAt: now,
+      fsVersion: 0,
+      counters: {},
     };
-    const state = emptyState(about, Date.now());
-    const listeners = new Set<(event: OpsEvent) => void>();
+
+    // Events are folded from the first moment; rows reach the database once it answers. The
+    // runtime never waits for it, and a database that is down costs history, not the call.
+    let projector = makeProjector({ boot: now.toString(36), runtime });
+    const seen = new Set<string>();
+    const write = Effect.gen(function* () {
+      const batch = projector.take();
+      if (!batch) return;
+      yield* Effect.tryPromise(() => db.write(batch)).pipe(
+        Effect.retry({ times: 4, schedule: Schedule.exponential('500 millis') }),
+        Effect.catch((e) => Effect.logWarning('ops write dropped', String(e.cause))),
+      );
+    });
+
+    yield* Effect.forkScoped(
+      Effect.gen(function* () {
+        yield* Effect.tryPromise(() => db.prepare()).pipe(
+          Effect.tapError((e) => Effect.logInfo('waiting for the ops database', String(e.cause))),
+          Effect.retry({ schedule: Schedule.spaced('2 seconds') }),
+        );
+        // Totals from earlier runs. Whatever was folded while waiting is written first.
+        const carried = yield* Effect.promise(() => db.agents().catch(() => []));
+        if (carried.length) {
+          const early = projector.take();
+          projector = makeProjector({ boot: now.toString(36), runtime, agents: carried });
+          if (early) yield* Effect.promise(() => db.write(early).catch(() => {}));
+        }
+        yield* Effect.logInfo('ops database ready');
+        const imported = yield* Effect.promise(() =>
+          importHistory(home, db, seen, (event) => projector.apply(event)).catch(() => 0),
+        );
+        if (imported) yield* Effect.logInfo('imported conversations from disk', { imported });
+        yield* Effect.forkScoped(
+          Effect.promise(() => db.prune(c.retentionDays, Date.now()).catch(() => {})).pipe(
+            Effect.andThen(Effect.sleep('1 hour')),
+            Effect.forever,
+          ),
+        );
+        yield* write.pipe(Effect.andThen(Effect.sleep(`${c.flushMs} millis`)), Effect.forever);
+      }),
+    );
+    yield* Effect.addFinalizer(() => write);
+
     return OpsStore.of({
-      state,
-      home: about.home,
+      home,
+      recording: true,
       publish: (event) => {
-        reduce(state, event);
-        for (const listener of listeners) listener(event);
-      },
-      subscribe: (listener) => {
-        listeners.add(listener);
-        return () => void listeners.delete(listener);
+        if (event.type === 'feed') seen.add(event.conversationId);
+        projector.apply(event);
       },
     });
   }),
@@ -82,12 +188,11 @@ export type OpsOptions = {
 };
 
 /**
- * The operations API, on OPS_PORT (off when unset). It serves everything the agents hear, say
- * and write, with no authentication: keep it on a private network and put the console, or
- * your own proxy, in front of it.
+ * The runtime's side of operations: it forwards the inbox feed, samples the process, and
+ * serves the workspace files on OPS_PORT (off when unset). Live data does not come from here;
+ * the console syncs it from the database. The file API has no authentication: keep it on a
+ * private network, behind the console or your own proxy.
  *
- *   GET /api/events          server-sent events: one `snapshot`, then every event
- *   GET /api/state           the same snapshot as JSON
  *   GET /api/files           every file under TENO_HOME
  *   GET /api/file?path=      one file's contents
  */
@@ -95,77 +200,60 @@ const server = (options: OpsOptions) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
       const port = yield* Config.Int('OPS_PORT').pipe(Config.option);
-      if (Option.isNone(port)) return;
       const ops = yield* OpsStore;
       const feed = yield* InboxFeed;
 
-      yield* Effect.forkScoped(
-        Stream.fromPubSub(feed).pipe(
-          Stream.runForEach(({ conversationId, event }) =>
-            Effect.sync(() => ops.publish({ type: 'feed', conversationId, event })),
+      if (ops.recording) {
+        yield* Effect.forkScoped(
+          Stream.fromPubSub(feed).pipe(
+            Stream.runForEach(({ conversationId, event }) =>
+              Effect.sync(() => ops.publish({ type: 'feed', conversationId, event })),
+            ),
           ),
-        ),
-      );
+        );
 
-      // Process samples, and a cheap poll for file changes (agents write through their sandbox).
-      const lag = monitorEventLoopDelay({ resolution: 20 });
-      lag.enable();
-      let cpu = process.cpuUsage();
-      let cpuAt = performance.now();
-      let files = '';
-      yield* Effect.forkScoped(
-        Effect.gen(function* () {
-          const now = performance.now();
-          const used = process.cpuUsage(cpu);
-          const memory = process.memoryUsage();
-          ops.publish({
-            type: 'stats',
-            t: Date.now(),
-            sample: {
+        // Process samples, and a cheap poll for file changes (agents write through a sandbox).
+        const lag = monitorEventLoopDelay({ resolution: 20 });
+        lag.enable();
+        let cpu = process.cpuUsage();
+        let cpuAt = performance.now();
+        let files = '';
+        yield* Effect.forkScoped(
+          Effect.gen(function* () {
+            const now = performance.now();
+            const used = process.cpuUsage(cpu);
+            const memory = process.memoryUsage();
+            ops.publish({
+              type: 'stats',
               t: Date.now(),
-              rss: memory.rss,
-              heap: memory.heapUsed,
-              cpu: (used.user + used.system) / 1000 / Math.max(1, now - cpuAt),
-              lag: lag.percentile(99) / 1e6,
-            },
-            counters: options.counters?.() ?? {},
-          });
-          lag.reset();
-          cpu = process.cpuUsage();
-          cpuAt = now;
-          const next = fingerprint(yield* Effect.promise(() => listFiles(ops.home)));
-          if (files && next !== files) ops.publish({ type: 'fs', t: Date.now() });
-          files = next;
-        }).pipe(Effect.delay('2 seconds'), Effect.forever),
-      );
-      yield* Effect.addFinalizer(() => Effect.sync(() => lag.disable()));
+              sample: {
+                t: Date.now(),
+                rss: memory.rss,
+                heap: memory.heapUsed,
+                cpu: (used.user + used.system) / 1000 / Math.max(1, now - cpuAt),
+                lag: lag.percentile(99) / 1e6,
+              },
+              counters: options.counters?.() ?? {},
+            });
+            lag.reset();
+            cpu = process.cpuUsage();
+            cpuAt = now;
+            const next = fingerprint(yield* Effect.promise(() => listFiles(ops.home)));
+            if (files && next !== files) ops.publish({ type: 'fs', t: Date.now() });
+            files = next;
+          }).pipe(Effect.delay('2 seconds'), Effect.forever),
+        );
+        yield* Effect.addFinalizer(() => Effect.sync(() => lag.disable()));
+      }
 
+      if (Option.isNone(port)) return;
       const handle = async (req: IncomingMessage, res: ServerResponse) => {
         const url = new URL(req.url ?? '/', 'http://ops');
         if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' });
-        if (url.pathname === '/api/state') return json(res, 200, ops.state);
         if (url.pathname === '/api/files') return json(res, 200, await listFiles(ops.home));
         if (url.pathname === '/api/file') {
           const file = await readFileUnder(ops.home, url.searchParams.get('path') ?? '');
           return file ? json(res, 200, file) : json(res, 404, { error: 'not found' });
-        }
-        if (url.pathname === '/api/events') {
-          res.writeHead(200, {
-            'content-type': 'text/event-stream',
-            'cache-control': 'no-store',
-            connection: 'keep-alive',
-            'x-accel-buffering': 'no',
-          });
-          const send = (name: string, data: unknown) =>
-            void res.write(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
-          send('snapshot', ops.state);
-          const stop = ops.subscribe((event) => send('event', event));
-          const beat = setInterval(() => void res.write(': beat\n\n'), 15_000);
-          req.on('close', () => {
-            stop();
-            clearInterval(beat);
-          });
-          return;
         }
         json(res, 404, { error: 'not found' });
       };
@@ -193,8 +281,8 @@ const server = (options: OpsOptions) =>
 /**
  * Operations as two layers, because it sits on both sides of the runtime:
  *
- *   Ops.activity   provides Activity (what the runtime emits) and the store behind the API
- *   Ops.server     serves it; needs the InboxFeed
+ *   Ops.activity   provides Activity (what the runtime emits) and the store that records it
+ *   Ops.server     feeds the store and serves the workspace files; needs the InboxFeed
  */
 export const Ops = {
   activity: Layer.effect(

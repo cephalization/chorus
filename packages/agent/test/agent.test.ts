@@ -9,8 +9,9 @@ import { AiError, DecisionModel, LanguageModel, type Response } from 'effect/ai'
 import { describe, expect, it } from 'vite-plus/test';
 import {
   AgentRuntime,
-  Gates,
+  Classifier,
   Sandbox,
+  WorkerEnvironment,
   addresses,
   decideOverlap,
   decideReply,
@@ -56,7 +57,7 @@ describe('stringFields', () => {
   });
 });
 
-describe('Gates', () => {
+describe('Classifier', () => {
   const transcript = [{ speaker: 'Sam', text: 'hey te no, are you there' }];
   const verdict = (v: Partial<TurnVerdict>): TurnVerdict => ({
     complete: 0.95,
@@ -121,18 +122,18 @@ describe('Gates', () => {
     expect(addresses('Teno', 'Hey, te-no!')).toBe(true);
     const [turn, short, long] = await Effect.runPromise(
       Effect.gen(function* () {
-        const gates = yield* Gates;
+        const classifier = yield* Classifier;
         const said = (text: string) => ({
           agent: 'Teno',
           agentSaying: '…',
           said: { speaker: 'Sam', text },
         });
         return [
-          yield* gates.turn({ agent: 'Teno', transcript }),
-          yield* gates.overlap(said('yeah')),
-          yield* gates.overlap(said('no wait stop')),
+          yield* classifier.turn({ agent: 'Teno', transcript }),
+          yield* classifier.overlap(said('yeah')),
+          yield* classifier.overlap(said('no wait stop')),
         ] as const;
-      }).pipe(Effect.provide(Gates.heuristic)),
+      }).pipe(Effect.provide(Classifier.heuristic)),
     );
     expect(decideReply(turn, { ...cold, named: true })).toBe('reply');
     expect([decideOverlap(short), decideOverlap(long)]).toEqual(['continue', 'stop']);
@@ -165,17 +166,17 @@ describe('Gates', () => {
     );
     const [answered, overlap, fallback] = await Effect.runPromise(
       Effect.gen(function* () {
-        const gates = yield* Gates;
+        const classifier = yield* Classifier;
         const input = { agent: 'Teno', transcript };
-        const answered = yield* gates.turn(input);
-        const overlap = yield* gates.overlap({
+        const answered = yield* classifier.turn(input);
+        const overlap = yield* classifier.overlap({
           agent: 'Teno',
           agentSaying: '…',
           said: { speaker: 'Sam', text: 'no wait stop' },
         });
         fail = true;
-        return [answered, overlap, yield* gates.turn(input)] as const;
-      }).pipe(Effect.provide(Gates.decisionModel.pipe(Layer.provide(model)))),
+        return [answered, overlap, yield* classifier.turn(input)] as const;
+      }).pipe(Effect.provide(Classifier.decisionModel.pipe(Layer.provide(model)))),
     );
     expect(new Set(Object.values(answered))).toEqual(new Set([0.25]));
     expect(overlap).toEqual({ wantsStop: 0.25, toAgent: 0.25 });
@@ -247,13 +248,14 @@ const call = (id: string, name: string, params: object): Response.StreamPartEnco
 describe('AgentRuntime', () => {
   const stack = (model: Layer.Layer<LanguageModel.LanguageModel>, home: string, heard: string[]) =>
     AgentRuntime.pipe(
+      Layer.provide(WorkerEnvironment),
       Layer.provideMerge(Speaker.layer),
       Layer.provideMerge(
         Layer.mergeAll(
           publishing(Inbox.memory),
           Floor.layer,
           Sandbox.justBash,
-          Gates.heuristic,
+          Classifier.heuristic,
           Layer.succeed(
             TextToSpeech,
             TextToSpeech.of({ synthesize: (t) => Effect.succeed(new TextEncoder().encode(t)) }),
@@ -283,7 +285,7 @@ describe('AgentRuntime', () => {
       voicedMs: 900,
     }) as const;
 
-  it('wakes the speaker only for lines that pass the gate, and speaks its respond call', async () => {
+  it('starts a speaker turn only for lines classified reply or maybe, and speaks its respond call', async () => {
     const heard: string[] = [];
     const model = scripted([
       call('c1', 'respond', { sessionId: 's', text: 'It is noon. Anything else?' }),
@@ -303,7 +305,7 @@ describe('AgentRuntime', () => {
     );
     expect(heard).toEqual(['It is noon.', 'Anything else?']);
     expect(events.at(-1)).toMatchObject({ type: 'said', text: 'It is noon. Anything else?' });
-    // The wake carried both unseen lines, and the tool result told the model what was heard.
+    // The turn's prompt carried both unseen lines, and the tool result told the model what was heard.
     expect(model.prompts[0]).toContain('did you feed the dog');
     expect(model.prompts[0]).toContain('what time is it');
     expect(model.prompts[1]).toContain('Spoken: \\"It is noon. Anything else?\\"');

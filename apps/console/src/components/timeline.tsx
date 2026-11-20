@@ -1,150 +1,152 @@
-import type { TimelineEvent } from '@teno/ops/state';
 import {
-  AudioLines,
   Bot,
-  CircleSlash,
   DoorOpen,
   Ear,
-  Filter,
-  MessageSquare,
-  Terminal,
-  UserMinus,
-  UserPlus,
+  ListFilter,
+  Mic,
+  Play,
+  Square,
   Volume2,
+  VolumeX,
+  Wrench,
   type LucideIcon,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { DecisionBadge } from '@/components/gates';
-import { Badge } from '@/components/ui/badge';
+import { DecisionBadge, type Tone } from '@/components/status';
+import { Table, TableBody, TableCell, TableRow } from '@/components/ui/table';
 import { clock, ms } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import type { TimelineData } from '@teno/ops/rows';
+import type { TimelineEvent } from '@/zero/schema';
 
-type Row = { icon: LucideIcon; tone?: string; title: ReactNode; detail?: ReactNode };
+const TONE: Record<Tone, string> = {
+  live: 'text-live',
+  warn: 'text-warn',
+  stop: 'text-stop',
+  info: 'text-info',
+  muted: 'text-muted-foreground',
+};
 
 const quote = (text: string) => <span className="text-foreground">“{text}”</span>;
 
-/** One line per event. Returns undefined for events that would only be noise here. */
-const describe = (e: TimelineEvent, agent: string): Row | undefined => {
+/** One line of meaning per event: who did what. */
+const describe = (row: TimelineEvent): [LucideIcon, Tone, ReactNode] => {
+  const e = row.data as unknown as TimelineData;
   switch (e.type) {
     case 'feed': {
-      const ev = e.event;
-      switch (ev.type) {
+      const f = e.event;
+      switch (f.type) {
         case 'session_started':
-          return {
-            icon: DoorOpen,
-            tone: 'text-live',
-            title: 'Session started',
-            detail: `${ev.host} · ${ev.roomId}`,
-          };
+          return [
+            Play,
+            'live',
+            <>
+              Session started in {f.roomId} ({f.host})
+            </>,
+          ];
         case 'session_ended':
-          return { icon: DoorOpen, title: 'Session ended', detail: ev.reason };
+          return [Square, 'muted', <>Session ended: {f.reason}</>];
         case 'participant_joined':
-          return { icon: UserPlus, title: `${ev.name} joined` };
+          return [DoorOpen, 'muted', <>{f.name} joined</>];
         case 'participant_left':
-          return { icon: UserMinus, title: `${ev.name} left` };
+          return [DoorOpen, 'muted', <>{f.name} left</>];
         case 'utterance':
-          return { icon: Ear, title: ev.speaker, detail: quote(ev.text) };
+          return [
+            Ear,
+            'info',
+            <>
+              {f.speaker}: {quote(f.text)}
+            </>,
+          ];
         case 'said':
-          return {
-            icon: Volume2,
-            tone: 'text-primary',
-            title: (
-              <>
-                {agent} said {ev.interrupted && <Badge variant="stop">cut off</Badge>}
-              </>
-            ),
-            detail: quote(ev.text),
-          };
+          return [
+            Volume2,
+            'live',
+            <>
+              Said {quote(f.text)}
+              {f.interrupted ? ' (interrupted)' : ''}
+            </>,
+          ];
       }
-      return undefined;
+      return [Ear, 'muted', null];
     }
-    case 'gate':
-      return {
-        icon: Filter,
-        title: (
-          <>
-            <DecisionBadge gate={e} />{' '}
-            <span className="text-muted-foreground tnum">{ms(e.ms)}</span>
-          </>
-        ),
-        detail: (
-          <>
-            {e.speaker}: {quote(e.text)}
-          </>
-        ),
-      };
-    case 'agent_wake':
-      return {
-        icon: Bot,
-        tone: 'text-info',
-        title: `${e.agent} woke`,
-        detail: e.message.split('\n')[0],
-      };
-    case 'agent_tool_call': {
-      const params = e.params as { command?: string; text?: string; summary?: string } | null;
-      return {
-        icon: e.name === 'bash' ? Terminal : MessageSquare,
-        title: (
-          <>
-            {e.agent} <span className="font-mono">{e.name}</span>
-          </>
-        ),
-        detail: (
-          <span className={cn(e.name === 'bash' && 'font-mono')}>
-            {params?.command ?? params?.text ?? params?.summary ?? ''}
+    case 'classification':
+      return [
+        ListFilter,
+        'muted',
+        <span className="inline-flex flex-wrap items-center gap-2">
+          <DecisionBadge decision={e.decision} />
+          <span>
+            {e.classifier === 'turn' ? 'reply' : 'interruption'} classifier, {ms(e.ms)}
           </span>
-        ),
-      };
-    }
+        </span>,
+      ];
+    case 'agent_turn_started':
+      return [
+        Bot,
+        'info',
+        <>
+          {e.agent} turn started: {e.message.split('\n')[0]}
+        </>,
+      ];
+    case 'agent_tool_call':
+      return [
+        Wrench,
+        'info',
+        <>
+          {e.agent} tool call: {e.name}
+        </>,
+      ];
+    case 'agent_tool_result':
+      return [
+        Wrench,
+        e.failed ? 'stop' : 'muted',
+        <>
+          {e.name} {e.failed ? 'failed' : 'result'}
+        </>,
+      ];
     case 'agent_done':
-      if (e.outcome === 'done') return undefined;
-      return {
-        icon: CircleSlash,
-        tone: e.outcome === 'failed' ? 'text-stop' : 'text-warn',
-        title: `${e.agent} ${e.outcome}`,
-        detail: e.error ?? ms(e.ms),
-      };
+      return [
+        Bot,
+        e.outcome === 'failed' ? 'stop' : e.outcome === 'interrupted' ? 'warn' : 'muted',
+        <>
+          {e.agent} turn {e.outcome === 'done' ? 'finished' : e.outcome}, {ms(e.ms)}
+          {e.error ? `: ${e.error}` : ''}
+        </>,
+      ];
+    case 'speech':
+      return [
+        e.kind === 'stt' ? Mic : Volume2,
+        e.ok ? 'muted' : 'stop',
+        <>
+          {e.kind === 'stt' ? 'Transcribed' : 'Synthesised'} in {ms(e.ms)}
+          {e.ok ? '' : ' (failed)'}
+        </>,
+      ];
+    case 'speaking':
+      return [Volume2, 'live', <>Playing {quote(e.text)}</>];
     case 'noise':
-      return { icon: AudioLines, title: 'Dropped audio', detail: e.reason };
-    default:
-      return undefined;
+      return [VolumeX, 'muted', <>Clip discarded: {e.reason}</>];
   }
 };
 
-export const Timeline = ({
-  events,
-  agent,
-  limit = 80,
-}: {
-  events: ReadonlyArray<TimelineEvent>;
-  agent: string;
-  limit?: number;
-}) => {
-  const rows: Array<Row & { t: number; key: number }> = [];
-  for (let i = events.length - 1; i >= 0 && rows.length < limit; i--) {
-    const e = events[i]!;
-    const row = describe(e, agent);
-    if (row) rows.push({ ...row, t: e.type === 'feed' ? e.event.t : e.t, key: i });
-  }
-  if (!rows.length) {
-    return (
-      <p className="text-muted-foreground py-8 text-center text-xs">Nothing has happened yet.</p>
-    );
-  }
-  return (
-    <ol className="divide-border/60 divide-y">
-      {rows.map(({ icon: Icon, tone, title, detail, t, key }) => (
-        <li key={`${t}-${key}`} className="flex items-start gap-2.5 py-1.5 text-xs">
-          <span className="text-muted-foreground tnum w-14 shrink-0 pt-px font-mono text-[11px]">
-            {clock(t)}
-          </span>
-          <Icon className={cn('mt-0.5 size-3.5 shrink-0', tone ?? 'text-muted-foreground')} />
-          <div className="min-w-0 flex-1">
-            <span className="mr-2 inline-flex items-center gap-1.5 font-medium">{title}</span>
-            {detail && <span className="text-muted-foreground">{detail}</span>}
-          </div>
-        </li>
-      ))}
-    </ol>
-  );
-};
+export const Timeline = ({ events }: { events: ReadonlyArray<TimelineEvent> }) => (
+  <Table className="table-fixed">
+    <TableBody>
+      {events.map((row) => {
+        const [Icon, tone, text] = describe(row);
+        return (
+          <TableRow key={row.id}>
+            <TableCell className="text-muted-foreground w-20 pl-4 font-mono text-xs tabular-nums">
+              {clock(row.t)}
+            </TableCell>
+            <TableCell className="w-8 px-0">
+              <Icon className={cn('size-4', TONE[tone])} />
+            </TableCell>
+            <TableCell className="text-muted-foreground truncate pr-4">{text}</TableCell>
+          </TableRow>
+        );
+      })}
+    </TableBody>
+  </Table>
+);

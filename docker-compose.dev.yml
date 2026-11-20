@@ -1,0 +1,44 @@
+# The console's data services on their own, for working on the console against the simulator
+# (see packages/ops/scripts/simulate.ts) or a runtime started outside Docker:
+#
+#   docker compose -f docker-compose.dev.yml up -d
+#   node packages/ops/scripts/simulate.ts        # writes to the database, serves files
+#   cd apps/console && vp dev                    # http://localhost:3100
+name: teno-dev
+services:
+  postgres:
+    image: postgres:18-alpine
+    command: postgres -c wal_level=logical
+    environment:
+      POSTGRES_DB: teno
+      POSTGRES_PASSWORD: teno
+    ports:
+      - '127.0.0.1:5433:5432'
+    healthcheck:
+      test: pg_isready -U postgres -d teno
+      interval: 2s
+      start_period: 20s
+
+  zero:
+    image: rocicorp/zero:1.12.0
+    environment:
+      ZERO_UPSTREAM_DB: postgres://postgres:teno@postgres:5432/teno
+      ZERO_REPLICA_FILE: /data/replica.db
+      ZERO_ADMIN_PASSWORD: teno
+      # The console's dev server answers which rows each named query may read.
+      ZERO_QUERY_URL: http://host.docker.internal:3100/api/zero/query
+      ZERO_ENABLE_CRUD_MUTATIONS: 'false'
+      # One console, one worker: the default is a worker per core.
+      ZERO_NUM_SYNC_WORKERS: '1'
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
+    ports:
+      - '127.0.0.1:4848:4848'
+    volumes:
+      - zero-data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  zero-data:

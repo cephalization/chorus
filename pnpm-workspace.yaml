@@ -8,20 +8,32 @@ catalog:
   '@effect/ai-openai-compat': 4.1.4
   '@effect/ai-typesafe': 4.1.4
   '@effect/platform-node': 4.1.4
+  '@rocicorp/zero': 1.12.0
+  '@tanstack/react-router': ^1.170.46
+  '@tanstack/react-virtual': ^3.14.26
   '@types/node': 26.6.6
+  cn: ^0.5.2
   dfx: 1.1.1
   effect: 4.1.4
+  postgres: ^4.1.1
+  radix-ui: ^1.8.1
+  react-resizable-panels: ^4.24.1
+  recharts: 3.8.0
   typescript: 7.0.2
   vite-plus: 1.6.0
+  zod: ^4.6.7
 
 overrides:
   vite: npm:@voidzero-dev/vite-plus-core@1.6.0
   vitest: 5.1.0
 
 # Optional native compression for just-bash's archive commands; the pure-JS paths are enough.
+# Zero's native SQLite is only for running zero-cache, which here is its own container.
 allowBuilds:
   '@mongodb-js/zstd': false
+  '@rocicorp/zero-sqlite3': false
   node-liblzma: false
+  protobufjs: false
 
 minimumReleaseAgeExclude:
   - lucide-react@1.76.0

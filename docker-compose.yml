@@ -15,12 +15,16 @@ services:
       TTS_URL: ${TTS_URL:-http://tts:8000/v1}
       PORT: '8080'
       OPS_PORT: '8090'
+      OPS_DATABASE_URL: postgres://postgres:${OPS_DB_PASSWORD:-teno}@postgres:5432/teno
+      SANDBOX_URL: ${SANDBOX_URL:-http://sandbox:8070}
     volumes:
       - teno-data:/data
     depends_on:
       stt:
         condition: service_started
       tts:
+        condition: service_healthy
+      sandbox:
         condition: service_healthy
     healthcheck:
       test:
@@ -36,18 +40,72 @@ services:
     stop_grace_period: 10s
     restart: unless-stopped
 
-  # The operations console: live sessions, the agents' monologue, gate decisions, files and
-  # metrics, at http://localhost:3000. It has no login and shows everything the agents hear
-  # and write, so it is published on this machine only; put your own auth in front of it
+  # The operations console: live sessions, agent turns, classifier decisions, files and
+  # metrics, at http://localhost:3000. It has no login and shows every transcript and everything
+  # the agents write, so it is published on this machine only; put your own auth in front of it
   # before exposing it anywhere else.
+  #
+  # Three services make it live. teno records what happens into `postgres`; `zero` follows
+  # that database and keeps each open console in sync over one WebSocket; `console` serves the
+  # app and is the only one of the three with a published port. Drop all three (and
+  # OPS_DATABASE_URL) to run without a console: the runtime does not need them.
   console:
     build:
       context: .
       dockerfile: apps/console/Dockerfile
     environment:
       OPS_URL: http://teno:8090
+      ZERO_URL: http://zero:4848
     ports:
-      - '127.0.0.1:${CONSOLE_PORT:-3000}:80'
+      - '127.0.0.1:${CONSOLE_PORT:-3000}:3000'
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:18-alpine
+    # Logical replication is how the sync server follows changes.
+    command: postgres -c wal_level=logical
+    environment:
+      POSTGRES_DB: teno
+      POSTGRES_PASSWORD: ${OPS_DB_PASSWORD:-teno}
+    volumes:
+      - ops-db:/var/lib/postgresql
+    healthcheck:
+      test: pg_isready -U postgres -d teno
+      interval: 5s
+      start_period: 30s
+    restart: unless-stopped
+
+  zero:
+    image: rocicorp/zero:1.12.0
+    environment:
+      ZERO_UPSTREAM_DB: postgres://postgres:${OPS_DB_PASSWORD:-teno}@postgres:5432/teno
+      ZERO_REPLICA_FILE: /data/replica.db
+      ZERO_ADMIN_PASSWORD: ${OPS_DB_PASSWORD:-teno}
+      # The console says which rows each named query reads; nothing else syncs.
+      ZERO_QUERY_URL: http://console:3000/api/zero/query
+      ZERO_ENABLE_CRUD_MUTATIONS: 'false'
+      # One console, one worker: the default is a worker per core.
+      ZERO_NUM_SYNC_WORKERS: '1'
+    volumes:
+      - zero-data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Where the background worker runs real tools: git, node, python, curl, with the internet and
+  # the shared workspace, and nothing else. It gets no .env and no secrets. NET_ADMIN is used
+  # once at start to block every private address (the other containers, the host, your LAN),
+  # then the process drops to an unprivileged user with no capabilities.
+  sandbox:
+    build: services/sandbox
+    cap_add:
+      - NET_ADMIN
+    volumes:
+      - teno-data:/data
+    pids_limit: 512
+    mem_limit: ${SANDBOX_MEMORY:-2g}
+    cpus: ${SANDBOX_CPUS:-2}
     restart: unless-stopped
 
   # Speech to text: Parakeet behind an OpenAI-style /v1/audio/transcriptions.
@@ -86,4 +144,6 @@ services:
 
 volumes:
   teno-data:
+  ops-db:
+  zero-data:
   phoenix-data:

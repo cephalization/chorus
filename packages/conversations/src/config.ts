@@ -16,7 +16,7 @@ export const conversationConfig = Config.all({
    */
   hardBargeInMs: Config.Int('VOICE_HARD_BARGE_IN_MS').pipe(Config.withDefault(0)),
   /**
-   * Floor gate: before its first word, the agent waits while anyone is talking, and drops what
+   * Floor check: before its first word, the agent waits while anyone is talking, and drops what
    * it was about to say once someone has talked this long. 0 = off.
    */
   yieldMs: Config.Int('VOICE_YIELD_MS').pipe(Config.withDefault(1_200)),
