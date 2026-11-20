@@ -1,5 +1,5 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { AudioLines, ChevronRight } from 'lucide-react';
+import { AudioLines, ChevronRight, Keyboard } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { DecisionBadge, ToneBadge } from '@/components/status';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
@@ -47,6 +47,7 @@ const Row = ({ line, agent }: { line: TranscriptLine; agent: string }) => {
           <span className="text-muted-foreground font-mono text-xs tabular-nums">
             {clock(line.t)}
           </span>
+          {line.typed && <Keyboard className="text-muted-foreground size-3.5" aria-label="Typed" />}
           {line.interrupted && <ToneBadge tone="warn">interrupted</ToneBadge>}
           {line.classifications.map((g) => (
             <DecisionBadge

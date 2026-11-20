@@ -29,6 +29,7 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
+    "@teno/host-web": "workspace:*",
     "@teno/ops": "workspace:*",
     "@types/node": "catalog:",
     "@types/react": "^19.0.0",

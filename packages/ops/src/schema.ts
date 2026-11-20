@@ -52,6 +52,7 @@ create table if not exists line (
   voiced_ms double precision,
   interrupted boolean not null default false
 );
+alter table line add column if not exists typed boolean not null default false;
 create index if not exists line_session on line (session_id, seq);
 
 create table if not exists classification (

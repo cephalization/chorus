@@ -13,11 +13,13 @@ COPY --chown=vp:vp packages/core/package.json packages/core/
 COPY --chown=vp:vp packages/speech/package.json packages/speech/
 COPY --chown=vp:vp packages/conversations/package.json packages/conversations/
 COPY --chown=vp:vp packages/host-discord/package.json packages/host-discord/
+COPY --chown=vp:vp packages/host-web/package.json packages/host-web/
 COPY --chown=vp:vp packages/ops/package.json packages/ops/
 RUN vp install --frozen-lockfile --filter @teno/console...
 COPY --chown=vp:vp apps/console apps/console
-# Row types shared with the runtime.
+# Row and protocol types shared with the runtime.
 COPY --chown=vp:vp packages/ops/src packages/ops/src
+COPY --chown=vp:vp packages/host-web/src packages/host-web/src
 # The app, then the server as one file with its dependencies bundled in.
 RUN cd apps/console && vp build && vp build --ssr server/index.ts --outDir build/server
 RUN cp "$(vp env which node | head -1)" /tmp/node

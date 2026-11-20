@@ -12,6 +12,7 @@ COPY --chown=vp:vp packages/core/package.json packages/core/
 COPY --chown=vp:vp packages/speech/package.json packages/speech/
 COPY --chown=vp:vp packages/conversations/package.json packages/conversations/
 COPY --chown=vp:vp packages/host-discord/package.json packages/host-discord/
+COPY --chown=vp:vp packages/host-web/package.json packages/host-web/
 COPY --chown=vp:vp packages/ops/package.json packages/ops/
 RUN vp install --frozen-lockfile --prod --filter @teno/app...
 RUN cp "$(vp env which node | head -1)" /tmp/node
@@ -31,6 +32,7 @@ COPY packages/core/src packages/core/src
 COPY packages/speech/src packages/speech/src
 COPY packages/conversations/src packages/conversations/src
 COPY packages/host-discord/src packages/host-discord/src
+COPY packages/host-web/src packages/host-web/src
 COPY packages/ops/src packages/ops/src
 # Fail the image build if the DAVE native binding can't load on this platform.
 RUN cd packages/host-discord && node -e "import('@discordjs/voice').then(v => { const r = v.generateDependencyReport(); console.log(r); if (/davey: not found/.test(r)) process.exit(1); })"

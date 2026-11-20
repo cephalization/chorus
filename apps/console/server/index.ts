@@ -4,6 +4,7 @@
  *
  *   /                    the app (dist/)
  *   /api/zero/query      named queries, for the sync server
+ *   /api/web/*           browser sessions, with WebSockets -> WEB_HOST_URL
  *   /api/*               the runtime's file API           -> OPS_URL
  *   /zero/*              the sync server, with WebSockets  -> ZERO_URL
  *
@@ -30,6 +31,7 @@ const port = Number(process.env.PORT ?? 3000);
 const dist = resolve(process.env.CONSOLE_DIST ?? 'dist');
 const ops = new URL(process.env.OPS_URL ?? 'http://teno:8090');
 const zero = new URL(process.env.ZERO_URL ?? 'http://zero:4848');
+const web = new URL(process.env.WEB_HOST_URL ?? 'http://teno:8091');
 
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -109,6 +111,7 @@ const server = createServer((req, res) => {
       res.writeHead(answer.status, { 'content-type': 'application/json' });
       return void res.end(await answer.text());
     }
+    if (path.startsWith('/api/web/')) return forward(req, res, web, `${path}${url.search}`);
     if (path.startsWith('/api/')) return forward(req, res, ops, `${path}${url.search}`);
     // The sync server accepts one leading path segment, so the prefix passes straight through.
     if (path.startsWith('/zero/')) return forward(req, res, zero, `${path}${url.search}`);
@@ -131,13 +134,19 @@ const server = createServer((req, res) => {
   });
 });
 
-// WebSockets to the sync server: replay the upgrade upstream, then join the two sockets.
+// WebSockets, to the sync server or a browser session: replay the upgrade upstream, then join
+// the two sockets.
 server.on('upgrade', (req, socket, head) => {
   const url = new URL(req.url ?? '/', 'http://console');
-  if (!url.pathname.startsWith('/zero/')) return void socket.destroy();
+  const target = url.pathname.startsWith('/zero/')
+    ? zero
+    : url.pathname.startsWith('/api/web/')
+      ? web
+      : undefined;
+  if (!target) return void socket.destroy();
   const upstream = httpRequest({
-    host: zero.hostname,
-    port: zero.port,
+    host: target.hostname,
+    port: target.port,
     path: `${url.pathname}${url.search}`,
     method: 'GET',
     headers: req.headers,

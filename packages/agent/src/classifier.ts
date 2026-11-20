@@ -138,6 +138,42 @@ export const OverlapDecision = Decision.make({
   },
 });
 
+/** Words that may surround a stop phrase without changing what it means. */
+const FILLER = new Set([
+  'please',
+  'hey',
+  'ok',
+  'okay',
+  'oh',
+  'no',
+  'just',
+  'now',
+  'right',
+  'uh',
+  'um',
+]);
+
+const words = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+    .split(' ')
+    .filter(Boolean);
+
+/**
+ * Is the whole line an instruction to stop talking? True only when nothing is left but one of
+ * `phrases` once the agent's name and filler words are removed, so "Teno, stop please" counts
+ * and "stop by the shop on the way" does not. No model is asked: this must be immediate.
+ */
+export const isStopPhrase = (name: string, text: string, phrases: ReadonlyArray<string>) => {
+  const own = new Set(words(name));
+  const rest = words(text)
+    .filter((w) => !own.has(w) && !FILLER.has(w))
+    .join(' ');
+  return rest !== '' && phrases.some((phrase) => words(phrase).join(' ') === rest);
+};
+
 /** Does `text` mention the agent by name (tolerating a split like "te no")? */
 export const addresses = (name: string, text: string) => {
   const squash = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');

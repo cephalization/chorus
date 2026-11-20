@@ -27,7 +27,7 @@ whole deployment is composed in one file: [`apps/teno/src/main.ts`](./apps/teno/
 
 | Seam           | Service (package)                                          | Ships with                                                 | Swap by                                                       |
 | -------------- | ---------------------------------------------------------- | ---------------------------------------------------------- | ------------------------------------------------------------- |
-| Host           | `Hooks` consumer + `VoiceOutput` (`@teno/core`)            | `DiscordHost` (`@teno/host-discord`)                       | Writing two layers; see [Adding a host](#adding-a-host)       |
+| Host           | `Hooks` consumer + `VoiceOutput` (`@teno/core`)            | `DiscordHost` and `WebHost` (`@teno/host-web`)             | Writing two layers; see [Adding a host](#adding-a-host)       |
 | Speech → text  | `SpeechToText` (`@teno/speech`)                            | Parakeet, any OpenAI-style `/audio/transcriptions`         | `STT_URL`, or another layer                                   |
 | Text → speech  | `TextToSpeech` (`@teno/speech`)                            | fiato, any OpenAI-style `/audio/speech` returning Ogg Opus | `TTS_URL`, or another layer                                   |
 | Inbox          | `Inbox` (`@teno/conversations`)                            | JSONL files under `TENO_HOME`                              | Another layer (sandbox filesystem, database)                  |
@@ -49,6 +49,7 @@ packages/speech/         # SpeechToText, TextToSpeech, Ogg Opus muxer, boot self
 packages/conversations/  # Listener (speech in), Speaker (speech out), Inbox, Floor (who is talking)
 packages/agent/          # the classifier, sandbox, the speaker and worker agents, and what starts their turns
 packages/host-discord/   # Discord: gateway, slash commands, voice sessions, consent, autojoin
+packages/host-web/       # the browser as a host: sessions created and joined from the console
 packages/ops/            # operations: records what the runtime does to Postgres, serves the files
 services/tts/            # fiato TTS (Python, ONNX) behind /v1/audio/speech
 services/sandbox/        # the worker's sandbox: a real shell behind POST /exec
@@ -229,6 +230,18 @@ is alone with the agent comes from the host and is recorded on each utterance; i
 asked of the model. A newer line that is not ignored replaces a reply still pending for that
 conversation.
 
+#### Interrupting
+
+Three things stop the agent, and all three end in the same place (`interrupt` in
+`packages/agent/src/runtime.ts`), which stops playback and drops the replies queued behind it:
+
+- **A stop phrase.** While the agent is speaking, a line that is nothing but "stop", "hold on",
+  "that's enough" and the like (with or without its name or "please") stops it at once, with no
+  model call. Spoken or typed. Set the list with `AGENT_STOP_PHRASES`.
+- **A host's stop control.** A host calls `Hooks.onInterrupt`; the web host does when someone
+  presses Stop. It is recorded in the inbox as an `interrupt` event.
+- **The overlap classifier**, for anything else spoken during playback (below).
+
 When someone speaks during playback, two questions are asked: does the speaker want the agent to stop
 (`wantsStop`), and is it aimed at the agent (`toAgent`)? Speech stops only when the first is
 0.7 or above and the second 0.4 or above, so "mm-hmm" and a remark to someone else do not
@@ -282,14 +295,14 @@ says with timings, and dumps the conversation file and any notes the worker wrot
 `docker compose up` also starts the operations console at <http://localhost:3000>
 (`CONSOLE_PORT` changes the port). Everything in it updates live:
 
-| Page       | What it shows                                                                                    |
-| ---------- | ------------------------------------------------------------------------------------------------ |
-| Overview   | Live rooms, headline latencies, agent status, the activity feed                                  |
-| Sessions   | Every conversation, live or past, with the classifier's scores for each line                     |
-| Agents     | Each agent turn: its prompt, the model output, its tool calls, tokens                            |
-| Classifier | Every decision with its probabilities, the reply/maybe/ignore split, latency                     |
-| Files      | The workspace under `TENO_HOME`: a file tree, a viewer, and what changed since you opened a file |
-| System     | CPU, memory, event loop delay, speech and agent latencies, counters, deployment settings         |
+| Page       | What it shows                                                                                     |
+| ---------- | ------------------------------------------------------------------------------------------------- |
+| Overview   | Live rooms, headline latencies, agent status, the activity feed                                   |
+| Sessions   | Every conversation, live or past, with the classifier's scores for each line; create and join one |
+| Agents     | Each agent turn: its prompt, the model output, its tool calls, tokens                             |
+| Classifier | Every decision with its probabilities, the reply/maybe/ignore split, latency                      |
+| Files      | The workspace under `TENO_HOME`: a file tree, a viewer, and what changed since you opened a file  |
+| System     | CPU, memory, event loop delay, speech and agent latencies, counters, deployment settings          |
 
 How it gets its data:
 
@@ -337,6 +350,33 @@ through shadcn's chart component.
 The console uses [`@pierre/trees`](https://trees.software/) for the file tree,
 [`@pierre/diffs`](https://diffs.com/) for files and diffs, and
 [`@pierre/words`](https://diffs.com/words) for streaming Markdown.
+
+## Web host
+
+`WebHost` makes the browser a host next to Discord. From the console's Sessions page, **New
+session** creates a room and joins it. What you type is recorded as an `utterance` marked
+`typed` and goes through the same classifier and agents as speech, with no transcription. The
+reply is synthesised as usual: each sentence is sent to every browser in the room as an Ogg
+Opus clip and its text is added to the transcript as the clip starts.
+
+| Call                                                 | What it does                                    |
+| ---------------------------------------------------- | ----------------------------------------------- |
+| `POST /api/web/sessions` `{ name }`                  | Creates a session; returns `{ sessionId }`      |
+| `POST /api/web/sessions/:id/end`                     | Ends it                                         |
+| `WS /api/web/sessions/:id/socket?participant=&name=` | Joins: typed lines go up, audio clips come down |
+
+Typing is not talking over anyone: a typed line never cuts a reply off, and its own reply
+waits for the one in progress. To stop the agent there is a **Stop** button (or Escape in the
+message box). Each listener sets their own volume and playback speed; neither affects the room.
+
+The message types are in `packages/host-web/src/protocol.ts`. A session with nobody in it ends
+after `WEB_SESSION_IDLE_MS` (five minutes). `VoiceOutput` is shared between hosts:
+`WebHost.output` plays into the sessions it owns and passes the rest to the output underneath
+(`apps/teno/src/main.ts`).
+
+Not there yet: microphone audio from the browser (the socket is where it will go), and any
+login. The port (`WEB_HOST_PORT`) is not published; the console proxies it, so anyone who can
+open the console can create sessions and type into them.
 
 ## Discord host
 

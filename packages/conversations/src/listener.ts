@@ -9,8 +9,8 @@ import { echoRatio, hasWords, isFiller, isSilenceFrame } from './text.ts';
 
 /**
  * Speech input, as host handlers: each speaker's utterance → Ogg Opus → STT → one
- * `utterance` line in the conversation's inbox. Session and participant changes are recorded
- * alongside. Noise that isn't speech never reaches the inbox.
+ * `utterance` line in the conversation's inbox. A typed line becomes the same event without
+ * the transcription step. Session and participant changes are recorded alongside. Noise that isn't speech never reaches the inbox.
  */
 export const Listener = Effect.gen(function* () {
   const cfg = yield* conversationConfig;
@@ -106,6 +106,35 @@ export const Listener = Effect.gen(function* () {
         participantId,
         name: displayName,
       }),
+    // Speech stops here, at once. The event tells whoever runs the agents to drop queued replies.
+    onInterrupt: ({ sessionId, participantId, displayName }) =>
+      speaker.stop(sessionId).pipe(
+        Effect.andThen(
+          record(sessionId, {
+            type: 'interrupt',
+            t: Date.now(),
+            participantId,
+            name: displayName,
+          }),
+        ),
+      ),
+    onText: ({ sessionId, speakerId, speakerName, text, context }) =>
+      Effect.gen(function* () {
+        if (!hasWords(text)) return;
+        const room = yield* context();
+        yield* inbox.append(sessionId, {
+          type: 'utterance',
+          t: Date.now(),
+          speakerId,
+          speaker: speakerName,
+          text: text.trim(),
+          voicedMs: 0,
+          typed: true,
+          ...(room.occupantCount === null ? {} : { occupants: room.occupantCount }),
+          ...(room.oneOnOne ? { oneOnOne: true as const } : {}),
+        });
+        yield* Effect.logInfo('typed', { sessionId, speaker: speakerName, chars: text.length });
+      }).pipe(logFailure('typed line'), Effect.withTracer(tracer)),
     onVoiceStream: (input) =>
       Effect.gen(function* () {
         const { sessionId, speakerId, speakerName, packets, scope } = input;

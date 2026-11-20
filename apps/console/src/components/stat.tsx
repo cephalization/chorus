@@ -35,14 +35,14 @@ export const Stat = ({
   <Card>
     <CardHeader>
       <CardDescription>{label}</CardDescription>
-      <CardTitle className="flex items-baseline gap-1 text-2xl tabular-nums">
+      <CardTitle className="flex items-baseline gap-1 text-2xl whitespace-nowrap tabular-nums">
         {loading ? <Skeleton className="h-7 w-20" /> : value}
         {unit && !loading && (
           <span className="text-muted-foreground text-sm font-normal">{unit}</span>
         )}
       </CardTitle>
       {(action || spark) && (
-        <CardAction className={spark ? 'w-28 self-center' : undefined}>
+        <CardAction className={spark ? 'w-24 self-center' : undefined}>
           {action ?? spark}
         </CardAction>
       )}

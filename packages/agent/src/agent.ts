@@ -109,7 +109,10 @@ const makeLoop = Effect.fnUntraced(function* (options: AgentOptions) {
         const before = yield* Ref.get(current.history);
         const turn = `${options.name}-${++turnCount}`;
         const began = Date.now();
-        const done = (outcome: 'done' | 'interrupted' | 'failed', error?: string) =>
+        let ended = false;
+        const done = (outcome: 'done' | 'interrupted' | 'failed', error?: string) => {
+          if (ended) return;
+          ended = true;
           activity.emit({
             type: 'agent_done',
             t: Date.now(),
@@ -119,6 +122,7 @@ const makeLoop = Effect.fnUntraced(function* (options: AgentOptions) {
             ms: Date.now() - began,
             error,
           });
+        };
         activity.emit({ type: 'agent_turn_started', t: began, agent: options.name, turn, message });
         // The toolkit's handlers are already bound, so the model is the only requirement left.
         const round = current
@@ -132,6 +136,7 @@ const makeLoop = Effect.fnUntraced(function* (options: AgentOptions) {
         yield* round.pipe(
           Effect.provideService(LanguageModel.LanguageModel, model),
           // A cut-off turn would leave a half-written round behind: rewind, and say what happened.
+          // Interruption does not reach `catchCause` below, so the turn's end is reported here.
           Effect.onInterrupt(() =>
             Ref.set(
               current.history,
@@ -141,7 +146,7 @@ const makeLoop = Effect.fnUntraced(function* (options: AgentOptions) {
                   `${message}\n\n(This turn was cut off before you finished: the conversation moved on.)`,
                 ),
               ),
-            ),
+            ).pipe(Effect.andThen(Effect.sync(() => done('interrupted')))),
           ),
           Effect.tap(() => Effect.sync(() => done('done'))),
           Effect.catchCause((cause) => {

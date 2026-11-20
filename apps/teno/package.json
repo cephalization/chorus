@@ -13,6 +13,7 @@
     "@teno/conversations": "workspace:*",
     "@teno/core": "workspace:*",
     "@teno/host-discord": "workspace:*",
+    "@teno/host-web": "workspace:*",
     "@teno/ops": "workspace:*",
     "@teno/speech": "workspace:*",
     "effect": "catalog:"

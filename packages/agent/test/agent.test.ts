@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Floor, Inbox, InboxFeed, Speaker, publishing } from '@teno/conversations';
-import { VoiceOutput } from '@teno/core';
+import { Activity, VoiceOutput, type ActivityEvent } from '@teno/core';
 import { TextToSpeech } from '@teno/speech';
 import { ConfigProvider, Effect, Layer, Stream } from 'effect';
 import { AiError, DecisionModel, LanguageModel, type Response } from 'effect/ai';
@@ -15,6 +15,7 @@ import {
   addresses,
   decideOverlap,
   decideReply,
+  isStopPhrase,
   stringFields,
   type TurnVerdict,
 } from '../src/index.ts';
@@ -71,6 +72,18 @@ describe('Classifier', () => {
     ...v,
   });
   const cold = { named: false, engaged: false, oneOnOne: false, sameSpeaker: false };
+
+  it('recognises a stop phrase only when it is the whole line', () => {
+    const phrases = ['stop', 'hold on', "that's enough"];
+    const stop = (text: string) => isStopPhrase('Teno', text, phrases);
+    expect(stop('Stop.')).toBe(true);
+    expect(stop('Okay Teno, stop please!')).toBe(true);
+    expect(stop("No no, that's enough")).toBe(true);
+    expect(stop('hold on')).toBe(true);
+    expect(stop('stop by the shop on the way')).toBe(false);
+    expect(stop("I can't stop laughing")).toBe(false);
+    expect(stop('Teno?')).toBe(false);
+  });
 
   it('decides replies from the atomic answers and what the code knows', () => {
     // Called by name, exactly or as the model heard it.
@@ -246,7 +259,12 @@ const call = (id: string, name: string, params: object): Response.StreamPartEnco
 };
 
 describe('AgentRuntime', () => {
-  const stack = (model: Layer.Layer<LanguageModel.LanguageModel>, home: string, heard: string[]) =>
+  const stack = (
+    model: Layer.Layer<LanguageModel.LanguageModel>,
+    home: string,
+    heard: string[],
+    clipMs = 0,
+  ) =>
     AgentRuntime.pipe(
       Layer.provide(WorkerEnvironment),
       Layer.provideMerge(Speaker.layer),
@@ -264,7 +282,9 @@ describe('AgentRuntime', () => {
             VoiceOutput,
             VoiceOutput.of({
               play: (_s, clip) =>
-                Effect.sync(() => void heard.push(new TextDecoder().decode(clip))),
+                Effect.sync(() => void heard.push(new TextDecoder().decode(clip))).pipe(
+                  Effect.andThen(Effect.sleep(`${clipMs} millis`)),
+                ),
               stop: () => Effect.void,
               isPlaying: () => false,
             }),
@@ -309,6 +329,71 @@ describe('AgentRuntime', () => {
     expect(model.prompts[0]).toContain('did you feed the dog');
     expect(model.prompts[0]).toContain('what time is it');
     expect(model.prompts[1]).toContain('Spoken: \\"It is noon. Anything else?\\"');
+  });
+
+  it('queues a typed line behind the reply in progress, and stops at once for a stop phrase or an interrupt', async () => {
+    const heard: string[] = [];
+    const activity: ActivityEvent[] = [];
+    const reply = (id: string, text: string) => [
+      call(id, 'respond', { sessionId: 's', text }),
+      [finish('stop')],
+    ];
+    const model = scripted([
+      ...reply('c1', 'First one. Second one. Third one.'),
+      ...reply('c2', 'Typed answer.'),
+      // A turn that is cut off never reaches its second round.
+      reply('c3', 'Alpha one. Beta two. Gamma three. Delta four.')[0]!,
+      reply('c4', 'Red one. Blue two. Green three. Gold four.')[0]!,
+    ]);
+    const events = await Effect.runPromise(
+      Effect.gen(function* () {
+        const inbox = yield* Inbox;
+        yield* Effect.sleep('20 millis');
+
+        // Typed during a reply: the reply finishes, then the typed line is answered.
+        yield* inbox.append('s', say('Sam', 'Teno, count to three'));
+        yield* Effect.sleep('150 millis');
+        yield* inbox.append('s', { ...say('Sam', 'Teno, one more thing'), typed: true });
+        yield* Effect.sleep('600 millis');
+        expect(heard).toEqual(['First one.', 'Second one.', 'Third one.', 'Typed answer.']);
+
+        // A stop phrase during a reply: playback stops and nothing answers it.
+        yield* inbox.append('s', say('Sam', 'Teno, the alphabet'));
+        yield* Effect.sleep('150 millis');
+        yield* inbox.append('s', say('Sam', 'Okay Teno, stop please'));
+        yield* Effect.sleep('400 millis');
+        expect(heard.slice(4)).toEqual(['Alpha one.', 'Beta two.']);
+
+        // A host's stop button arrives as an interrupt event and does the same.
+        yield* inbox.append('s', say('Sam', 'Teno, the colours'));
+        yield* Effect.sleep('150 millis');
+        yield* inbox.append('s', {
+          type: 'interrupt',
+          t: Date.now(),
+          participantId: 'u1',
+          name: 'Sam',
+        });
+        yield* Effect.sleep('400 millis');
+        expect(heard.slice(6)).toEqual(['Red one.', 'Blue two.']);
+        return yield* inbox.read('s');
+      }).pipe(
+        Effect.provide(
+          stack(model.layer, mkdtempSync(join(tmpdir(), 'teno-')), heard, 100).pipe(
+            Layer.provide(Layer.succeed(Activity, { emit: (e) => void activity.push(e) })),
+          ),
+        ),
+      ),
+    );
+    const said = events.filter((e) => e.type === 'said');
+    expect(said.map((e) => e.interrupted ?? false)).toEqual([false, false, true, true]);
+    // Every turn that started is reported as ended, the cut-off ones as interrupted.
+    expect(activity.filter((e) => e.type === 'agent_turn_started')).toHaveLength(4);
+    expect(activity.flatMap((e) => (e.type === 'agent_done' ? [e.outcome] : []))).toEqual([
+      'done',
+      'done',
+      'interrupted',
+      'interrupted',
+    ]);
   });
 
   it('gives the speaker a shell over the shared workspace', async () => {

@@ -11,6 +11,7 @@ import { defineConfig, type Plugin } from 'vite-plus';
  */
 const ops = process.env.OPS_URL ?? 'http://127.0.0.1:8090';
 const zero = process.env.ZERO_URL ?? 'http://127.0.0.1:4848';
+const web = process.env.WEB_HOST_URL ?? 'http://127.0.0.1:8091';
 
 const queryEndpoint = (): Plugin => ({
   name: 'teno-query-endpoint',
@@ -45,6 +46,7 @@ export default defineConfig(({ command, isSsrBuild }) => ({
     // The sync server calls the query endpoint from its container.
     allowedHosts: ['host.docker.internal'],
     proxy: {
+      '/api/web': { target: web, ws: true },
       '/api': { target: ops, changeOrigin: true },
       // The sync server accepts one leading path segment, so the prefix passes straight through.
       '/zero': { target: zero, ws: true },

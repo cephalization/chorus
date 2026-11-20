@@ -133,7 +133,9 @@ export const makeProjector = (options: ProjectorOptions) => {
     t: number,
     kind: LineRow['kind'],
     text: string,
-    more: Partial<Pick<LineRow, 'speaker' | 'speakerId' | 'voicedMs' | 'interrupted'>> = {},
+    more: Partial<
+      Pick<LineRow, 'speaker' | 'speakerId' | 'voicedMs' | 'interrupted' | 'typed'>
+    > = {},
   ) => {
     const row: LineRow = {
       id: `${live.row.id}:${String(++live.lines).padStart(6, '0')}`,
@@ -146,6 +148,7 @@ export const makeProjector = (options: ProjectorOptions) => {
       speakerId: more.speakerId ?? null,
       voicedMs: more.voicedMs ?? null,
       interrupted: more.interrupted ?? false,
+      typed: more.typed ?? false,
     };
     lines.push(row);
     return row;
@@ -210,11 +213,17 @@ export const makeProjector = (options: ProjectorOptions) => {
           speaker: e.speaker,
           speakerId: e.speakerId,
           voicedMs: e.voicedMs,
+          typed: e.typed === true,
         });
         live.recent.push({ id: row.id, speaker: e.speaker, text: e.text });
         if (live.recent.length > 24) live.recent.shift();
         break;
       }
+      case 'interrupt':
+        s.speaking = null;
+        count('interrupt');
+        line(live, e.t, 'note', `${e.name} stopped the reply`);
+        break;
       case 'said':
         s.said++;
         s.speaking = null;
@@ -284,7 +293,8 @@ export const makeProjector = (options: ProjectorOptions) => {
           measure(event.t, 'response', Math.max(0, event.t - live.pendingSince));
           live.pendingSince = undefined;
         }
-        live.row.speaking = event.text;
+        // One reply is several sentences: the text grows as each one starts playing.
+        live.row.speaking = live.row.speaking ? `${live.row.speaking} ${event.text}` : event.text;
         live.row.speakingAt = event.t;
         dirtySessions.add(live);
         break;

@@ -1,0 +1,19 @@
+{
+  "name": "@teno/host-web",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./protocol": "./src/protocol.ts"
+  },
+  "dependencies": {
+    "@teno/core": "workspace:*",
+    "effect": "catalog:",
+    "ws": "8.23.0"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "@types/ws": "8.18.1"
+  }
+}

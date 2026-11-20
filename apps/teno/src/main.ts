@@ -7,6 +7,7 @@ import {
 } from '@teno/agent';
 import { ConversationsLive, Inbox, InboxFeed, publishing } from '@teno/conversations';
 import { DiscordHost, discordCounters } from '@teno/host-discord';
+import { WebHost } from '@teno/host-web';
 import { Ops } from '@teno/ops';
 import { PhoenixTracing, SpeechSelfCheck, SpeechToText, TextToSpeech } from '@teno/speech';
 import { Config, Effect, Layer, Option } from 'effect';
@@ -14,7 +15,7 @@ import { Config, Effect, Layer, Option } from 'effect';
 /**
  * The whole deployment is this file: pick a layer for each seam.
  *
- *   host      where the conversations happen        DiscordHost (or your own voice server)
+ *   host      where the conversations happen        DiscordHost and WebHost (or your own)
  *   speech    speech to text, text to speech        any OpenAI-compatible STT / TTS
  *   inbox     where transcripts land for the agents JSONL files under TENO_HOME
  *   sandbox   the workspace the agents share        just-bash over TENO_HOME
@@ -49,11 +50,15 @@ const Conversations = Layer.mergeAll(Agents, SpeechSelfCheck).pipe(
   Layer.provide([Speech, publishing(Inbox.files), PhoenixTracing]),
 );
 
+/** Each session's speech goes to the host that owns it: web sessions first, the rest to Discord. */
+const Output = WebHost.output.pipe(Layer.provideMerge(DiscordHost.output));
+
 export const app = Layer.mergeAll(
   DiscordHost.layer,
+  WebHost.layer,
   Ops.server({ counters: () => discordCounters }),
 ).pipe(
   Layer.provideMerge(Conversations),
-  Layer.provideMerge(DiscordHost.output),
+  Layer.provideMerge(Output),
   Layer.provide([InboxFeed.layer, Ops.activity]),
 );

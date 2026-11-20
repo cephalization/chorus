@@ -1,9 +1,10 @@
 import { useQuery } from '@rocicorp/zero/react';
 import { Link } from '@tanstack/react-router';
 import { Bot, Radio } from 'lucide-react';
-import { Blank } from '@/components/blank';
+import { Blank, BlankItem } from '@/components/blank';
 import { Sparkline } from '@/components/charts';
 import { Columns, Facts, Page, Stack, StatGrid } from '@/components/layout';
+import { NewSession } from '@/components/new-session';
 import { Panel, Stat } from '@/components/stat';
 import { Dot, ToneBadge } from '@/components/status';
 import { Timeline } from '@/components/timeline';
@@ -160,10 +161,10 @@ export const Overview = () => {
                 ))}
               </ItemGroup>
             ) : (
-              <Blank icon={Radio} title="No live sessions">
-                {runtime?.agent ?? 'The agent'} is not in a room. Join a voice channel and run{' '}
-                <code className="font-mono">/join</code>. Live sessions are listed here.
-              </Blank>
+              <BlankItem icon={Radio} title="No live sessions" action={<NewSession />}>
+                Run <code className="font-mono">/join</code> in a voice channel, or create a session
+                here.
+              </BlankItem>
             )}
           </Panel>
           <Panel title="Activity" description="Everything the runtime did, newest first" flush>
@@ -210,7 +211,9 @@ export const Overview = () => {
                 ))}
               </ItemGroup>
             ) : (
-              <Blank icon={Bot} title="No agent turns yet" />
+              <BlankItem icon={Bot} title="No agent turns yet" size="sm">
+                Listed after the first turn.
+              </BlankItem>
             )}
           </Panel>
           <Panel title="Totals" description="Since the database was created">

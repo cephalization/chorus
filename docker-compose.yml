@@ -15,6 +15,7 @@ services:
       TTS_URL: ${TTS_URL:-http://tts:8000/v1}
       PORT: '8080'
       OPS_PORT: '8090'
+      WEB_HOST_PORT: '8091'
       OPS_DATABASE_URL: postgres://postgres:${OPS_DB_PASSWORD:-teno}@postgres:5432/teno
       SANDBOX_URL: ${SANDBOX_URL:-http://sandbox:8070}
     volumes:
@@ -55,6 +56,7 @@ services:
       dockerfile: apps/console/Dockerfile
     environment:
       OPS_URL: http://teno:8090
+      WEB_HOST_URL: http://teno:8091
       ZERO_URL: http://zero:4848
     ports:
       - '127.0.0.1:${CONSOLE_PORT:-3000}:3000'

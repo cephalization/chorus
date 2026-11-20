@@ -41,7 +41,7 @@ export type SessionRow = {
   participants: Record<string, string>;
   utterances: number;
   said: number;
-  /** The sentence playing right now, if any. */
+  /** The reply being played right now, as far as it has got. */
   speaking: string | null;
   speakingAt: number | null;
   lastActivity: number;
@@ -59,6 +59,8 @@ export type LineRow = {
   readonly text: string;
   readonly voicedMs: number | null;
   readonly interrupted: boolean;
+  /** Typed into the session instead of spoken. */
+  readonly typed: boolean;
 };
 
 export type ClassificationRow = {

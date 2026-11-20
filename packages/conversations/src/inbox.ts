@@ -12,7 +12,7 @@ export type ConversationEvent =
       readonly spaceId?: string | undefined;
     }
   | {
-      /** Something a human said, as transcribed (expect errors and dropped words). */
+      /** Something a person said, as transcribed (expect errors and dropped words), or typed. */
       readonly type: 'utterance';
       readonly t: number;
       readonly speakerId: string;
@@ -23,6 +23,8 @@ export type ConversationEvent =
       readonly occupants?: number | undefined;
       /** The host verified this speaker and the agent were alone together. */
       readonly oneOnOne?: true | undefined;
+      /** The line was typed, not spoken: `text` is exact and `voicedMs` is 0. */
+      readonly typed?: true | undefined;
     }
   | {
       /** What the agent actually said aloud; `interrupted` when it was cut off part-way. */
@@ -33,6 +35,13 @@ export type ConversationEvent =
     }
   | {
       readonly type: 'participant_joined' | 'participant_left';
+      readonly t: number;
+      readonly participantId: string;
+      readonly name: string;
+    }
+  | {
+      /** A participant stopped the agent's speech on purpose (a stop button). */
+      readonly type: 'interrupt';
       readonly t: number;
       readonly participantId: string;
       readonly name: string;

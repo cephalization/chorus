@@ -1,7 +1,7 @@
 const workspace = [
   'You share a workspace with the other agents, reachable through the bash tool:',
   '/conversations/<id>.jsonl holds each live conversation, one JSON event per line',
-  '(utterance = a person spoke, said = what the speaker agent said aloud, plus joins and leaves).',
+  '(utterance = a person spoke, or typed when marked typed; said = what the speaker agent said aloud; interrupt = a person stopped the reply on purpose, so do not repeat or continue it unless asked; plus joins and leaves).',
   '/notes is where agents leave files for each other.',
 ].join(' ');
 

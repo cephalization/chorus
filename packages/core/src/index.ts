@@ -43,6 +43,20 @@ export type VoiceInput = SessionRef & {
   readonly format: { codec: 'opus'; container: 'raw-packets'; clockRate: 48000 };
 };
 
+/** One line a participant typed into a session. It is already text: nothing is transcribed. */
+export type TextInput = SessionRef & {
+  readonly context: () => Effect.Effect<RoomContext>;
+  readonly speakerId: string;
+  readonly speakerName: string;
+  readonly text: string;
+};
+
+/** A participant asked for the agent's speech to stop now (a stop button, a hardware key). */
+export type InterruptInput = SessionRef & {
+  readonly participantId: string;
+  readonly displayName: string;
+};
+
 export type ParticipantInput = SessionRef & {
   readonly participantId: string;
   readonly displayName: string;
@@ -74,6 +88,10 @@ export type Handlers = {
   readonly onMessage: (input: MessageInput) => Effect.Effect<void, unknown>;
   /** One speaker's utterance; at most one consumer. */
   readonly onVoiceStream: (input: VoiceInput) => Effect.Effect<void, unknown>;
+  /** A line typed into a live session, handled like an utterance that needs no transcription. */
+  readonly onText?: (input: TextInput) => Effect.Effect<void, unknown>;
+  /** Stop the agent's speech in a session and drop the replies it has queued. */
+  readonly onInterrupt?: (input: InterruptInput) => Effect.Effect<void, unknown>;
   /** Connected and able to play audio. Participant hooks wait for this to finish. */
   readonly onSessionStart?: (input: SessionRef) => Effect.Effect<void, unknown>;
   /** Runs before teardown (bounded by the host), so a last word is possible when connected. */
@@ -145,6 +163,8 @@ export const compose = (...parts: ReadonlyArray<Partial<Handlers>>): Handlers =>
   return {
     onMessage: all('onMessage'),
     onVoiceStream: voice[0] ?? Hooks.noop.onVoiceStream,
+    onText: all('onText'),
+    onInterrupt: all('onInterrupt'),
     onSessionStart: all('onSessionStart'),
     onSessionEnd: all('onSessionEnd'),
     onParticipantJoin: all('onParticipantJoin'),

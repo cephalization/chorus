@@ -50,6 +50,8 @@ const describe = (row: TimelineEvent): [LucideIcon, Tone, ReactNode] => {
           return [DoorOpen, 'muted', <>{f.name} joined</>];
         case 'participant_left':
           return [DoorOpen, 'muted', <>{f.name} left</>];
+        case 'interrupt':
+          return [Square, 'warn', <>{f.name} stopped the reply</>];
         case 'utterance':
           return [
             Ear,

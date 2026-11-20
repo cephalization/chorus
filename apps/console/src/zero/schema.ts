@@ -71,6 +71,7 @@ const line = table('line')
     text: string(),
     voicedMs: number().from('voiced_ms').optional(),
     interrupted: boolean(),
+    typed: boolean(),
   })
   .primaryKey('id');
 
