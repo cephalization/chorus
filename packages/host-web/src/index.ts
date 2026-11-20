@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import {
   Hooks,
+  SessionRecords,
   VoiceOutput,
   VoiceOutputError,
   type RoomContext,
@@ -129,7 +130,9 @@ const clean = (value: unknown, max: number, fallback: string) =>
     .slice(0, max) || fallback;
 
 /**
- * Sessions that people create and join from a browser, on WEB_HOST_PORT (off when unset).
+ * Sessions that people create and join from a browser, on WEB_HOST_PORT (off when unset). A
+ * session ends when everyone has left it for a while, and can be opened again afterwards: it
+ * keeps its id, so the conversation continues in the same transcript.
  * Today a participant types and listens; the socket is where microphone audio will go.
  * There is no authentication: keep the port on a private network, behind the console.
  */
@@ -139,6 +142,7 @@ const server = Layer.effectDiscard(
     if (Option.isNone(port)) return;
     const idleMs = yield* Config.Int('WEB_SESSION_IDLE_MS').pipe(Config.withDefault(300_000));
     const hooks = yield* Hooks;
+    const records = yield* SessionRecords;
     const rooms = yield* WebRooms;
     const run = Effect.runPromiseWith(yield* Effect.context<never>());
 
@@ -187,18 +191,34 @@ const server = Layer.effectDiscard(
         room.idle = setTimeout(() => void end(room, 'left'), idleMs);
     };
 
-    const create = (name: string): Room => {
+    /** Start a room: a new session, or an earlier one opened again under the same id. */
+    const open = (ref: SessionRef, resumed: boolean): Room => {
       const room: Room = {
-        ref: { sessionId: randomUUID(), host: HOST, roomId: name },
+        ref,
         participants: new Map(),
         queue: Promise.resolve(),
         playing: false,
         clips: 0,
       };
-      rooms.set(room.ref.sessionId, room);
-      void enqueue(room, 'session start', hooks.onSessionStart?.(room.ref));
+      rooms.set(ref.sessionId, room);
+      void enqueue(
+        room,
+        'session start',
+        hooks.onSessionStart?.(resumed ? { ...ref, resumed: true } : ref),
+      );
       watchIdle(room);
       return room;
+    };
+
+    /**
+     * The room of a web session that ended, started again with the same id so the conversation
+     * continues in the same transcript. Undefined when there was no such web session.
+     */
+    const resume = async (sessionId: string): Promise<Room | undefined> => {
+      const earlier = await run(records.find(sessionId));
+      if (earlier?.host !== HOST) return undefined;
+      // Two requests may have looked at once; the first to return made the room.
+      return rooms.get(sessionId) ?? open({ ...earlier, sessionId }, true);
     };
 
     const join = (room: Room, participantId: string, name: string, socket: WebSocket) => {
@@ -280,12 +300,24 @@ const server = Layer.effectDiscard(
       }
       if (parts.length === 3) {
         const body = (await readJson(req)) as CreateSessionRequest;
-        const room = create(clean(body.name, 60, 'Console room'));
+        const room = open(
+          { sessionId: randomUUID(), host: HOST, roomId: clean(body.name, 60, 'Console room') },
+          false,
+        );
         const created: CreateSessionResponse = {
           sessionId: room.ref.sessionId,
           roomId: room.ref.roomId,
         };
         return json(res, 201, created);
+      }
+      if (parts[4] === 'resume') {
+        const resumed = rooms.get(parts[3] ?? '') ?? (await resume(parts[3] ?? ''));
+        if (!resumed) return json(res, 404, { error: 'no such web session' });
+        const answer: CreateSessionResponse = {
+          sessionId: resumed.ref.sessionId,
+          roomId: resumed.ref.roomId,
+        };
+        return json(res, 200, answer);
       }
       const room = rooms.get(parts[3] ?? '');
       if (!room) return json(res, 404, { error: 'no such live session' });

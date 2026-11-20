@@ -30,8 +30,8 @@ else
   echo "sandbox: private networks fenced off"
 fi
 
-mkdir -p /data/work /data/notes /data/conversations
-chown 65534:65534 /data /data/work /data/notes 2>/dev/null || true
+mkdir -p /data/work/repos /data/work/scratch /data/.cache /data/notes /data/files /data/conversations
+chown 65534:65534 /data /data/work /data/work/repos /data/work/scratch /data/.cache /data/notes /data/files 2>/dev/null || true
 
 # tini reaps what the agents' commands leave behind.
 exec tini -- setpriv --reuid=65534 --regid=65534 --clear-groups \

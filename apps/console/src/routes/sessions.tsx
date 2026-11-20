@@ -1,10 +1,13 @@
 import { useQuery } from '@rocicorp/zero/react';
 import { Link, useParams } from '@tanstack/react-router';
-import { Info, MessagesSquare } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { Bot, FileText, FolderTree, Info, List, MessagesSquare, RotateCcw } from 'lucide-react';
+import { Suspense, lazy, useCallback, useMemo, useRef, useState } from 'react';
+import type { TabNode, WorkspaceModelInput } from 'react-resizable-panels';
+import { AgentsPane } from '@/components/agents-pane';
 import { Blank } from '@/components/blank';
 import { Composer } from '@/components/composer';
 import { DecisionSplit } from '@/components/decisions';
+import { Dock, tabsOf, type DockHandle } from '@/components/dock';
 import { Facts, Frame, PaneHeader, Stack } from '@/components/layout';
 import { NewSession } from '@/components/new-session';
 import { Panel } from '@/components/stat';
@@ -21,13 +24,13 @@ import {
   ItemMedia,
   ItemTitle,
 } from '@/components/ui/item';
-import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
+import { Spinner } from '@/components/ui/spinner';
 import { useWide } from '@/hooks/use-wide';
 import { dateTime, initials, shortId } from '@/lib/format';
 import {
   endSession,
+  resumeSession,
   takeJoinWhenOpened,
   unlockAudio,
   useIdentity,
@@ -35,9 +38,16 @@ import {
   type Identity,
 } from '@/lib/room';
 import { Ago, Elapsed } from '@/lib/time';
+import { cn } from '@/lib/utils';
 import { useRuntime } from '@/zero/hooks';
 import { queries } from '@/zero/queries';
 import type { Session } from '@/zero/schema';
+
+// The tree and the viewer bring a syntax highlighter; they load when a files pane is shown.
+const FilesPane = lazy(() => import('@/components/files').then((m) => ({ default: m.FilesPane })));
+const FileViewer = lazy(() =>
+  import('@/components/files').then((m) => ({ default: m.FileViewer })),
+);
 
 const title = (session: Session) => session.roomId || shortId(session.id);
 
@@ -82,7 +92,7 @@ const SessionList = ({
   </ScrollArea>
 );
 
-const Details = ({ session }: { session: Session }) => {
+const Details = ({ session, onReset }: { session: Session; onReset: () => void }) => {
   const [classifications] = useQuery(
     queries.classifications.recent({ sessionId: session.id, classifier: 'turn', limit: 1000 }),
   );
@@ -128,6 +138,10 @@ const Details = ({ session }: { session: Session }) => {
             <p className="text-muted-foreground text-sm">Nobody.</p>
           )}
         </Panel>
+        <Button variant="outline" size="sm" onClick={onReset}>
+          <RotateCcw />
+          Reset the pane layout
+        </Button>
       </Stack>
     </ScrollArea>
   );
@@ -167,7 +181,7 @@ const usePending = (sessionId: string, who: Identity, lines: ReadonlyArray<Trans
   return { pending, add };
 };
 
-const Conversation = ({ session, wide }: { session: Session; wide: boolean }) => {
+const Conversation = ({ session }: { session: Session }) => {
   const runtime = useRuntime();
   const who = useIdentity();
   const [rows] = useQuery(queries.lines({ sessionId: session.id, limit: 1500 }));
@@ -177,6 +191,7 @@ const Conversation = ({ session, wide }: { session: Session; wide: boolean }) =>
   const joinable = live && session.host === 'web';
   const [joined, setJoined] = useState(() => takeJoinWhenOpened(session.id));
   const room = useRoom(session.id, who, joinable && joined);
+  const [reopen, setReopen] = useState<{ busy: boolean; error?: string }>({ busy: false });
   const { pending, add } = usePending(session.id, who, synced);
   const lines = useMemo(() => [...synced, ...pending], [synced, pending]);
   return (
@@ -201,23 +216,6 @@ const Conversation = ({ session, wide }: { session: Session; wide: boolean }) =>
           <Button variant="outline" size="sm" onClick={() => void endSession(session.id)}>
             End session
           </Button>
-        )}
-        {!wide && (
-          <Sheet>
-            <SheetTrigger asChild>
-              <Button variant="ghost" size="icon" className="size-7" aria-label="Session details">
-                <Info />
-              </Button>
-            </SheetTrigger>
-            <SheetContent className="gap-0">
-              <SheetHeader>
-                <SheetTitle>Session details</SheetTitle>
-              </SheetHeader>
-              <div className="min-h-0 flex-1">
-                <Details session={session} />
-              </div>
-            </SheetContent>
-          </Sheet>
         )}
       </PaneHeader>
       {lines.length ? (
@@ -258,23 +256,183 @@ const Conversation = ({ session, wide }: { session: Session; wide: boolean }) =>
             </Button>
           </div>
         ))}
-      {!live && (
-        <div className="flex shrink-0 items-center justify-between gap-4 border-t p-4">
-          <p className="text-muted-foreground text-sm">
-            This session has ended, so nothing more can be said in it.
-          </p>
-          <NewSession />
-        </div>
-      )}
+      {!live &&
+        (session.host === 'web' ? (
+          <div className="flex shrink-0 items-center justify-between gap-4 border-t p-4">
+            <p className={cn('text-sm', reopen.error ? 'text-stop' : 'text-muted-foreground')}>
+              {reopen.error ??
+                'Everyone left, so this session ended. Open it again to continue where it stopped.'}
+            </p>
+            <Button
+              size="sm"
+              disabled={reopen.busy}
+              onClick={() => {
+                // Audio may only start from a click; this is the click.
+                unlockAudio();
+                setReopen({ busy: true });
+                resumeSession(session.id).then(
+                  () => {
+                    // The join happens once the synced session shows as live.
+                    setJoined(true);
+                    setReopen({ busy: false });
+                  },
+                  (e: unknown) =>
+                    setReopen({ busy: false, error: e instanceof Error ? e.message : String(e) }),
+                );
+              }}
+            >
+              {reopen.busy && <Spinner />}
+              Open again as {who.name}
+            </Button>
+          </div>
+        ) : (
+          <div className="flex shrink-0 items-center border-t p-4">
+            <p className="text-muted-foreground text-sm">
+              This session ended when the call did. A new call starts a new session.
+            </p>
+          </div>
+        ))}
     </Frame>
   );
 };
+
+/** What a tab of the session page shows. */
+type Pane =
+  | { readonly kind: 'chat' | 'sessions' | 'files' | 'agents' | 'details' }
+  | { readonly kind: 'file'; readonly path: string };
+
+const FIXED = {
+  chat: { title: 'Conversation', icon: MessagesSquare },
+  sessions: { title: 'Sessions', icon: List },
+  files: { title: 'Files', icon: FolderTree },
+  agents: { title: 'Agents', icon: Bot },
+  details: { title: 'Details', icon: Info },
+} as const;
+
+const fixed = (kind: keyof typeof FIXED) => ({
+  id: kind,
+  title: FIXED[kind].title,
+  data: { kind } as Pane,
+  disableClose: true,
+});
+
+const MAIN = 'main';
+
+/** Lists on the left, the conversation and opened files in the middle, agents on the right. */
+const WIDE: WorkspaceModelInput<Pane> = {
+  version: 1,
+  root: {
+    type: 'split',
+    orientation: 'horizontal',
+    children: [
+      {
+        type: 'split',
+        orientation: 'vertical',
+        size: '272px',
+        children: [
+          { type: 'tabset', collapsible: true, tabs: [fixed('sessions')] },
+          { type: 'tabset', collapsible: true, tabs: [fixed('files')] },
+        ],
+      },
+      { type: 'tabset', id: MAIN, keepWhenEmpty: true, tabs: [fixed('chat')] },
+      {
+        type: 'split',
+        orientation: 'vertical',
+        size: '384px',
+        children: [
+          { type: 'tabset', collapsible: true, size: 62, tabs: [fixed('agents')] },
+          { type: 'tabset', collapsible: true, size: 38, tabs: [fixed('details')] },
+        ],
+      },
+    ],
+  },
+};
+
+/** One pane at a time, for a window too narrow to split. */
+const NARROW: WorkspaceModelInput<Pane> = {
+  version: 1,
+  root: {
+    type: 'tabset',
+    id: MAIN,
+    tabs: [fixed('chat'), fixed('sessions'), fixed('files'), fixed('agents'), fixed('details')],
+  },
+};
+
+const fileTab = (path: string) => `file:${path}`;
+
+const Loading = () => (
+  <div className="flex h-full items-center justify-center">
+    <Spinner />
+  </div>
+);
 
 export const Sessions = () => {
   const { id } = useParams({ strict: false });
   const [sessions, result] = useQuery(queries.sessions.recent());
   const session = sessions.find((s) => s.id === id) ?? (id ? undefined : sessions[0]);
   const wide = useWide();
+  const dock = useRef<DockHandle<Pane>>(null);
+  const model = wide ? WIDE : NARROW;
+
+  const openFile = useCallback((path: string) => {
+    const handle = dock.current;
+    if (!handle) return;
+    const tabs = tabsOf(handle.getModel());
+    if (tabs.some(({ tab }) => tab.id === fileTab(path))) return handle.selectTab(fileTab(path));
+    // Beside the conversation, wherever that has been dragged to.
+    const tabsetId = tabs.find(({ tab }) => tab.id === 'chat')?.tabsetId;
+    handle.addTab(
+      { id: fileTab(path), title: path.split('/').at(-1) ?? path, data: { kind: 'file', path } },
+      tabsetId ? { tabsetId } : undefined,
+    );
+  }, []);
+
+  const content = useCallback(
+    (tab: TabNode<Pane>) => {
+      const pane = tab.data;
+      switch (pane.kind) {
+        case 'sessions':
+          return (
+            <Frame>
+              <PaneHeader title={`${sessions.length} most recent`}>
+                <NewSession />
+              </PaneHeader>
+              <SessionList sessions={sessions} selected={session?.id} />
+            </Frame>
+          );
+        case 'chat':
+          return session ? (
+            <Conversation key={session.id} session={session} />
+          ) : (
+            <Blank
+              icon={MessagesSquare}
+              title="That session is not in the recent list"
+              className="h-full"
+            />
+          );
+        case 'details':
+          return session ? (
+            <Details session={session} onReset={() => dock.current?.setModel(model)} />
+          ) : null;
+        case 'agents':
+          return <AgentsPane />;
+        case 'files':
+          return (
+            <Suspense fallback={<Loading />}>
+              <FilesPane onOpen={openFile} />
+            </Suspense>
+          );
+        case 'file':
+          return (
+            <Suspense fallback={<Loading />}>
+              <FileViewer path={pane.path} onDeleted={() => dock.current?.closeTab(tab.id)} />
+            </Suspense>
+          );
+      }
+    },
+    [sessions, session, model, openFile],
+  );
+
   if (!sessions.length) {
     return (
       <Blank
@@ -294,35 +452,15 @@ export const Sessions = () => {
     );
   }
   return (
-    <ResizablePanelGroup orientation="horizontal">
-      <ResizablePanel defaultSize="16rem" minSize="12rem" maxSize="28rem">
-        <Frame>
-          <PaneHeader title="Sessions" description={`${sessions.length} most recent`}>
-            <NewSession />
-          </PaneHeader>
-          <SessionList sessions={sessions} selected={session?.id} />
-        </Frame>
-      </ResizablePanel>
-      <ResizableHandle />
-      <ResizablePanel minSize="20rem">
-        {session ? (
-          <Conversation key={session.id} session={session} wide={wide} />
-        ) : (
-          <Blank
-            icon={MessagesSquare}
-            title="That session is not in the recent list"
-            className="h-full"
-          />
-        )}
-      </ResizablePanel>
-      {wide && (
-        <>
-          <ResizableHandle />
-          <ResizablePanel defaultSize="20rem" minSize="16rem" maxSize="32rem">
-            {session && <Details session={session} />}
-          </ResizablePanel>
-        </>
-      )}
-    </ResizablePanelGroup>
+    <Dock<Pane>
+      key={wide ? 'wide' : 'narrow'}
+      storageKey={wide ? 'teno-session-panes-wide' : 'teno-session-panes-narrow'}
+      defaultModel={model}
+      required={Object.keys(FIXED)}
+      handle={dock}
+      icon={(tab) => (tab.data.kind === 'file' ? FileText : FIXED[tab.data.kind].icon)}
+    >
+      {content}
+    </Dock>
   );
 };

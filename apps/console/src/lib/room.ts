@@ -140,6 +140,20 @@ export const createSession = async (name: string): Promise<CreateSessionResponse
   return (await res.json()) as CreateSessionResponse;
 };
 
+/** Open an ended web session again under the same id. */
+export const resumeSession = async (sessionId: string): Promise<void> => {
+  const res = await fetch(`/api/web/sessions/${encodeURIComponent(sessionId)}/resume`, {
+    method: 'POST',
+  });
+  if (!res.ok) {
+    throw new Error(
+      res.status === 404
+        ? 'The runtime has no record of this session, so it cannot be opened again.'
+        : `Could not open the session again (HTTP ${res.status}).`,
+    );
+  }
+};
+
 export const endSession = (sessionId: string) =>
   fetch(`/api/web/sessions/${encodeURIComponent(sessionId)}/end`, { method: 'POST' });
 

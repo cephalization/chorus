@@ -184,6 +184,14 @@ export const makeProjector = (options: ProjectorOptions) => {
         s.host = e.host;
         s.roomId = e.roomId;
         s.spaceId = e.spaceId ?? null;
+        if (e.resumed) {
+          // The same session, open again: it keeps its start time, counts and lines.
+          s.endedAt = null;
+          s.endReason = null;
+          s.participants = {};
+          line(live, e.t, 'note', 'Session opened again');
+          break;
+        }
         s.startedAt = e.t;
         count('sessions');
         break;
@@ -477,7 +485,28 @@ export const makeProjector = (options: ProjectorOptions) => {
     return empty ? undefined : batch;
   };
 
-  return { apply, take, openSessions: () => [...sessions.keys()] };
+  /**
+   * Bring back a session this projector no longer holds (it ended, or ended before this
+   * process started) from the events of its conversation, so that what happens next continues
+   * its counts and line numbers. Nothing is written for the earlier events themselves.
+   */
+  const restore = (id: string, earlier: ReadonlyArray<ConversationEvent>) => {
+    if (sessions.has(id)) return;
+    const kept = { lines, measures, counters };
+    lines = [];
+    measures = [];
+    counters = {};
+    for (const event of earlier) feed(id, event);
+    ({ lines, measures, counters } = kept);
+  };
+
+  return {
+    apply,
+    take,
+    restore,
+    has: (id: string) => sessions.has(id),
+    openSessions: () => [...sessions.keys()],
+  };
 };
 
 export type Projector = ReturnType<typeof makeProjector>;

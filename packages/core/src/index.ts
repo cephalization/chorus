@@ -44,6 +44,9 @@ export type VoiceInput = SessionRef & {
 };
 
 /** One line a participant typed into a session. It is already text: nothing is transcribed. */
+/** `resumed` when the host opened an earlier session again under the same id. */
+export type SessionStartInput = SessionRef & { readonly resumed?: boolean | undefined };
+
 export type TextInput = SessionRef & {
   readonly context: () => Effect.Effect<RoomContext>;
   readonly speakerId: string;
@@ -93,12 +96,22 @@ export type Handlers = {
   /** Stop the agent's speech in a session and drop the replies it has queued. */
   readonly onInterrupt?: (input: InterruptInput) => Effect.Effect<void, unknown>;
   /** Connected and able to play audio. Participant hooks wait for this to finish. */
-  readonly onSessionStart?: (input: SessionRef) => Effect.Effect<void, unknown>;
+  readonly onSessionStart?: (input: SessionStartInput) => Effect.Effect<void, unknown>;
   /** Runs before teardown (bounded by the host), so a last word is possible when connected. */
   readonly onSessionEnd?: (input: SessionEndInput) => Effect.Effect<void, unknown>;
   readonly onParticipantJoin?: (input: ParticipantInput) => Effect.Effect<void, unknown>;
   readonly onParticipantLeave?: (input: ParticipantInput) => Effect.Effect<void, unknown>;
 };
+
+/**
+ * Sessions that have been held before, for a host that can open one again. Whatever keeps the
+ * record of conversations provides it; without one, nothing is found.
+ */
+export const SessionRecords = Context.Reference<{
+  readonly find: (sessionId: string) => Effect.Effect<SessionRef | undefined>;
+}>('@teno/core/SessionRecords', {
+  defaultValue: () => ({ find: () => Effect.succeed(undefined) }),
+});
 
 /** What the agent does with a host's events. Hosts depend on this; features provide it. */
 export class Hooks extends Context.Service<Hooks, Handlers>()('@teno/core/Hooks') {

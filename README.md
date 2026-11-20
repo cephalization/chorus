@@ -151,7 +151,10 @@ workspace:
   | `handoff(sessionId, summary)` | Tells the speaker the work is ready                                |
 
 The workspace is the `TENO_HOME` directory: `/conversations/<id>.jsonl` is the inbox, `/notes`
-is shared, and `/work` is where the worker clones and builds. The two agents reach it through
+is shared, `/files` holds what people add from the console (documents, keys, tokens), and
+`/work` is where the worker clones and builds. A file added from the console is not written
+into any transcript; it is still shown in the console's file viewer, and an agent that reads
+it sends its contents to the model provider. The two agents reach the workspace through
 different shells, because they need different things:
 
 - The speaker's shell is [just-bash](https://github.com/vercel-labs/just-bash) in the teno
@@ -298,10 +301,10 @@ says with timings, and dumps the conversation file and any notes the worker wrot
 | Page       | What it shows                                                                                     |
 | ---------- | ------------------------------------------------------------------------------------------------- |
 | Overview   | Live rooms, headline latencies, agent status, the activity feed                                   |
-| Sessions   | Every conversation, live or past, with the classifier's scores for each line; create and join one |
+| Sessions   | Panes you can drag, split and resize: the conversation, the session list, agents, workspace files |
 | Agents     | Each agent turn: its prompt, the model output, its tool calls, tokens                             |
 | Classifier | Every decision with its probabilities, the reply/maybe/ignore split, latency                      |
-| Files      | The workspace under `TENO_HOME`: a file tree, a viewer, and what changed since you opened a file  |
+| Files      | The workspace under `TENO_HOME`: a file tree, a viewer, adding and deleting files                 |
 | System     | CPU, memory, event loop delay, speech and agent latencies, counters, deployment settings          |
 
 How it gets its data:
@@ -363,6 +366,7 @@ Opus clip and its text is added to the transcript as the clip starts.
 | ---------------------------------------------------- | ----------------------------------------------- |
 | `POST /api/web/sessions` `{ name }`                  | Creates a session; returns `{ sessionId }`      |
 | `POST /api/web/sessions/:id/end`                     | Ends it                                         |
+| `POST /api/web/sessions/:id/resume`                  | Opens an ended web session again, same id       |
 | `WS /api/web/sessions/:id/socket?participant=&name=` | Joins: typed lines go up, audio clips come down |
 
 Typing is not talking over anyone: a typed line never cuts a reply off, and its own reply
@@ -370,7 +374,9 @@ waits for the one in progress. To stop the agent there is a **Stop** button (or 
 message box). Each listener sets their own volume and playback speed; neither affects the room.
 
 The message types are in `packages/host-web/src/protocol.ts`. A session with nobody in it ends
-after `WEB_SESSION_IDLE_MS` (five minutes). `VoiceOutput` is shared between hosts:
+after `WEB_SESSION_IDLE_MS` (five minutes), and so does every session when the runtime stops.
+An ended web session can be opened again: it keeps its id, so the conversation continues in
+the same transcript and the agent is shown its latest lines on the next turn. `VoiceOutput` is shared between hosts:
 `WebHost.output` plays into the sessions it owns and passes the rest to the output underneath
 (`apps/teno/src/main.ts`).
 

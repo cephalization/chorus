@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { readFileSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { join, resolve } from 'node:path';
@@ -6,7 +7,14 @@ import { InboxFeed, type ConversationEvent } from '@teno/conversations';
 import { Activity } from '@teno/core';
 import { Config, Context, Effect, Layer, Option, Redacted, Schedule, Stream } from 'effect';
 import { openDb, type OpsDb } from './db.ts';
-import { fingerprint, listFiles, readFileUnder } from './files.ts';
+import {
+  MAX_UPLOAD_BYTES,
+  fingerprint,
+  listFiles,
+  readFileUnder,
+  removeFileUnder,
+  writeFileUnder,
+} from './files.ts';
 import { makeProjector, type OpsEvent } from './project.ts';
 import type { RuntimeRow } from './rows.ts';
 
@@ -14,7 +22,14 @@ export * from './rows.ts';
 export { makeProjector, type Batch, type OpsEvent, type Projector } from './project.ts';
 export { batchStatements, insertStatement, openDb, type OpsDb } from './db.ts';
 export { schemaSql } from './schema.ts';
-export { listFiles, readFileUnder, type FileContent, type FileInfo } from './files.ts';
+export {
+  listFiles,
+  readFileUnder,
+  removeFileUnder,
+  writeFileUnder,
+  type FileContent,
+  type FileInfo,
+} from './files.ts';
 
 /** Where operations events go. Without a database, nowhere. */
 export class OpsStore extends Context.Service<
@@ -47,6 +62,27 @@ const settings = Config.all({
   home: Config.String('TENO_HOME').pipe(Config.withDefault('.teno')),
 });
 
+const parseEvents = (text: string) => {
+  const events: ConversationEvent[] = [];
+  for (const row of text.split('\n')) {
+    if (!row) continue;
+    try {
+      events.push(JSON.parse(row) as ConversationEvent);
+    } catch {
+      // A half-written last line.
+    }
+  }
+  return events;
+};
+
+const readText = (path: string) => {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch {
+    return '';
+  }
+};
+
 /** Conversations on disk that the database has never seen, replayed as if they just happened. */
 const importHistory = async (
   home: string,
@@ -62,16 +98,7 @@ const importHistory = async (
   for (const name of names) {
     const id = name.slice(0, -'.jsonl'.length);
     if (known.has(id) || seen.has(id)) continue;
-    const text = await readFile(join(dir, name), 'utf8').catch(() => '');
-    const events: ConversationEvent[] = [];
-    for (const row of text.split('\n')) {
-      if (!row) continue;
-      try {
-        events.push(JSON.parse(row) as ConversationEvent);
-      } catch {
-        // A half-written last line.
-      }
-    }
+    const events = parseEvents(await readFile(join(dir, name), 'utf8').catch(() => ''));
     const last = events.at(-1);
     if (!last) continue;
     for (const event of events) publish({ type: 'feed', conversationId: id, event });
@@ -170,7 +197,22 @@ const store = Layer.effect(
       home,
       recording: true,
       publish: (event) => {
-        if (event.type === 'feed') seen.add(event.conversationId);
+        if (event.type === 'feed') {
+          seen.add(event.conversationId);
+          const start = event.event;
+          if (
+            start.type === 'session_started' &&
+            start.resumed &&
+            !projector.has(event.conversationId)
+          ) {
+            // An earlier session opened again: its transcript on disk says where it had got to.
+            const all = parseEvents(
+              readText(join(home, 'conversations', `${event.conversationId}.jsonl`)),
+            );
+            const at = all.findLastIndex((e) => e.type === 'session_started' && e.t === start.t);
+            projector.restore(event.conversationId, at < 0 ? all : all.slice(0, at));
+          }
+        }
         projector.apply(event);
       },
     });
@@ -189,12 +231,15 @@ export type OpsOptions = {
 
 /**
  * The runtime's side of operations: it forwards the inbox feed, samples the process, and
- * serves the workspace files on OPS_PORT (off when unset). Live data does not come from here;
+ * serves and accepts workspace files on OPS_PORT (off when unset). Live data does not come from here;
  * the console syncs it from the database. The file API has no authentication: keep it on a
  * private network, behind the console or your own proxy.
  *
- *   GET /api/files           every file under TENO_HOME
- *   GET /api/file?path=      one file's contents
+ *   GET    /api/files         every file under TENO_HOME; dependency, cache and build
+ *                             directories are listed closed, and ?under= lists one of them
+ *   GET    /api/file?path=    one file's contents
+ *   PUT    /api/file?path=    write a file (the request body is its contents)
+ *   DELETE /api/file?path=    delete a file
  */
 const server = (options: OpsOptions) =>
   Layer.effectDiscard(
@@ -249,10 +294,33 @@ const server = (options: OpsOptions) =>
       if (Option.isNone(port)) return;
       const handle = async (req: IncomingMessage, res: ServerResponse) => {
         const url = new URL(req.url ?? '/', 'http://ops');
+        const path = url.searchParams.get('path') ?? '';
+        if (url.pathname === '/api/file' && req.method === 'PUT') {
+          const chunks: Buffer[] = [];
+          let size = 0;
+          for await (const chunk of req as AsyncIterable<Buffer>) {
+            size += chunk.length;
+            if (size > MAX_UPLOAD_BYTES) return json(res, 413, { error: 'file too large' });
+            chunks.push(chunk);
+          }
+          const written = await writeFileUnder(ops.home, path, Buffer.concat(chunks));
+          if (!written) return json(res, 400, { error: 'that path cannot be written' });
+          ops.publish({ type: 'fs', t: Date.now() });
+          return json(res, 200, written);
+        }
+        if (url.pathname === '/api/file' && req.method === 'DELETE') {
+          if (!(await removeFileUnder(ops.home, path))) {
+            return json(res, 404, { error: 'not found' });
+          }
+          ops.publish({ type: 'fs', t: Date.now() });
+          return json(res, 200, { ok: true });
+        }
         if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' });
-        if (url.pathname === '/api/files') return json(res, 200, await listFiles(ops.home));
+        if (url.pathname === '/api/files') {
+          return json(res, 200, await listFiles(ops.home, url.searchParams.get('under') ?? ''));
+        }
         if (url.pathname === '/api/file') {
-          const file = await readFileUnder(ops.home, url.searchParams.get('path') ?? '');
+          const file = await readFileUnder(ops.home, path);
           return file ? json(res, 200, file) : json(res, 404, { error: 'not found' });
         }
         json(res, 404, { error: 'not found' });

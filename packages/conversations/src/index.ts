@@ -1,6 +1,7 @@
-import { Hooks, compose } from '@teno/core';
+import { Hooks, SessionRecords, compose } from '@teno/core';
 import { Effect, Layer } from 'effect';
 import { Floor } from './floor.ts';
+import { Inbox } from './inbox.ts';
 import { Listener } from './listener.ts';
 import { Speaker } from './speaker.ts';
 
@@ -19,4 +20,30 @@ export * from './text.ts';
 export const ConversationsLive = Layer.effect(
   Hooks,
   Effect.map(Listener, (h) => Hooks.of(compose(h))),
-).pipe(Layer.provideMerge(Speaker.layer), Layer.provide(Floor.layer));
+).pipe(
+  Layer.provideMerge(Speaker.layer),
+  Layer.provide(Floor.layer),
+  Layer.merge(
+    // Earlier sessions are found by the first event of their conversation.
+    Layer.effect(
+      SessionRecords,
+      Effect.map(Inbox, (inbox) => ({
+        find: (sessionId: string) =>
+          inbox.read(sessionId).pipe(
+            Effect.map((events) => {
+              const first = events.find((e) => e.type === 'session_started');
+              return (
+                first && {
+                  sessionId,
+                  host: first.host,
+                  roomId: first.roomId,
+                  spaceId: first.spaceId,
+                }
+              );
+            }),
+            Effect.orElseSucceed(() => undefined),
+          ),
+      })),
+    ),
+  ),
+);

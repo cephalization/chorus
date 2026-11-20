@@ -43,6 +43,7 @@ export class Sandbox extends Context.Service<
       const timeoutMs = yield* Config.Int('SANDBOX_TIMEOUT_MS').pipe(Config.withDefault(10_000));
       const maxOutput = yield* Config.Int('SANDBOX_MAX_OUTPUT').pipe(Config.withDefault(8_000));
       yield* Effect.promise(() => mkdir(resolve(home, 'notes'), { recursive: true }));
+      yield* Effect.promise(() => mkdir(resolve(home, 'files'), { recursive: true }));
       const fs = new ReadWriteFs({ root: home });
       const lock = yield* Semaphore.make(1);
       return Sandbox.of({

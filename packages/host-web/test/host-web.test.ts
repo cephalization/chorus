@@ -1,4 +1,4 @@
-import { Hooks, VoiceOutput, type Handlers } from '@teno/core';
+import { Hooks, SessionRecords, VoiceOutput, type Handlers } from '@teno/core';
 import { ConfigProvider, Effect, Layer } from 'effect';
 import { describe, expect, it } from 'vite-plus/test';
 import { WebSocket } from 'ws';
@@ -41,7 +41,10 @@ describe('WebHost', () => {
     const events: string[] = [];
     const other: string[] = [];
     const record: Partial<Handlers> = {
-      onSessionStart: (s) => Effect.sync(() => void events.push(`start ${s.host} ${s.roomId}`)),
+      onSessionStart: (s) =>
+        Effect.sync(
+          () => void events.push(`${s.resumed ? 'resume' : 'start'} ${s.host} ${s.roomId}`),
+        ),
       onParticipantJoin: (p) => Effect.sync(() => void events.push(`join ${p.displayName}`)),
       onParticipantLeave: (p) => Effect.sync(() => void events.push(`leave ${p.displayName}`)),
       onSessionEnd: (s) => Effect.sync(() => void events.push(`end ${s.reason}`)),
@@ -63,6 +66,19 @@ describe('WebHost', () => {
     const stack = WebHost.layer.pipe(
       Layer.provideMerge(WebHost.output.pipe(Layer.provideMerge(Underneath))),
       Layer.provide(Hooks.layer(record)),
+      // The record of earlier sessions: the one made below, and one held on another host.
+      Layer.provide(
+        Layer.succeed(SessionRecords, {
+          find: (sessionId) =>
+            Effect.succeed(
+              sessionId === 'discord-session'
+                ? { sessionId, host: 'discord', roomId: 'voice' }
+                : events.includes('start web Lounge')
+                  ? { sessionId, host: 'web', roomId: 'Lounge' }
+                  : undefined,
+            ),
+        }),
+      ),
       Layer.provide(
         Layer.succeed(
           ConfigProvider.ConfigProvider,
@@ -113,6 +129,22 @@ describe('WebHost', () => {
         expect(received.at(-1)).toEqual({ type: 'ended', reason: 'left' });
         const again = yield* Effect.result(voice.play(sessionId, audio));
         expect(again._tag === 'Success' && other).toEqual(['discord-session', sessionId]);
+
+        // An ended web session opens again under the same id; another host's session does not.
+        const resume = (id: string) =>
+          Effect.promise(() => fetch(`${base}/sessions/${id}/resume`, { method: 'POST' }));
+        expect((yield* resume('discord-session')).status).toBe(404);
+        const reopened = yield* resume(sessionId);
+        expect(yield* Effect.promise(() => reopened.json())).toEqual({
+          sessionId,
+          roomId: 'Lounge',
+        });
+        expect((yield* resume(sessionId)).status).toBe(200);
+        const back = new WebSocket(
+          `${base.replace('http', 'ws')}/sessions/${sessionId}/socket?participant=p1&name=Sam`,
+        );
+        yield* Effect.promise(() => new Promise((resolve) => back.once('open', resolve)));
+        yield* Effect.sleep('30 millis');
       }).pipe(Effect.provide(stack), Effect.scoped),
     );
     expect(events).toEqual([
@@ -121,6 +153,9 @@ describe('WebHost', () => {
       'text Sam: hello there (oneOnOne=true)',
       'interrupt Sam',
       'end left',
+      'resume web Lounge',
+      'join Sam',
+      'end shutdown',
     ]);
   });
 });

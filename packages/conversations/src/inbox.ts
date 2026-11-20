@@ -10,6 +10,8 @@ export type ConversationEvent =
       readonly host: string;
       readonly roomId: string;
       readonly spaceId?: string | undefined;
+      /** The session was held before and has been opened again; earlier events precede this. */
+      readonly resumed?: true | undefined;
     }
   | {
       /** Something a person said, as transcribed (expect errors and dropped words), or typed. */

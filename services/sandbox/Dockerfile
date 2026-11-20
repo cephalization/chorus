@@ -8,18 +8,24 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   && rm -rf /var/lib/apt/lists/*
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
 
-# The same paths the speaker's in-process shell sees: /conversations and /notes are the shared
-# volume, and /work is where repositories and scratch files go.
+# The same paths the speaker's in-process shell sees: /conversations, /notes and /files are the
+# shared volume, and /work is where repositories and scratch files go.
 RUN mkdir -p /data /home/agent /opt/sandbox \
   && ln -s /data/conversations /conversations \
   && ln -s /data/notes /notes \
+  && ln -s /data/files /files \
   && ln -s /data/work /work \
   && chown 65534:65534 /home/agent
+# Package caches and stores sit in one hidden directory of the volume: on the same filesystem
+# as the checkouts (so pnpm can hard-link) and out of the way of what people browse.
 ENV HOME=/home/agent \
     NPM_CONFIG_PREFIX=/home/agent/.npm-global \
     PATH=/home/agent/.npm-global/bin:/home/agent/.local/bin:$PATH \
     GIT_TERMINAL_PROMPT=0 \
-    CI=1
+    CI=1 \
+    XDG_CACHE_HOME=/data/.cache \
+    npm_config_cache=/data/.cache/npm \
+    npm_config_store_dir=/data/.cache/pnpm-store
 
 COPY server.mjs entrypoint.sh /opt/sandbox/
 VOLUME /data

@@ -83,8 +83,15 @@ export const Listener = Effect.gen(function* () {
     }).pipe(logFailure('utterance'), Effect.withTracer(tracer));
 
   return {
-    onSessionStart: ({ sessionId, host, roomId, spaceId }) =>
-      record(sessionId, { type: 'session_started', t: Date.now(), host, roomId, spaceId }),
+    onSessionStart: ({ sessionId, host, roomId, spaceId, resumed }) =>
+      record(sessionId, {
+        type: 'session_started',
+        t: Date.now(),
+        host,
+        roomId,
+        spaceId,
+        ...(resumed ? { resumed: true as const } : {}),
+      }),
     onSessionEnd: ({ sessionId, reason }) =>
       speaker
         .close(sessionId)

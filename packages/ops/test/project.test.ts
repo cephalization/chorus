@@ -177,4 +177,51 @@ describe('statements', () => {
     );
     expect(texts.find((t) => t.startsWith('insert into event'))).toMatch(/do nothing$/);
   });
+
+  it('continues an earlier session that is opened again, from the events of its conversation', () => {
+    const earlier = [
+      { type: 'session_started', t: 1, host: 'web', roomId: 'Lounge' },
+      { type: 'participant_joined', t: 2, participantId: 'u1', name: 'Sam' },
+      { type: 'utterance', t: 3, speakerId: 'u1', speaker: 'Sam', text: 'hello', voicedMs: 0 },
+      { type: 'said', t: 4, text: 'Hi Sam.' },
+      { type: 'participant_left', t: 5, participantId: 'u1', name: 'Sam' },
+      { type: 'session_ended', t: 6, reason: 'left' },
+    ] as const;
+    // A projector in a later process: it has never held this session.
+    const p = projector();
+    p.take();
+    p.restore('s1', earlier);
+    p.apply({
+      type: 'feed',
+      conversationId: 's1',
+      event: { type: 'session_started', t: 10, host: 'web', roomId: 'Lounge', resumed: true },
+    });
+    p.apply({
+      type: 'feed',
+      conversationId: 's1',
+      event: {
+        type: 'utterance',
+        t: 11,
+        speakerId: 'u1',
+        speaker: 'Sam',
+        text: 'back',
+        voicedMs: 0,
+      },
+    });
+    const batch = p.take()!;
+    expect(batch.upsert.session[0]).toMatchObject({
+      id: 's1',
+      startedAt: 1,
+      endedAt: null,
+      endReason: null,
+      utterances: 2,
+      said: 1,
+    });
+    // Only what happened after it was opened again is written, numbered after the earlier lines.
+    expect(batch.insert.line.map((l) => [l.seq, l.kind, l.text])).toEqual([
+      [5, 'note', 'Session opened again'],
+      [6, 'utterance', 'back'],
+    ]);
+    expect(batch.counters).toEqual({ utterances: 1 });
+  });
 });
