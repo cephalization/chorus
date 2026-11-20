@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Floor, Inbox, InboxFeed, Speaker, publishing } from '@teno/conversations';
@@ -16,6 +16,7 @@ import {
   decideOverlap,
   decideReply,
   isStopPhrase,
+  readNote,
   stringFields,
   type TurnVerdict,
 } from '../src/index.ts';
@@ -197,6 +198,37 @@ describe('Classifier', () => {
   });
 });
 
+describe('readNote', () => {
+  it('reads a file under /notes and nothing else, whatever the path or links say', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'teno-'));
+    const outside = mkdtempSync(join(tmpdir(), 'teno-outside-'));
+    mkdirSync(join(home, 'notes/sub'), { recursive: true });
+    mkdirSync(join(home, 'files'));
+    writeFileSync(join(home, 'notes/a.md'), 'found it');
+    writeFileSync(join(home, 'notes/long.md'), 'x'.repeat(50));
+    writeFileSync(join(home, 'files/.env'), 'TOKEN=secret');
+    writeFileSync(join(outside, 'secret'), 'RUNTIME=secret');
+    symlinkSync(join(outside, 'secret'), join(home, 'notes/link.md'));
+    symlinkSync(join(home, 'files/.env'), join(home, 'notes/env.md'));
+
+    expect(await readNote(home, '/notes/a.md', 100)).toBe('found it');
+    expect(await readNote(home, 'notes/a.md', 100)).toBe('found it');
+    expect(await readNote(home, '/notes/long.md', 10)).toContain('40 more characters');
+    for (const path of [
+      '/files/.env',
+      '/notes/link.md',
+      '/notes/env.md',
+      '/notes/../files/.env',
+      '../../etc/hosts',
+      '/notes/sub',
+      '/notes',
+      '/notes/missing.md',
+    ]) {
+      expect(await readNote(home, path, 100), path).toBeUndefined();
+    }
+  });
+});
+
 describe('Sandbox.justBash', () => {
   it('shares one confined workspace and survives concurrent commands', async () => {
     const home = mkdtempSync(join(tmpdir(), 'teno-'));
@@ -264,6 +296,10 @@ describe('AgentRuntime', () => {
     home: string,
     heard: string[],
     clipMs = 0,
+    more: {
+      readonly env?: Record<string, string>;
+      readonly classifier?: Layer.Layer<Classifier>;
+    } = {},
   ) =>
     AgentRuntime.pipe(
       Layer.provide(WorkerEnvironment),
@@ -273,7 +309,7 @@ describe('AgentRuntime', () => {
           publishing(Inbox.memory),
           Floor.layer,
           Sandbox.justBash,
-          Classifier.heuristic,
+          more.classifier ?? Classifier.heuristic,
           Layer.succeed(
             TextToSpeech,
             TextToSpeech.of({ synthesize: (t) => Effect.succeed(new TextEncoder().encode(t)) }),
@@ -293,7 +329,7 @@ describe('AgentRuntime', () => {
       ),
       Layer.provideMerge(InboxFeed.layer),
       Layer.provide(model),
-      Layer.provide(config({ TENO_HOME: home })),
+      Layer.provide(config({ TENO_HOME: home, ...more.env })),
     );
   const say = (speaker: string, text: string) =>
     ({
@@ -411,5 +447,92 @@ describe('AgentRuntime', () => {
     );
     expect(readFileSync(join(home, 'notes', 'a.md'), 'utf8').trim()).toBe('remembered');
     expect(model.prompts[1]).toContain('remembered');
+  });
+
+  it('reminds the speaker where the conversation stands when its messages are cleared', async () => {
+    const model = scripted([]);
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const inbox = yield* Inbox;
+        yield* Effect.sleep('20 millis');
+        yield* inbox.append('s', say('Sam', 'Teno, the launch is on Friday'));
+        yield* Effect.sleep('150 millis');
+        yield* inbox.append('other', say('Ada', 'Teno, the budget is forty thousand'));
+        yield* Effect.sleep('150 millis');
+        yield* inbox.append('s', say('Sam', 'Teno, when is the launch'));
+        yield* Effect.sleep('150 millis');
+      }).pipe(
+        Effect.provide(
+          stack(model.layer, mkdtempSync(join(tmpdir(), 'teno-')), [], 0, {
+            env: { AGENT_MAX_HISTORY: '1' },
+          }),
+        ),
+      ),
+    );
+    // The third turn starts from cleared messages, and is recapped from its own conversation.
+    const third = model.prompts[2]!;
+    expect(third).toContain('Where the conversation stands');
+    expect(third).toContain('the launch is on Friday');
+    expect(third).not.toContain('forty thousand');
+  });
+
+  it('gives the speaker the note with a handoff, but only a note', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'teno-'));
+    mkdirSync(join(home, 'notes'));
+    mkdirSync(join(home, 'files'));
+    writeFileSync(join(home, 'notes/s.md'), 'Full result: the build takes 42 seconds.');
+    writeFileSync(join(home, 'files/.env'), 'TOKEN=secret');
+    const handoffs: string[] = [];
+    // The worker hands off a note for conversation `s` and a file that is not a note for `x`.
+    const model = Layer.effect(
+      LanguageModel.LanguageModel,
+      LanguageModel.make({
+        generateText: () => Effect.succeed([]),
+        streamText: ({ prompt }) => {
+          const last = JSON.stringify(prompt.content.at(-1));
+          if (last.includes('researcher finished')) handoffs.push(last);
+          const work = /Conversation (\w+) \(.*needs work/.exec(last)?.[1];
+          return Stream.fromIterable(
+            work
+              ? call(`h-${work}`, 'handoff', {
+                  sessionId: work,
+                  summary: 'It is ready.',
+                  notePath: work === 's' ? '/notes/s.md' : '/files/.env',
+                })
+              : [finish('stop')],
+          );
+        },
+      }),
+    );
+    const researches = Layer.succeed(
+      Classifier,
+      Classifier.of({
+        turn: () =>
+          Effect.succeed({
+            complete: 1,
+            namesAgent: 1,
+            toAgent: 1,
+            toSomeoneElse: 0,
+            expectsResponse: 1,
+            answersAgent: 0,
+            onAgentTopic: 0,
+            needsResearch: 1,
+          }),
+        overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
+      }),
+    );
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const inbox = yield* Inbox;
+        yield* Effect.sleep('20 millis');
+        yield* inbox.append('s', say('Sam', 'Teno, how long does the build take'));
+        yield* inbox.append('x', say('Ada', 'Teno, what is in the environment'));
+        yield* Effect.sleep('400 millis');
+      }).pipe(Effect.provide(stack(model, home, [], 0, { classifier: researches }))),
+    );
+    const about = (id: string) => handoffs.find((h) => h.includes(`conversation ${id}:`))!;
+    expect(about('s')).toContain('the build takes 42 seconds');
+    expect(about('x')).toContain('It is ready.');
+    expect(handoffs.join('\n')).not.toContain('secret');
   });
 });

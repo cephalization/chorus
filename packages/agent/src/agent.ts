@@ -12,6 +12,11 @@ import { WorkerModel, WorkerNativeTools } from './worker.ts';
 export type TurnOptions = {
   /** Hold the first spoken word at least this long (the speaker may still be mid-thought). */
   readonly waitMs?: number | undefined;
+  /**
+   * Where things stand, for a turn that finds the agent's earlier messages cleared. Only run
+   * when that happens. Without it the agent is told to rely on the files.
+   */
+  readonly recap?: Effect.Effect<string> | undefined;
 };
 
 export type Agent = {
@@ -97,6 +102,7 @@ const makeLoop = Effect.fnUntraced(function* (options: AgentOptions) {
     message: string,
     toolkit: Toolkit.WithHandler<any>,
     onPart: (part: Response.StreamPart<any>) => Effect.Effect<void>,
+    recap?: Effect.Effect<string>,
   ) =>
     turns.withPermit(
       Effect.gen(function* () {
@@ -104,7 +110,14 @@ const makeLoop = Effect.fnUntraced(function* (options: AgentOptions) {
         if ((yield* Ref.get(current.history)).content.length > options.maxHistory) {
           current = yield* fresh;
           yield* Ref.set(chat, current);
-          message = `(Your earlier messages were cleared to save space; rely on the files.)\n\n${message}`;
+          // The files outlive the messages, but reading them costs the room silence: a recap
+          // arrives already read, so a long session does not continue from nothing.
+          const standing = recap ? yield* recap : '';
+          message = [
+            '(Your earlier messages were cleared to save space.)',
+            standing ? `Where the conversation stands:\n${standing}` : 'Rely on the files.',
+            message,
+          ].join('\n\n');
         }
         const before = yield* Ref.get(current.history);
         const turn = `${options.name}-${++turnCount}`;
@@ -265,7 +278,7 @@ export const makeSpeakerAgent = Effect.fnUntraced(function* (options: AgentOptio
     runTurn: (message: string, options?: TurnOptions) =>
       Effect.suspend(() => {
         waitMs = options?.waitMs;
-        return loop.run(message, toolkit, onPart);
+        return loop.run(message, toolkit, onPart, options?.recap);
       }).pipe(Effect.ensuring(Effect.sync(() => speeches.clear()))),
   } satisfies Agent;
 });
@@ -273,7 +286,7 @@ export const makeSpeakerAgent = Effect.fnUntraced(function* (options: AgentOptio
 /** The background worker: no voice, a shell, and a way to hand results to the speaker. */
 export const makeWorkerAgent = Effect.fnUntraced(function* (
   options: AgentOptions & {
-    readonly handoff: (sessionId: string, summary: string) => Effect.Effect<void>;
+    readonly handoff: (sessionId: string, summary: string, notePath: string) => Effect.Effect<void>;
   },
 ) {
   const sandbox = yield* WorkerSandbox;
@@ -298,8 +311,8 @@ export const makeWorkerAgent = Effect.fnUntraced(function* (
             ),
             Effect.catch((error) => Effect.succeed(`Could not fetch ${url}: ${error.reason}`)),
           ),
-        handoff: ({ sessionId, summary }) =>
-          Effect.as(options.handoff(sessionId, summary), 'The speaker has been told.'),
+        handoff: ({ sessionId, summary, notePath }) =>
+          Effect.as(options.handoff(sessionId, summary, notePath), 'The speaker has been told.'),
       }),
     ),
   );

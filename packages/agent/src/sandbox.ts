@@ -1,5 +1,5 @@
-import { mkdir } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { mkdir, readFile, realpath, stat } from 'node:fs/promises';
+import { resolve, sep } from 'node:path';
 import { Config, Context, Effect, Layer, Option, Semaphore } from 'effect';
 import { Bash, ReadWriteFs } from 'just-bash';
 
@@ -12,6 +12,28 @@ export type ExecResult = {
 export type ExecOptions = {
   /** Give up after this long; sandboxes cap it at their own maximum. */
   readonly timeoutMs?: number | undefined;
+};
+
+/**
+ * A note the worker wrote, read without a shell so the speaker does not spend the room's time
+ * fetching it. The path comes from the worker, which reads untrusted pages, so only a regular
+ * file inside `<home>/notes` is read, and links are resolved before that is checked: a link
+ * out of the notes directory, or a path to anything else in the workspace, reads as nothing.
+ */
+export const readNote = async (
+  home: string,
+  path: string,
+  maxChars: number,
+): Promise<string | undefined> => {
+  try {
+    if (path.includes('\0')) return undefined;
+    const notes = await realpath(resolve(home, 'notes'));
+    const full = await realpath(resolve(home, path.replace(/^\/+/, '')));
+    if (!full.startsWith(notes + sep) || !(await stat(full)).isFile()) return undefined;
+    return clip(await readFile(full, 'utf8'), maxChars);
+  } catch {
+    return undefined;
+  }
 };
 
 const clip = (s: string, max: number) =>

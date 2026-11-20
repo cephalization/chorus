@@ -22,8 +22,17 @@ export const Shell = Tool.make('bash', {
 
 export const Handoff = Tool.make('handoff', {
   description:
-    'Tell the speaker that work for a conversation is ready. Write the details to a file under /notes first; pass a short summary and the file path here.',
-  parameters: Schema.Struct({ sessionId: Schema.String, summary: Schema.String }),
+    'Tell the speaker that work for a conversation is ready. Write the details to a file under /notes first; pass a short summary and the file path here. The speaker is given the file with the summary, so the note may be as long as the work needs.',
+  parameters: Schema.Struct({
+    sessionId: Schema.String,
+    summary: Schema.String.annotate({
+      description: 'One or two sentences the speaker can say aloud as they are.',
+    }),
+    notePath: Schema.String.annotate({
+      description:
+        'The file under /notes holding the full result, e.g. /notes/<conversationId>.md.',
+    }),
+  }),
   success: Schema.String,
 });
 
