@@ -15,22 +15,30 @@ export const Respond = Tool.make('respond', {
 
 export const Shell = Tool.make('bash', {
   description:
-    'Run a shell command in the shared workspace. /conversations/<id>.jsonl are live transcripts; /notes is shared with the other agents. Standard text tools (cat, tail, grep, sed, jq) are available; there is no network.',
+    'Run a shell command in the shared workspace. /conversations/<id>.jsonl are live transcripts; /notes is shared with the other agents. Standard text tools (cat, tail, grep, sed, jq) are available. There is no network here and no binaries: do not try to fetch a page or clone a repository, the background researcher does that.',
   parameters: Schema.Struct({ command: Schema.String }),
   success: Schema.String,
 });
 
 export const Handoff = Tool.make('handoff', {
   description:
-    'Tell the speaker that work for a conversation is ready. Write the details to a file under /notes first; pass a short summary and the file path here.',
-  parameters: Schema.Struct({ sessionId: Schema.String, summary: Schema.String }),
+    'Tell the speaker that work for a conversation is ready. Write the details to a file under /notes first; pass a short summary and the file path here. The speaker is given the file itself with the summary, so the note may be as long as the work needs.',
+  parameters: Schema.Struct({
+    sessionId: Schema.String,
+    summary: Schema.String.annotate({
+      description: 'One or two sentences the speaker can say aloud as they are.',
+    }),
+    notePath: Schema.String.annotate({
+      description: 'The /notes file holding the full result, e.g. /notes/<conversationId>.md.',
+    }),
+  }),
   success: Schema.String,
 });
 
 /** The worker's shell: same name as the speaker's, so the model's habits carry over. */
 export const WorkerShell = Tool.make('bash', {
   description:
-    'Run a command in your sandbox: a real Linux shell with git, node, npm, python3, uv, curl, ripgrep and jq, and internet access. Each call is a fresh shell starting in /work (clone and build there); files persist, shell state does not. /conversations/<id>.jsonl are live transcripts and /notes is shared with the other agents. Output is truncated when long, so filter it.',
+    'Run a command in your sandbox: a real Linux shell with git, node, npm, python3, uv, curl, ripgrep and jq, and internet access. Each call is a fresh shell starting in /work (clone and build there); files persist, shell state does not. /conversations/<id>.jsonl are live transcripts and /notes is shared with the other agents; /files is where people place files for you. Output is truncated when long, so filter it.',
   parameters: Schema.Struct({
     command: Schema.String,
     timeoutSeconds: Schema.optional(

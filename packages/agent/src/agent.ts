@@ -20,6 +20,15 @@ export type Agent = {
   readonly runTurn: (message: string, options?: TurnOptions) => Effect.Effect<void>;
 };
 
+/** The agent with a voice, which can also speak from a note the researcher left. */
+export type SpeakerAgent = Agent & {
+  readonly runTurnWithNote: (
+    message: string,
+    sessionId: string,
+    notePath: string,
+  ) => Effect.Effect<void>;
+};
+
 type AgentOptions = {
   readonly name: string;
   readonly system: string;
@@ -27,6 +36,11 @@ type AgentOptions = {
   readonly maxSteps: number;
   /** Start over (keeping the system prompt) once the message history passes this many messages. */
   readonly maxHistory: number;
+  /**
+   * Rebuild the context after a reset: the conversation's recent lines, and for the worker the
+   * newest note. Without it a reset throws away the whole session at once.
+   */
+  readonly recap?: (() => Effect.Effect<string, unknown>) | undefined;
   /** This agent's own model; the shared `LanguageModel` when left out. */
   readonly model?: LanguageModel.LanguageModel | undefined;
 };
@@ -104,7 +118,16 @@ const makeLoop = Effect.fnUntraced(function* (options: AgentOptions) {
         if ((yield* Ref.get(current.history)).content.length > options.maxHistory) {
           current = yield* fresh;
           yield* Ref.set(chat, current);
-          message = `(Your earlier messages were cleared to save space; rely on the files.)\n\n${message}`;
+          // The files outlive the messages, but reading them costs the room silence: the recap
+          // arrives already read, so a long session does not restart from nothing.
+          const recap: string = options.recap
+            ? yield* options.recap().pipe(Effect.orElseSucceed(() => ''))
+            : '';
+          message = [
+            '(Your earlier messages were cleared to save space.)',
+            recap ? `Where the conversation stands:\n${recap}` : 'Rely on the files.',
+            message,
+          ].join('\n\n');
         }
         const before = yield* Ref.get(current.history);
         const turn = `${options.name}-${++turnCount}`;
@@ -189,7 +212,16 @@ const UNTRUSTED =
  * argument is piped straight into the Speaker, so the first sentence is heard while the rest is
  * still being generated. The tool's result tells the model what was actually said.
  */
-export const makeSpeakerAgent = Effect.fnUntraced(function* (options: AgentOptions) {
+export const makeSpeakerAgent = Effect.fnUntraced(function* (
+  options: AgentOptions & {
+    /**
+     * The researcher's note for a session, read out of the sandbox. A note is written for the
+     * speaker to use, and reading it through `bash` would cost the room seconds of silence, so
+     * the runtime reads it here and puts it in the turn instead.
+     */
+    readonly readNote?: ((sessionId: string, path: string) => Effect.Effect<string>) | undefined;
+  },
+) {
   const speaker = yield* Speaker;
   const sandbox = yield* Sandbox;
   const loop = yield* makeLoop(options);
@@ -267,13 +299,31 @@ export const makeSpeakerAgent = Effect.fnUntraced(function* (options: AgentOptio
         waitMs = options?.waitMs;
         return loop.run(message, toolkit, onPart);
       }).pipe(Effect.ensuring(Effect.sync(() => speeches.clear()))),
-  } satisfies Agent;
+    /** Say what a finished note says, with the note itself in front of the model. */
+    runTurnWithNote: (message: string, sessionId: string, notePath: string) =>
+      Effect.suspend(() => {
+        waitMs = undefined;
+        return Effect.gen(function* () {
+          const note = yield* options.readNote
+            ? options.readNote(sessionId, notePath)
+            : Effect.succeed('');
+          yield* loop.run(
+            [
+              message,
+              note ? `The note at ${notePath} says:\n${note}` : `Read the note at ${notePath}.`,
+            ].join('\n\n'),
+            toolkit,
+            onPart,
+          );
+        });
+      }).pipe(Effect.ensuring(Effect.sync(() => speeches.clear()))),
+  } satisfies SpeakerAgent;
 });
 
 /** The background worker: no voice, a shell, and a way to hand results to the speaker. */
 export const makeWorkerAgent = Effect.fnUntraced(function* (
   options: AgentOptions & {
-    readonly handoff: (sessionId: string, summary: string) => Effect.Effect<void>;
+    readonly handoff: (sessionId: string, summary: string, notePath: string) => Effect.Effect<void>;
   },
 ) {
   const sandbox = yield* WorkerSandbox;
@@ -298,8 +348,11 @@ export const makeWorkerAgent = Effect.fnUntraced(function* (
             ),
             Effect.catch((error) => Effect.succeed(`Could not fetch ${url}: ${error.reason}`)),
           ),
-        handoff: ({ sessionId, summary }) =>
-          Effect.as(options.handoff(sessionId, summary), 'The speaker has been told.'),
+        handoff: ({ sessionId, summary, notePath }) =>
+          Effect.as(
+            options.handoff(sessionId, summary, notePath),
+            'The speaker has been told, and has been given the note.',
+          ),
       }),
     ),
   );

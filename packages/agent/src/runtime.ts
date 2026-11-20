@@ -1,4 +1,4 @@
-import { Inbox, InboxFeed, Speaker, type ConversationEvent } from '@teno/conversations';
+import { Inbox, InboxFeed, Speaker, safeId, type ConversationEvent } from '@teno/conversations';
 import { Activity } from '@teno/core';
 import { Cause, Config, Effect, FiberMap, Layer, Stream } from 'effect';
 import { makeSpeakerAgent, makeWorkerAgent } from './agent.ts';
@@ -11,7 +11,7 @@ import {
   type TranscriptLine,
 } from './classifier.ts';
 import { speakerPrompt, workerPrompt } from './prompts.ts';
-import { WorkerSandbox } from './sandbox.ts';
+import { Sandbox, WorkerSandbox } from './sandbox.ts';
 import { WebFetch } from './web.ts';
 import { WorkerNativeTools } from './worker.ts';
 
@@ -40,6 +40,19 @@ export const agentConfig = Config.all({
   maxSteps: Config.Int('AGENT_MAX_STEPS').pipe(Config.withDefault(4)),
   workerMaxSteps: Config.Int('AGENT_WORKER_MAX_STEPS').pipe(Config.withDefault(24)),
   maxHistory: Config.Int('AGENT_MAX_HISTORY').pipe(Config.withDefault(120)),
+  /**
+   * A worker turn is handed off with this much of the wall clock to spend, so research is
+   * shaped by the wait it is asking of the room rather than by hope. 0 = no budget stated.
+   */
+  workerBudgetMs: Config.Int('AGENT_WORKER_BUDGET_MS').pipe(Config.withDefault(60_000)),
+  /** Start a worker turn for a line that is not clearly for the agent but plainly needs work. */
+  maybeResearch: Config.Boolean('AGENT_MAYBE_RESEARCH').pipe(Config.withDefault(true)),
+  /** Lines of the conversation a reset turn is reminded of. 0 = none. */
+  recapLines: Config.Int('AGENT_RECAP_LINES').pipe(Config.withDefault(20)),
+  /** Characters of a researcher's note put in front of the speaker. */
+  noteMaxChars: Config.Int('AGENT_NOTE_MAX_CHARS').pipe(Config.withDefault(8_000)),
+  /** Sessions whose notes and scratch files are cleared when the session ends. */
+  cleanupOnEnd: Config.Boolean('AGENT_CLEANUP_ON_END').pipe(Config.withDefault(true)),
 });
 
 /**
@@ -95,12 +108,56 @@ export const AgentRuntime = Layer.effectDiscard(
     const shown = new Map<string, number>();
     const lastSpoke = new Map<string, number>();
     const saying = new Map<string, string>();
+    /** The session a turn is running for, so a reset can look up what it needs. */
+    let currentSession = '';
+
+    const sandbox = yield* Sandbox;
+    const workerSandbox = yield* WorkerSandbox;
+
+    /**
+     * Where a session's notes live. One file per session, named for the conversation, so a
+     * session's notes can be found again — and cleared again — without reading anything.
+     */
+    const noteDir = (sessionId: string) => `/notes/${safeId(sessionId)}`;
+    const notePath = (sessionId: string) => `${noteDir(sessionId)}.md`;
+
+    /** The newest note for a session, to put in front of an agent that has lost its history. */
+    const newestNote = (sessionId: string) =>
+      Effect.gen(function* () {
+        const dir = noteDir(sessionId);
+        const names = yield* sandbox.list(dir);
+        const newest = names.filter((name) => !name.endsWith('/')).at(-1);
+        if (newest === undefined) return '';
+        return yield* sandbox
+          .read(`${dir}/${newest}`, { maxChars: cfg.noteMaxChars })
+          .pipe(Effect.catch(() => Effect.succeed('')));
+      });
 
     const speaker = yield* makeSpeakerAgent({
       name: 'speaker',
       system: speakerPrompt(cfg.name),
       maxSteps: cfg.maxSteps,
       maxHistory: cfg.maxHistory,
+      // A reset speaker is told where the conversation stands, and what the researcher found,
+      // instead of starting over with nothing.
+      recap: () =>
+        Effect.gen(function* () {
+          const events = yield* inbox
+            .read(currentSession)
+            .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<ConversationEvent>));
+          const recent = events
+            .slice(-cfg.recapLines)
+            .map((e) => JSON.stringify(e))
+            .join('\n');
+          const note = yield* newestNote(currentSession);
+          return [recent, note ? `The newest note for this session:\n${note}` : '']
+            .filter(Boolean)
+            .join('\n\n');
+        }),
+      readNote: (_sessionId, path) =>
+        sandbox
+          .read(path, { maxChars: cfg.noteMaxChars })
+          .pipe(Effect.catch(() => Effect.succeed(''))),
     });
 
     /** The lines this conversation gained since the speaker last looked, as it sees them. */
@@ -139,6 +196,7 @@ export const AgentRuntime = Layer.effectDiscard(
       )(
         Effect.gen(function* () {
           const events = yield* inbox.read(sessionId);
+          currentSession = sessionId;
           yield* speaker.runTurn(
             `${why}\nConversation ${sessionId} (/conversations/${sessionId}.jsonl), new lines:\n${unseen(sessionId, events)}`,
             { waitMs: options.waitMs },
@@ -165,14 +223,22 @@ export const AgentRuntime = Layer.effectDiscard(
       maxHistory: cfg.maxHistory,
       // Queued behind whatever the speaker is doing, never replacing it: the speaker's own
       // turns run in order, and a reply in flight is worth more than the note.
-      handoff: (sessionId, summary) =>
+      handoff: (sessionId, summary, note) =>
         Effect.asVoid(
           FiberMap.run(
             work,
             `handoff:${sessionId}`,
           )(
-            speaker.runTurn(
-              `The researcher finished work for conversation ${sessionId}: ${summary}\nSay it only if the room still needs it and you have not already said it.`,
+            Effect.sync(() => void (currentSession = sessionId)).pipe(
+              Effect.andThen(
+                // The note itself, not just its summary: the worker wrote it for the speaker,
+                // and the speaker paying a shell call to read it would cost the room seconds.
+                speaker.runTurnWithNote(
+                  `The researcher finished work for conversation ${sessionId}: ${summary}\nSay it only if the room still needs it and you have not already said it. Answer from the note rather than guessing, and never read a URL or a file path aloud.`,
+                  sessionId,
+                  note,
+                ),
+              ),
             ),
           ),
         ),
@@ -260,15 +326,37 @@ export const AgentRuntime = Layer.effectDiscard(
         // "mm-hmm" during the pause does not discard the answer to the real question.
         if (decision === 'ignore') return;
 
-        // Only work on what the agent is sure it was asked.
-        const researching = decision === 'reply' && verdict.needsResearch >= cfg.researchThreshold;
+        // Work on what the agent is sure it was asked. A line that is not clearly for the agent
+        // but plainly needs looking up gets a head start too, so the answer is not started from
+        // nothing once the speaker works out that it was meant. If the room never asks, the note
+        // is simply never used.
+        const wantsWork = verdict.needsResearch >= cfg.researchThreshold;
+        const researching = wantsWork && (decision === 'reply' || cfg.maybeResearch);
         if (researching) {
+          const notes = yield* sandbox.list(noteDir(sessionId));
+          const existing = notes
+            .filter((name) => !name.endsWith('/'))
+            .map((name) => `${noteDir(sessionId)}/${name}`);
           yield* FiberMap.run(
             work,
             `${sessionId}:${said.t}`,
           )(
             worker.runTurn(
-              `Conversation ${sessionId} (/conversations/${sessionId}.jsonl) needs work. ${said.speaker} said: ${JSON.stringify(said.text)}`,
+              [
+                `Conversation ${sessionId} (/conversations/${sessionId}.jsonl) needs work. ${said.speaker} said: ${JSON.stringify(said.text)}`,
+                `Write your result to ${notePath(sessionId)} and hand it off from there.`,
+                cfg.workerBudgetMs > 0
+                  ? `You have about ${Math.round(cfg.workerBudgetMs / 1000)} seconds: hand off a partial answer rather than none.`
+                  : '',
+                existing.length
+                  ? `Notes already written for this session: ${existing.join(', ')}. Extend one instead of doing the same work twice.`
+                  : '',
+                decision === 'maybe'
+                  ? 'This line may not have been meant for the agent: a note is still worth having.'
+                  : '',
+              ]
+                .filter(Boolean)
+                .join('\n'),
             ),
           );
         }
@@ -308,7 +396,19 @@ export const AgentRuntime = Layer.effectDiscard(
             }
             if (event.type === 'session_ended') {
               for (const map of [shown, lastSpoke, saying]) map.delete(conversationId);
-              return dropReplies(conversationId);
+              return dropReplies(conversationId).pipe(
+                // The session is over: its notes and scratch files are nobody's context now,
+                // and a note left behind can answer a later question with an older answer.
+                Effect.andThen(
+                  cfg.cleanupOnEnd
+                    ? sandbox
+                        .remove(noteDir(conversationId))
+                        .pipe(
+                          Effect.andThen(workerSandbox.remove(`/work/${safeId(conversationId)}`)),
+                        )
+                    : Effect.void,
+                ),
+              );
             }
             if (event.type === 'interrupt') return interrupt(conversationId);
             if (event.type !== 'utterance') return Effect.void;
