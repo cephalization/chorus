@@ -1,5 +1,5 @@
-import { mkdir, readdir, readFile, rm, stat } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { mkdir, readFile, realpath, stat } from 'node:fs/promises';
+import { resolve, sep } from 'node:path';
 import { Config, Context, Effect, Layer, Option, Semaphore } from 'effect';
 import { Bash, ReadWriteFs } from 'just-bash';
 
@@ -14,67 +14,26 @@ export type ExecOptions = {
   readonly timeoutMs?: number | undefined;
 };
 
-export type ReadOptions = {
-  /** Read at most this many characters; the rest is replaced with a count of what was left. */
-  readonly maxChars?: number | undefined;
-};
-
 /**
- * Everything outside the workspace: `..`, and any absolute path that is not the root itself.
- * Agents name workspace paths as `/notes/x.md`, so those are resolved inside the root; a path
- * that climbs out of it is refused rather than followed.
+ * A note the worker wrote, read without a shell so the speaker does not spend the room's time
+ * fetching it. The path comes from the worker, which reads untrusted pages, so only a regular
+ * file inside `<home>/notes` is read, and links are resolved before that is checked: a link
+ * out of the notes directory, or a path to anything else in the workspace, reads as nothing.
  */
-export const workspacePath = (root: string, path: string): string | undefined => {
-  if (path.includes('\0')) return undefined;
-  const rooted = resolve(root, path.replace(/^\/+/, ''));
-  return rooted === root || rooted.startsWith(`${root}/`) ? rooted : undefined;
-};
-
-const trimmed = (text: string, maxChars: number) =>
-  text.length <= maxChars
-    ? text
-    : `${text.slice(0, maxChars)}\n… (${text.length - maxChars} more characters)`;
-
-/** The reader and the janitor the in-process workspace uses, over the same root as the shell. */
-export const workspaceFiles = (home: string) => {
-  const read = (path: string, options?: ReadOptions) =>
-    Effect.tryPromise({
-      try: async () => {
-        const at = workspacePath(home, path);
-        if (at === undefined) throw new Error(`${path} is outside the workspace`);
-        return trimmed(await readFile(at, 'utf8'), options?.maxChars ?? 8_000);
-      },
-      catch: (error) => new Error(`sandbox: ${String(error)}`),
-    }).pipe(Effect.catch(() => Effect.succeed('')));
-  const remove = (path: string) =>
-    Effect.tryPromise({
-      try: async () => {
-        const at = workspacePath(home, path);
-        if (at === undefined) return;
-        await rm(at, { recursive: true, force: true });
-      },
-      catch: () => undefined,
-    }).pipe(Effect.ignore);
-  const list = (path: string) =>
-    Effect.tryPromise({
-      try: async () => {
-        const at = workspacePath(home, path);
-        if (at === undefined) return [];
-        const names = await readdir(at);
-        const stats = await Promise.all(
-          names.map(async (name) => ({
-            name,
-            // A directory is not a file an agent can read; say which is which.
-            dir: (await stat(join(at, name)).catch(() => undefined))?.isDirectory() ?? false,
-          })),
-        );
-        return stats
-          .sort((a, b) => a.name.localeCompare(b.name))
-          .map(({ name, dir }) => (dir ? `${name}/` : name));
-      },
-      catch: () => [],
-    }).pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
-  return { read, remove, list };
+export const readNote = async (
+  home: string,
+  path: string,
+  maxChars: number,
+): Promise<string | undefined> => {
+  try {
+    if (path.includes('\0')) return undefined;
+    const notes = await realpath(resolve(home, 'notes'));
+    const full = await realpath(resolve(home, path.replace(/^\/+/, '')));
+    if (!full.startsWith(notes + sep) || !(await stat(full)).isFile()) return undefined;
+    return clip(await readFile(full, 'utf8'), maxChars);
+  } catch {
+    return undefined;
+  }
 };
 
 const clip = (s: string, max: number) =>
@@ -90,16 +49,6 @@ export class Sandbox extends Context.Service<
   {
     /** Run a shell command. Each call is a fresh shell; only the filesystem persists. */
     readonly exec: (command: string, options?: ExecOptions) => Effect.Effect<ExecResult>;
-    /**
-     * Read a file of the workspace directly, without a shell. The agents' own files are small
-     * (transcripts and notes), so a reader needs no sandbox and no round trip: it is what lets
-     * a note be put in front of the speaker without costing the room seconds of silence.
-     */
-    readonly read: (path: string, options?: ReadOptions) => Effect.Effect<string>;
-    /** Delete one file, or one directory, of the workspace. Missing paths are not an error. */
-    readonly remove: (path: string) => Effect.Effect<void>;
-    /** Names directly inside a workspace directory. Missing directories read as empty. */
-    readonly list: (path: string) => Effect.Effect<ReadonlyArray<string>>;
   }
 >()('@teno/agent/Sandbox') {
   /**
@@ -119,7 +68,6 @@ export class Sandbox extends Context.Service<
       const fs = new ReadWriteFs({ root: home });
       const lock = yield* Semaphore.make(1);
       return Sandbox.of({
-        ...workspaceFiles(home),
         exec: (command) =>
           lock
             .withPermit(
@@ -168,11 +116,7 @@ export class WorkerSandbox extends Context.Service<WorkerSandbox, Sandbox['Servi
         const maxOutput = yield* Config.Int('WORKER_SANDBOX_MAX_OUTPUT').pipe(
           Config.withDefault(16_000),
         );
-        // The worker container's files are the same volume this process reads: it mounts the
-        // workspace too, so a reader here needs no HTTP round trip.
-        const home = resolve(yield* Config.String('TENO_HOME').pipe(Config.withDefault('.teno')));
         return WorkerSandbox.of({
-          ...workspaceFiles(home),
           exec: (command, options) => {
             const limit = options?.timeoutMs ?? timeoutMs;
             return Effect.tryPromise(async (signal) => {

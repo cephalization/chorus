@@ -12,21 +12,17 @@ import { WorkerModel, WorkerNativeTools } from './worker.ts';
 export type TurnOptions = {
   /** Hold the first spoken word at least this long (the speaker may still be mid-thought). */
   readonly waitMs?: number | undefined;
+  /**
+   * Where things stand, for a turn that finds the agent's earlier messages cleared. Only run
+   * when that happens. Without it the agent is told to rely on the files.
+   */
+  readonly recap?: Effect.Effect<string> | undefined;
 };
 
 export type Agent = {
   readonly name: string;
   /** Give the agent one turn. Turns of one agent run one at a time, in order. */
   readonly runTurn: (message: string, options?: TurnOptions) => Effect.Effect<void>;
-};
-
-/** The agent with a voice, which can also speak from a note the researcher left. */
-export type SpeakerAgent = Agent & {
-  readonly runTurnWithNote: (
-    message: string,
-    sessionId: string,
-    notePath: string,
-  ) => Effect.Effect<void>;
 };
 
 type AgentOptions = {
@@ -36,11 +32,6 @@ type AgentOptions = {
   readonly maxSteps: number;
   /** Start over (keeping the system prompt) once the message history passes this many messages. */
   readonly maxHistory: number;
-  /**
-   * Rebuild the context after a reset: the conversation's recent lines, and for the worker the
-   * newest note. Without it a reset throws away the whole session at once.
-   */
-  readonly recap?: (() => Effect.Effect<string, unknown>) | undefined;
   /** This agent's own model; the shared `LanguageModel` when left out. */
   readonly model?: LanguageModel.LanguageModel | undefined;
 };
@@ -111,6 +102,7 @@ const makeLoop = Effect.fnUntraced(function* (options: AgentOptions) {
     message: string,
     toolkit: Toolkit.WithHandler<any>,
     onPart: (part: Response.StreamPart<any>) => Effect.Effect<void>,
+    recap?: Effect.Effect<string>,
   ) =>
     turns.withPermit(
       Effect.gen(function* () {
@@ -118,14 +110,12 @@ const makeLoop = Effect.fnUntraced(function* (options: AgentOptions) {
         if ((yield* Ref.get(current.history)).content.length > options.maxHistory) {
           current = yield* fresh;
           yield* Ref.set(chat, current);
-          // The files outlive the messages, but reading them costs the room silence: the recap
-          // arrives already read, so a long session does not restart from nothing.
-          const recap: string = options.recap
-            ? yield* options.recap().pipe(Effect.orElseSucceed(() => ''))
-            : '';
+          // The files outlive the messages, but reading them costs the room silence: a recap
+          // arrives already read, so a long session does not continue from nothing.
+          const standing = recap ? yield* recap : '';
           message = [
             '(Your earlier messages were cleared to save space.)',
-            recap ? `Where the conversation stands:\n${recap}` : 'Rely on the files.',
+            standing ? `Where the conversation stands:\n${standing}` : 'Rely on the files.',
             message,
           ].join('\n\n');
         }
@@ -212,16 +202,7 @@ const UNTRUSTED =
  * argument is piped straight into the Speaker, so the first sentence is heard while the rest is
  * still being generated. The tool's result tells the model what was actually said.
  */
-export const makeSpeakerAgent = Effect.fnUntraced(function* (
-  options: AgentOptions & {
-    /**
-     * The researcher's note for a session, read out of the sandbox. A note is written for the
-     * speaker to use, and reading it through `bash` would cost the room seconds of silence, so
-     * the runtime reads it here and puts it in the turn instead.
-     */
-    readonly readNote?: ((sessionId: string, path: string) => Effect.Effect<string>) | undefined;
-  },
-) {
+export const makeSpeakerAgent = Effect.fnUntraced(function* (options: AgentOptions) {
   const speaker = yield* Speaker;
   const sandbox = yield* Sandbox;
   const loop = yield* makeLoop(options);
@@ -297,27 +278,9 @@ export const makeSpeakerAgent = Effect.fnUntraced(function* (
     runTurn: (message: string, options?: TurnOptions) =>
       Effect.suspend(() => {
         waitMs = options?.waitMs;
-        return loop.run(message, toolkit, onPart);
+        return loop.run(message, toolkit, onPart, options?.recap);
       }).pipe(Effect.ensuring(Effect.sync(() => speeches.clear()))),
-    /** Say what a finished note says, with the note itself in front of the model. */
-    runTurnWithNote: (message: string, sessionId: string, notePath: string) =>
-      Effect.suspend(() => {
-        waitMs = undefined;
-        return Effect.gen(function* () {
-          const note = yield* options.readNote
-            ? options.readNote(sessionId, notePath)
-            : Effect.succeed('');
-          yield* loop.run(
-            [
-              message,
-              note ? `The note at ${notePath} says:\n${note}` : `Read the note at ${notePath}.`,
-            ].join('\n\n'),
-            toolkit,
-            onPart,
-          );
-        });
-      }).pipe(Effect.ensuring(Effect.sync(() => speeches.clear()))),
-  } satisfies SpeakerAgent;
+  } satisfies Agent;
 });
 
 /** The background worker: no voice, a shell, and a way to hand results to the speaker. */
@@ -349,10 +312,7 @@ export const makeWorkerAgent = Effect.fnUntraced(function* (
             Effect.catch((error) => Effect.succeed(`Could not fetch ${url}: ${error.reason}`)),
           ),
         handoff: ({ sessionId, summary, notePath }) =>
-          Effect.as(
-            options.handoff(sessionId, summary, notePath),
-            'The speaker has been told, and has been given the note.',
-          ),
+          Effect.as(options.handoff(sessionId, summary, notePath), 'The speaker has been told.'),
       }),
     ),
   );

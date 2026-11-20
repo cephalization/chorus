@@ -283,6 +283,7 @@ says with timings, and dumps the conversation file and any notes the worker wrot
 ### Known gaps
 
 - When an agent's message history passes `AGENT_MAX_HISTORY` messages it is cleared, not summarized.
+  The speaker's next turn is given the conversation's latest `AGENT_RECAP_LINES` lines (20).
 - The worker's commands are one-shot: no long-running background processes, and each one is
   capped at ten minutes.
 - The worker has no web search until you give it a provider's (see above).
