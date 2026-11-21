@@ -1,0 +1,144 @@
+/** What each kind of tab draws: its label in the tab strip and its content. */
+import { useQuery } from '@rocicorp/zero/react';
+import { TriangleAlert } from 'lucide-react';
+import { Component, Suspense, lazy, type ReactNode } from 'react';
+import type { TabNode } from 'react-resizable-panels';
+import { AgentsPane } from '@/components/agents-pane';
+import { Blank } from '@/components/blank';
+import { Dot } from '@/components/status';
+import { Button } from '@/components/ui/button';
+import { Spinner } from '@/components/ui/spinner';
+import { ActivityPane } from '@/panes/activity';
+import { AgentPane } from '@/panes/agent';
+import { Classifier } from '@/panes/classifier';
+import { Overview } from '@/panes/overview';
+import { DetailsPane, SessionPane, sessionTitle } from '@/panes/session';
+import { System } from '@/panes/system';
+import { queries } from '@/zero/queries';
+import { useWorkspace } from './store.ts';
+import { ICONS, type Pane } from './tabs.ts';
+
+// The viewer brings a syntax highlighter; it loads when a file is first opened.
+const FileViewer = lazy(() =>
+  import('@/components/files').then((m) => ({ default: m.FileViewer })),
+);
+
+const name = 'truncate';
+
+const SessionLabel = ({ id, fallback }: { id: string; fallback: string }) => {
+  const [session] = useQuery(queries.sessions.byId({ id }));
+  const Icon = ICONS.session;
+  return (
+    <>
+      {session && session.endedAt == null ? (
+        <Dot tone="live" pulse />
+      ) : (
+        <Icon className="size-3.5 shrink-0" />
+      )}
+      <span className={name}>{session ? sessionTitle(session) : fallback}</span>
+    </>
+  );
+};
+
+const AgentLabel = ({ agent }: { agent: string }) => {
+  const [agents] = useQuery(queries.agents());
+  const busy = agents.some((a) => a.name === agent && a.status !== 'idle');
+  const Icon = ICONS.agent;
+  return (
+    <>
+      {busy ? <Dot tone="info" pulse /> : <Icon className="size-3.5 shrink-0" />}
+      <span className={`${name} capitalize`}>{agent}</span>
+    </>
+  );
+};
+
+const DetailsLabel = ({ id }: { id: string }) => {
+  const [session] = useQuery(queries.sessions.byId({ id }));
+  const Icon = ICONS.details;
+  return (
+    <>
+      <Icon className="size-3.5 shrink-0" />
+      <span className={name}>{session ? `Details: ${sessionTitle(session)}` : 'Details'}</span>
+    </>
+  );
+};
+
+export const TabLabel = ({ tab }: { tab: TabNode<Pane> }) => {
+  const pane = tab.data;
+  if (pane.kind === 'session') return <SessionLabel id={pane.id} fallback={tab.title ?? ''} />;
+  if (pane.kind === 'agent') return <AgentLabel agent={pane.name} />;
+  if (pane.kind === 'details' && pane.id) return <DetailsLabel id={pane.id} />;
+  const Icon = ICONS[pane.kind];
+  return (
+    <>
+      <Icon className="size-3.5 shrink-0" />
+      <span className={name}>{tab.title ?? tab.id}</span>
+    </>
+  );
+};
+
+/** A tab that throws shows the error in its own space; the other tabs carry on. */
+class Guard extends Component<{ children: ReactNode }, { error: string | undefined }> {
+  override state: { error: string | undefined } = { error: undefined };
+  static getDerivedStateFromError(error: unknown) {
+    return {
+      error: error instanceof Error ? error.message : 'It threw something that is not an error.',
+    };
+  }
+  override render() {
+    const { error } = this.state;
+    if (error === undefined) return this.props.children;
+    return (
+      <Blank icon={TriangleAlert} title="This tab hit an error" className="h-full">
+        {error}
+        <Button
+          variant="outline"
+          size="sm"
+          className="mt-4"
+          onClick={() => this.setState({ error: undefined })}
+        >
+          Try again
+        </Button>
+      </Blank>
+    );
+  }
+}
+
+const Loading = () => (
+  <div className="flex h-full items-center justify-center">
+    <Spinner />
+  </div>
+);
+
+const Content = ({ tab }: { tab: TabNode<Pane> }) => {
+  const { close } = useWorkspace();
+  const pane = tab.data;
+  switch (pane.kind) {
+    case 'session':
+      return <SessionPane id={pane.id} />;
+    case 'details':
+      return <DetailsPane id={pane.id} />;
+    case 'agents':
+      return <AgentsPane />;
+    case 'agent':
+      return <AgentPane name={pane.name} />;
+    case 'file':
+      return <FileViewer path={pane.path} onDeleted={() => close(tab.id)} />;
+    case 'overview':
+      return <Overview />;
+    case 'activity':
+      return <ActivityPane />;
+    case 'classifier':
+      return <Classifier />;
+    case 'system':
+      return <System />;
+  }
+};
+
+export const TabContent = ({ tab }: { tab: TabNode<Pane> }) => (
+  <Guard>
+    <Suspense fallback={<Loading />}>
+      <Content tab={tab} />
+    </Suspense>
+  </Guard>
+);

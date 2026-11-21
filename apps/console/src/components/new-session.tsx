@@ -1,4 +1,3 @@
-import { useNavigate } from '@tanstack/react-router';
 import { Plus } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
@@ -15,10 +14,11 @@ import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/c
 import { Input } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/spinner';
 import { createSession, joinWhenOpened, setName, unlockAudio, useIdentity } from '@/lib/room';
+import { useWorkspace } from '@/workspace/store';
 
 /** Create a session in the browser and join it. */
 export const NewSession = ({ variant = 'outline' }: { variant?: 'outline' | 'default' }) => {
-  const navigate = useNavigate();
+  const { open: openTab } = useWorkspace();
   const who = useIdentity();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -41,7 +41,7 @@ export const NewSession = ({ variant = 'outline' }: { variant?: 'outline' | 'def
       const { sessionId } = await createSession(room || 'Console room');
       joinWhenOpened(sessionId);
       setOpen(false);
-      await navigate({ to: '/sessions/$id', params: { id: sessionId } });
+      openTab({ kind: 'session', id: sessionId });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {

@@ -1,32 +1,17 @@
 import { useQuery } from '@rocicorp/zero/react';
-import { Link, useParams } from '@tanstack/react-router';
-import { Bot, FileText, FolderTree, Info, List, MessagesSquare, RotateCcw } from 'lucide-react';
-import { Suspense, lazy, useCallback, useMemo, useRef, useState } from 'react';
-import type { TabNode, WorkspaceModelInput } from 'react-resizable-panels';
-import { AgentsPane } from '@/components/agents-pane';
+import { Info, MessagesSquare, Pin } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { useParentTabState } from 'react-resizable-panels';
 import { Blank } from '@/components/blank';
 import { Composer } from '@/components/composer';
 import { DecisionSplit } from '@/components/decisions';
-import { Dock, tabsOf, type DockHandle } from '@/components/dock';
 import { Facts, Frame, PaneHeader, Stack } from '@/components/layout';
-import { NewSession } from '@/components/new-session';
 import { Panel } from '@/components/stat';
 import { Dot, ToneBadge } from '@/components/status';
 import { Transcript, type TranscriptLine } from '@/components/transcript';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
-import {
-  Item,
-  ItemActions,
-  ItemContent,
-  ItemDescription,
-  ItemGroup,
-  ItemMedia,
-  ItemTitle,
-} from '@/components/ui/item';
-import { ScrollArea } from '@/components/ui/scroll-area';
 import { Spinner } from '@/components/ui/spinner';
-import { useWide } from '@/hooks/use-wide';
 import { dateTime, initials, shortId } from '@/lib/format';
 import {
   endSession,
@@ -42,57 +27,13 @@ import { cn } from '@/lib/utils';
 import { useRuntime } from '@/zero/hooks';
 import { queries } from '@/zero/queries';
 import type { Session } from '@/zero/schema';
+import { useFocus, useWorkspace } from '@/workspace/store';
 
-// The tree and the viewer bring a syntax highlighter; they load when a files pane is shown.
-const FilesPane = lazy(() => import('@/components/files').then((m) => ({ default: m.FilesPane })));
-const FileViewer = lazy(() =>
-  import('@/components/files').then((m) => ({ default: m.FileViewer })),
-);
+export const sessionTitle = (session: Session) => session.roomId || shortId(session.id);
+const title = sessionTitle;
 
-const title = (session: Session) => session.roomId || shortId(session.id);
-
-const SessionList = ({
-  sessions,
-  selected,
-}: {
-  sessions: ReadonlyArray<Session>;
-  selected?: string | undefined;
-}) => (
-  <ScrollArea className="min-h-0 flex-1">
-    <ItemGroup className="gap-1 p-2">
-      {sessions.map((session) => {
-        const live = session.endedAt == null;
-        return (
-          <Item
-            key={session.id}
-            size="sm"
-            asChild
-            className={session.id === selected ? 'bg-accent' : undefined}
-          >
-            <Link to="/sessions/$id" params={{ id: session.id }}>
-              <ItemMedia>
-                <Dot tone={live ? 'live' : 'muted'} pulse={live} />
-              </ItemMedia>
-              <ItemContent className="min-w-0">
-                <ItemTitle className="w-full">
-                  <span className="truncate">{title(session)}</span>
-                </ItemTitle>
-                <ItemDescription className="truncate">
-                  {live ? <Elapsed since={session.startedAt} /> : dateTime(session.startedAt)}
-                </ItemDescription>
-              </ItemContent>
-              <ItemActions className="text-muted-foreground text-xs tabular-nums">
-                {session.utterances}
-              </ItemActions>
-            </Link>
-          </Item>
-        );
-      })}
-    </ItemGroup>
-  </ScrollArea>
-);
-
-const Details = ({ session, onReset }: { session: Session; onReset: () => void }) => {
+const Details = ({ session, pinned }: { session: Session; pinned: boolean }) => {
+  const { open } = useWorkspace();
   const [classifications] = useQuery(
     queries.classifications.recent({ sessionId: session.id, classifier: 'turn', limit: 1000 }),
   );
@@ -103,9 +44,12 @@ const Details = ({ session, onReset }: { session: Session; onReset: () => void }
   }, [classifications]);
   const people = Object.entries(session.participants);
   return (
-    <ScrollArea className="h-full">
+    <div className="h-full overflow-y-auto">
       <Stack className="p-4">
-        <Panel title="Session">
+        <Panel
+          title={title(session)}
+          description={pinned ? 'Kept open in this tab' : 'The session tab used last'}
+        >
           <Facts
             rows={[
               ['Host', session.host || '–'],
@@ -138,12 +82,18 @@ const Details = ({ session, onReset }: { session: Session; onReset: () => void }
             <p className="text-muted-foreground text-sm">Nobody.</p>
           )}
         </Panel>
-        <Button variant="outline" size="sm" onClick={onReset}>
-          <RotateCcw />
-          Reset the pane layout
-        </Button>
+        {!pinned && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => open({ kind: 'details', id: session.id })}
+          >
+            <Pin />
+            Keep these details open in their own tab
+          </Button>
+        )}
       </Stack>
-    </ScrollArea>
+    </div>
   );
 };
 
@@ -190,7 +140,9 @@ const Conversation = ({ session }: { session: Session }) => {
   /** Only sessions made in a browser can be joined from one. */
   const joinable = live && session.host === 'web';
   const [joined, setJoined] = useState(() => takeJoinWhenOpened(session.id));
-  const room = useRoom(session.id, who, joinable && joined);
+  // Replies are played only while this tab is the one shown in its tabset.
+  const visible = useParentTabState()?.isVisible ?? true;
+  const room = useRoom(session.id, who, joinable && joined, visible);
   const [reopen, setReopen] = useState<{ busy: boolean; error?: string }>({ busy: false });
   const { pending, add } = usePending(session.id, who, synced);
   const lines = useMemo(() => [...synced, ...pending], [synced, pending]);
@@ -296,171 +248,43 @@ const Conversation = ({ session }: { session: Session }) => {
   );
 };
 
-/** What a tab of the session page shows. */
-type Pane =
-  | { readonly kind: 'chat' | 'sessions' | 'files' | 'agents' | 'details' }
-  | { readonly kind: 'file'; readonly path: string };
-
-const FIXED = {
-  chat: { title: 'Conversation', icon: MessagesSquare },
-  sessions: { title: 'Sessions', icon: List },
-  files: { title: 'Files', icon: FolderTree },
-  agents: { title: 'Agents', icon: Bot },
-  details: { title: 'Details', icon: Info },
-} as const;
-
-const fixed = (kind: keyof typeof FIXED) => ({
-  id: kind,
-  title: FIXED[kind].title,
-  data: { kind } as Pane,
-  disableClose: true,
-});
-
-const MAIN = 'main';
-
-/** Lists on the left, the conversation and opened files in the middle, agents on the right. */
-const WIDE: WorkspaceModelInput<Pane> = {
-  version: 1,
-  root: {
-    type: 'split',
-    orientation: 'horizontal',
-    children: [
-      {
-        type: 'split',
-        orientation: 'vertical',
-        size: '272px',
-        children: [
-          { type: 'tabset', collapsible: true, tabs: [fixed('sessions')] },
-          { type: 'tabset', collapsible: true, tabs: [fixed('files')] },
-        ],
-      },
-      { type: 'tabset', id: MAIN, keepWhenEmpty: true, tabs: [fixed('chat')] },
-      {
-        type: 'split',
-        orientation: 'vertical',
-        size: '384px',
-        children: [
-          { type: 'tabset', collapsible: true, size: 62, tabs: [fixed('agents')] },
-          { type: 'tabset', collapsible: true, size: 38, tabs: [fixed('details')] },
-        ],
-      },
-    ],
-  },
-};
-
-/** One pane at a time, for a window too narrow to split. */
-const NARROW: WorkspaceModelInput<Pane> = {
-  version: 1,
-  root: {
-    type: 'tabset',
-    id: MAIN,
-    tabs: [fixed('chat'), fixed('sessions'), fixed('files'), fixed('agents'), fixed('details')],
-  },
-};
-
-const fileTab = (path: string) => `file:${path}`;
-
-const Loading = () => (
-  <div className="flex h-full items-center justify-center">
-    <Spinner />
-  </div>
-);
-
-export const Sessions = () => {
-  const { id } = useParams({ strict: false });
-  const [sessions, result] = useQuery(queries.sessions.recent());
-  const session = sessions.find((s) => s.id === id) ?? (id ? undefined : sessions[0]);
-  const wide = useWide();
-  const dock = useRef<DockHandle<Pane>>(null);
-  const model = wide ? WIDE : NARROW;
-
-  const openFile = useCallback((path: string) => {
-    const handle = dock.current;
-    if (!handle) return;
-    const tabs = tabsOf(handle.getModel());
-    if (tabs.some(({ tab }) => tab.id === fileTab(path))) return handle.selectTab(fileTab(path));
-    // Beside the conversation, wherever that has been dragged to.
-    const tabsetId = tabs.find(({ tab }) => tab.id === 'chat')?.tabsetId;
-    handle.addTab(
-      { id: fileTab(path), title: path.split('/').at(-1) ?? path, data: { kind: 'file', path } },
-      tabsetId ? { tabsetId } : undefined,
-    );
-  }, []);
-
-  const content = useCallback(
-    (tab: TabNode<Pane>) => {
-      const pane = tab.data;
-      switch (pane.kind) {
-        case 'sessions':
-          return (
-            <Frame>
-              <PaneHeader title={`${sessions.length} most recent`}>
-                <NewSession />
-              </PaneHeader>
-              <SessionList sessions={sessions} selected={session?.id} />
-            </Frame>
-          );
-        case 'chat':
-          return session ? (
-            <Conversation key={session.id} session={session} />
-          ) : (
-            <Blank
-              icon={MessagesSquare}
-              title="That session is not in the recent list"
-              className="h-full"
-            />
-          );
-        case 'details':
-          return session ? (
-            <Details session={session} onReset={() => dock.current?.setModel(model)} />
-          ) : null;
-        case 'agents':
-          return <AgentsPane />;
-        case 'files':
-          return (
-            <Suspense fallback={<Loading />}>
-              <FilesPane onOpen={openFile} />
-            </Suspense>
-          );
-        case 'file':
-          return (
-            <Suspense fallback={<Loading />}>
-              <FileViewer path={pane.path} onDeleted={() => dock.current?.closeTab(tab.id)} />
-            </Suspense>
-          );
-      }
-    },
-    [sessions, session, model, openFile],
-  );
-
-  if (!sessions.length) {
+/** One conversation: its transcript, and for a web session the controls to take part. */
+export const SessionPane = ({ id }: { id: string }) => {
+  const [session, result] = useQuery(queries.sessions.byId({ id }));
+  if (!session) {
     return (
       <Blank
         icon={MessagesSquare}
-        title={result.type === 'complete' ? 'No sessions yet' : 'Loading sessions…'}
+        title={result.type === 'complete' ? 'This session is not recorded' : 'Loading the session…'}
         className="h-full"
       >
-        {result.type === 'complete' && (
-          <>
-            A session starts when the agent joins a voice channel, or when you create one here.
-            <span className="mt-4 block">
-              <NewSession variant="default" />
-            </span>
-          </>
-        )}
+        {result.type === 'complete' && 'It may have been removed. Close this tab.'}
       </Blank>
     );
   }
-  return (
-    <Dock<Pane>
-      key={wide ? 'wide' : 'narrow'}
-      storageKey={wide ? 'teno-session-panes-wide' : 'teno-session-panes-narrow'}
-      defaultModel={model}
-      required={Object.keys(FIXED)}
-      handle={dock}
-      icon={(tab) => (tab.data.kind === 'file' ? FileText : FIXED[tab.data.kind].icon)}
-    >
-      {content}
-    </Dock>
-  );
+  return <Conversation key={session.id} session={session} />;
+};
+
+/** Facts about one session: the one named, or else whichever session tab was used last. */
+export const DetailsPane = ({ id }: { id?: string | undefined }) => {
+  const focused = useFocus().sessionId;
+  const shown = id ?? focused;
+  const [session, result] = useQuery(queries.sessions.byId({ id: shown ?? '' }));
+  if (!shown) {
+    return (
+      <Blank icon={Info} title="No session is open" className="h-full">
+        Open a session from the Sessions panel. This tab shows the one used last.
+      </Blank>
+    );
+  }
+  if (!session) {
+    return (
+      <Blank
+        icon={Info}
+        title={result.type === 'complete' ? 'This session is not recorded' : 'Loading the session…'}
+        className="h-full"
+      />
+    );
+  }
+  return <Details session={session} pinned={id !== undefined} />;
 };

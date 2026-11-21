@@ -2,12 +2,15 @@ import type { ComponentProps, ReactNode } from 'react';
 import { cn } from '@/lib/utils';
 
 /**
- * Page layout, in one place. Every page is either a scrolling column of sections (`Page`) or
- * a fixed frame of panes that scroll on their own (`Frame`). Spacing between things is always
- * `gap-4`; nothing else on a page sets margins.
+ * Tab layout, in one place. A tab's content is either a scrolling column of sections (`Page`)
+ * or a fixed frame of parts that scroll on their own (`Frame`). Spacing between things is
+ * always `gap-4`; nothing else sets margins.
+ *
+ * A tab can be any width, so the grids here break on the width of the tab (container
+ * queries), not the width of the window.
  */
 export const Page = ({ className, ...props }: ComponentProps<'div'>) => (
-  <div className="h-full overflow-y-auto">
+  <div className="@container h-full overflow-y-auto">
     <div className={cn('mx-auto flex max-w-screen-2xl flex-col gap-4 p-4', className)} {...props} />
   </div>
 );
@@ -18,13 +21,13 @@ export const Frame = ({ className, ...props }: ComponentProps<'div'>) => (
 
 /** A row of equal cards that wraps: 1, 2 or 4 across. */
 export const StatGrid = ({ className, ...props }: ComponentProps<'div'>) => (
-  <div className={cn('grid gap-4 sm:grid-cols-2 xl:grid-cols-4', className)} {...props} />
+  <div className={cn('grid gap-4 @xl:grid-cols-2 @5xl:grid-cols-4', className)} {...props} />
 );
 
-/** Main content beside a narrower column, stacking on small screens. */
+/** Main content beside a narrower column, stacking in a narrow tab. */
 export const Columns = ({ className, ...props }: ComponentProps<'div'>) => (
   <div
-    className={cn('grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]', className)}
+    className={cn('grid items-start gap-4 @5xl:grid-cols-[minmax(0,1fr)_22rem]', className)}
     {...props}
   />
 );

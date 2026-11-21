@@ -1,12 +1,10 @@
 import { useQuery } from '@rocicorp/zero/react';
-import { useNavigate, useParams } from '@tanstack/react-router';
 import { Bot } from 'lucide-react';
 import { Blank } from '@/components/blank';
 import { Columns, Facts, Page, Stack } from '@/components/layout';
 import { Panel } from '@/components/stat';
-import { Dot } from '@/components/status';
+import { Dot, ToneBadge } from '@/components/status';
 import { TurnCard } from '@/components/turn';
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { compact, ms, percentile } from '@/lib/format';
 import { useRuntime } from '@/zero/hooks';
 import { queries } from '@/zero/queries';
@@ -27,7 +25,7 @@ const Turns = ({ agent }: { agent: Agent }) => {
           />
         )}
       </Stack>
-      <Stack className="xl:sticky xl:top-0">
+      <Stack className="@5xl:sticky @5xl:top-0">
         <Panel
           title="Summary"
           description="Each card is one turn: the prompt, the model output and the tool calls. Newest first."
@@ -54,19 +52,22 @@ const Turns = ({ agent }: { agent: Agent }) => {
   );
 };
 
-export const Agents = () => {
-  const { name } = useParams({ strict: false });
-  const navigate = useNavigate();
+const STATUS: Record<Agent['status'], string> = {
+  idle: 'idle',
+  thinking: 'generating',
+  tool: 'running a tool',
+};
+
+/** Every recorded turn of one agent, with its totals. */
+export const AgentPane = ({ name }: { name: string }) => {
   const runtime = useRuntime();
   const [agents, result] = useQuery(queries.agents());
-  // The speaker is the one people ask about first.
-  const agent =
-    agents.find((a) => a.name === name) ?? agents.find((a) => a.name === 'speaker') ?? agents[0];
+  const agent = agents.find((a) => a.name === name);
   if (!agent) {
     return (
       <Blank
         icon={Bot}
-        title={result.type === 'complete' ? 'No agent turns yet' : 'Loading agents…'}
+        title={result.type === 'complete' ? `No turns by ${name} yet` : 'Loading the agent…'}
         className="h-full"
       >
         {result.type === 'complete' &&
@@ -76,22 +77,15 @@ export const Agents = () => {
       </Blank>
     );
   }
+  const busy = agent.status !== 'idle';
   return (
     <Page>
       <div className="flex flex-wrap items-center gap-4">
-        <Tabs
-          value={agent.name}
-          onValueChange={(next) => void navigate({ to: '/agents/$name', params: { name: next } })}
-        >
-          <TabsList>
-            {agents.map((a) => (
-              <TabsTrigger key={a.name} value={a.name} className="gap-2 capitalize">
-                <Dot tone={a.status === 'idle' ? 'muted' : 'info'} pulse={a.status !== 'idle'} />
-                {a.name}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        </Tabs>
+        <h2 className="text-sm font-medium capitalize">{agent.name}</h2>
+        <ToneBadge tone={busy ? 'info' : 'muted'} className="gap-1.5">
+          <Dot tone={busy ? 'info' : 'muted'} pulse={busy} />
+          {STATUS[agent.status]}
+        </ToneBadge>
         <span className="text-muted-foreground min-w-0 truncate text-sm">
           {runtime?.model ? `Model: ${runtime.model}` : ''}
         </span>

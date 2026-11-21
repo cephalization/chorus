@@ -123,6 +123,13 @@
   html {
     color-scheme: light;
   }
+  /* The console fills the window and scrolls only inside its tabs, so the page itself never
+     moves: no rubber-band bounce on iOS, and no pull-to-refresh. */
+  html,
+  body {
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
   html.dark {
     color-scheme: dark;
   }

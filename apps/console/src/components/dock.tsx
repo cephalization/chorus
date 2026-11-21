@@ -3,7 +3,7 @@
  * built on the Workspace of react-resizable-panels. The arrangement is saved in this browser
  * and restored on the next visit.
  */
-import { ChevronsDownUp, Maximize2, Minimize2, X, type LucideIcon } from 'lucide-react';
+import { ChevronsDownUp, Maximize2, Minimize2, X } from 'lucide-react';
 import { useMemo, type ReactNode, type RefObject } from 'react';
 import {
   Separator,
@@ -24,25 +24,36 @@ export type DockHandle<T> = WorkspaceImperativeHandle<T>;
 
 /** Every tab in a model, with the id of the tabset it is in. */
 export const tabsOf = <T,>(model: WorkspaceModel<T>) => {
-  const out: { tab: TabNode<T>; tabsetId: string }[] = [];
+  const out: { tab: TabNode<T>; tabsetId: string; selected: boolean }[] = [];
+  const take = (tabset: { id: string; selectedId?: string | undefined; tabs: TabNode<T>[] }) => {
+    for (const tab of tabset.tabs) {
+      out.push({ tab, tabsetId: tabset.id, selected: tab.id === tabset.selectedId });
+    }
+  };
   const walk = (node: WorkspaceNode<T>) => {
-    if (node.type === 'tabset') for (const tab of node.tabs) out.push({ tab, tabsetId: node.id });
+    if (node.type === 'tabset') take(node);
     else node.children.forEach(walk);
   };
   walk(model.root);
-  for (const floating of model.floating ?? []) {
-    for (const tab of floating.tabs) out.push({ tab, tabsetId: floating.id });
-  }
+  (model.floating ?? []).forEach(take);
   return out;
 };
 
-const load = <T,>(key: string, required: ReadonlyArray<string>): WorkspaceModel<T> | undefined => {
+/** The id of every tabset in a model, including the ones with no tabs. */
+export const tabsetIdsOf = <T,>(model: WorkspaceModel<T>) => {
+  const out: string[] = [];
+  const walk = (node: WorkspaceNode<T>) => {
+    if (node.type === 'tabset') out.push(node.id);
+    else node.children.forEach(walk);
+  };
+  walk(model.root);
+  for (const floating of model.floating ?? []) out.push(floating.id);
+  return out;
+};
+
+const load = <T,>(key: string): WorkspaceModel<T> | undefined => {
   try {
-    const saved = normalizeWorkspaceModel<T>(JSON.parse(localStorage.getItem(key) ?? 'null'));
-    if (!saved) return undefined;
-    const ids = new Set(tabsOf(saved).map(({ tab }) => tab.id));
-    // A saved arrangement from an older build may lack a pane this one needs.
-    return required.every((id) => ids.has(id)) ? saved : undefined;
+    return normalizeWorkspaceModel<T>(JSON.parse(localStorage.getItem(key) ?? 'null')) ?? undefined;
   } catch {
     return undefined;
   }
@@ -73,22 +84,32 @@ const classNames = {
 export const Dock = <T,>({
   storageKey,
   defaultModel,
-  required,
   handle,
-  icon,
+  label,
+  empty,
+  keepMounted,
+  onChanged,
   children,
 }: {
   /** Where the arrangement is saved in this browser. */
   storageKey: string;
   defaultModel: WorkspaceModelInput<T>;
-  /** Tab ids the page cannot do without; a saved arrangement missing one is discarded. */
-  required: ReadonlyArray<string>;
   handle: RefObject<DockHandle<T> | null>;
-  icon: (tab: TabNode<T>) => LucideIcon;
+  /** What a tab shows in the tab strip: an icon and a name. */
+  label: (tab: TabNode<T>) => ReactNode;
+  /** What a tabset with no tabs shows. */
+  empty: ReactNode;
+  /**
+   * Tabs whose content keeps running while another tab covers it. The rest keep their state
+   * but stop their effects until they are shown again.
+   */
+  keepMounted: (tab: TabNode<T>) => boolean;
+  /** The arrangement changed: a tab was added, moved, selected or closed. */
+  onChanged: () => void;
   /** The content of one tab. Memoize it: a new function renders every tab again. */
   children: (tab: TabNode<T>) => ReactNode;
 }) => {
-  const initial = useMemo(() => load<T>(storageKey, required) ?? defaultModel, [storageKey]);
+  const initial = useMemo(() => load<T>(storageKey) ?? defaultModel, [storageKey]);
   return (
     <Workspace<T>
       className="h-full w-full"
@@ -99,7 +120,10 @@ export const Dock = <T,>({
       tabsetMinHeight="120px"
       tabRemovalSelectionBehavior="recent"
       lazyTabContent
+      hiddenTabBehavior={(tab) => (keepMounted(tab) ? 'keep-mounted' : 'activity')}
+      renderEmptyTabset={() => empty}
       onModelChanged={(model) => {
+        onChanged();
         try {
           localStorage.setItem(storageKey, JSON.stringify(model));
         } catch {
@@ -118,11 +142,9 @@ export const Dock = <T,>({
         />
       )}
       renderTab={(tab, props) => {
-        const Icon = icon(tab);
         return (
           <div {...props} title={tab.title ?? tab.id}>
-            <Icon className="size-3.5 shrink-0" />
-            <span className="truncate">{tab.title ?? tab.id}</span>
+            {label(tab)}
             <TabCloseButton className="hover:bg-accent -mr-1 inline-flex size-4 shrink-0 items-center justify-center rounded-sm">
               <X className="size-3" />
             </TabCloseButton>

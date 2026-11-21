@@ -64,7 +64,7 @@ export const System = () => {
         <Latency metric="agentTurn" label="Agent turn" tone="info" />
       </StatGrid>
 
-      <div className="grid items-start gap-4 lg:grid-cols-3">
+      <div className="grid items-start gap-4 @4xl:grid-cols-3">
         <Panel title="Deployment">
           {runtime ? (
             <Facts

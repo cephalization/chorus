@@ -1,0 +1,229 @@
+/**
+ * The whole console: an activity bar, the side panel it picks, the tabbed workspace, and a
+ * status bar. Everything a person looks at is a tab they can move, split and close.
+ */
+import { LayoutDashboard } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { TabNode } from 'react-resizable-panels';
+import { Blank } from '@/components/blank';
+import { Dock, tabsOf, tabsetIdsOf, type DockHandle } from '@/components/dock';
+import { Button } from '@/components/ui/button';
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable';
+import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet';
+import { TooltipProvider } from '@/components/ui/tooltip';
+import { useWide } from '@/hooks/use-wide';
+import { ActivityBar } from './activity-bar.tsx';
+import { TabContent, TabLabel } from './content.tsx';
+import { Side } from './side.tsx';
+import { StatusBar } from './status-bar.tsx';
+import {
+  WorkspaceContext,
+  getFocus,
+  setFocus,
+  type Activity,
+  type WorkspaceActions,
+} from './store.ts';
+import { MAIN, NARROW, WIDE, paneOfPath, pathOf, tabId, tabOf, type Pane } from './tabs.ts';
+
+const ACTIVITY_KEY = 'teno-side-panel';
+const WIDTH_KEY = 'teno-side-width';
+const ACTIVITIES: ReadonlyArray<Activity> = ['sessions', 'files', 'agents', 'monitor'];
+
+const saved = (key: string) => {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+};
+const save = (key: string, value: string) => {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Storage is full or blocked: the choice lasts until the page is closed.
+  }
+};
+
+const Empty = ({ onOverview }: { onOverview: () => void }) => (
+  <Blank icon={LayoutDashboard} title="Nothing is open here" className="h-full">
+    Pick a session, a file or an agent from the panels on the left.
+    <Button variant="outline" size="sm" className="mt-4" onClick={onOverview}>
+      Open the overview
+    </Button>
+  </Blank>
+);
+
+export const Shell = () => {
+  const wide = useWide();
+  const isWide = useRef(wide);
+  isWide.current = wide;
+  const dock = useRef<DockHandle<Pane>>(null);
+  const [activity, setActivity] = useState<Activity | null>(() => {
+    const stored = saved(ACTIVITY_KEY);
+    if (stored === 'none') return null;
+    return ACTIVITIES.find((a) => a === stored) ?? 'sessions';
+  });
+  /** A narrow window shows the side panel over the tabs, so there it starts closed. */
+  const [narrowOpen, setNarrowOpen] = useState(false);
+  const shown = activity;
+  const sideWidth = useMemo(() => Number(saved(WIDTH_KEY)) || 272, []);
+
+  /** Work out which tab and which session are in use, and put the tab in the address. */
+  const sync = useCallback((prefer?: string) => {
+    const handle = dock.current;
+    if (!handle) return;
+    const tabs = tabsOf(handle.getModel());
+    const open = new Set(tabs.map(({ tab }) => tab.id));
+    const active = handle.getActiveTabsetId();
+    const before = getFocus();
+    const wanted =
+      prefer ?? tabs.find((t) => t.tabsetId === active && t.selected)?.tab.id ?? before.tabId;
+    const tab = tabs.find((t) => t.tab.id === wanted)?.tab;
+    let sessionId = tab?.data.kind === 'session' ? tab.data.id : before.sessionId;
+    if (!sessionId || !open.has(tabId({ kind: 'session', id: sessionId }))) {
+      const sessions = tabs.flatMap((t) =>
+        t.tab.data.kind === 'session' ? [{ id: t.tab.data.id, selected: t.selected }] : [],
+      );
+      sessionId = (sessions.find((s) => s.selected) ?? sessions[0])?.id;
+    }
+    setFocus({ tabId: tab?.id, sessionId, open });
+    if (tab) {
+      const path = pathOf(tab.data);
+      if (path !== location.pathname) history.replaceState(null, '', path);
+    }
+  }, []);
+
+  const actions = useMemo<WorkspaceActions>(
+    () => ({
+      open: (pane) => {
+        const handle = dock.current;
+        if (!handle) return;
+        const id = tabId(pane);
+        const model = handle.getModel();
+        const tabs = tabsOf(model);
+        const existing = tabs.find(({ tab }) => tab.id === id);
+        if (existing) {
+          handle.expandTabset(existing.tabsetId);
+          handle.selectTab(id);
+        } else {
+          // Beside tabs of the same kind, or else in the middle.
+          const kin = tabs.find(({ tab }) => tab.data.kind === pane.kind)?.tabsetId;
+          const tabsetId = kin ?? (tabsetIdsOf(model).includes(MAIN) ? MAIN : undefined);
+          handle.addTab(tabOf(pane), tabsetId ? { tabsetId } : undefined);
+          if (tabsetId) handle.expandTabset(tabsetId);
+        }
+        if (!isWide.current) setNarrowOpen(false);
+        sync(id);
+      },
+      close: (id) => {
+        dock.current?.closeTab(id);
+        sync();
+      },
+      reset: () => {
+        dock.current?.setModel(isWide.current ? WIDE : NARROW);
+        sync();
+      },
+      show: (next) => {
+        if (!isWide.current) {
+          setActivity(next);
+          setNarrowOpen(true);
+          return;
+        }
+        setActivity((current) => {
+          const picked = current === next ? null : next;
+          save(ACTIVITY_KEY, picked ?? 'none');
+          return picked;
+        });
+      },
+    }),
+    [sync],
+  );
+
+  useEffect(() => {
+    // The address the console was loaded at names a tab: open it. The overview is not forced
+    // open, so closing it lasts.
+    const pane = paneOfPath(location.pathname);
+    if (pane && pane.kind !== 'overview') actions.open(pane);
+    else sync();
+  }, [wide]);
+
+  const label = useCallback((tab: TabNode<Pane>) => <TabLabel tab={tab} />, []);
+  const content = useCallback((tab: TabNode<Pane>) => <TabContent tab={tab} />, []);
+  const keepMounted = useCallback(
+    // A session someone has joined stays connected while another tab covers it.
+    (tab: TabNode<Pane>) => tab.data.kind === 'session',
+    [],
+  );
+  const later = useCallback(() => void requestAnimationFrame(() => sync()), [sync]);
+
+  const workspace = (
+    <div className="h-full w-full" onPointerDownCapture={later} onFocusCapture={later}>
+      <Dock<Pane>
+        key={wide ? 'wide' : 'narrow'}
+        storageKey={wide ? 'teno-workspace-wide' : 'teno-workspace-narrow'}
+        defaultModel={wide ? WIDE : NARROW}
+        handle={dock}
+        label={label}
+        empty={<Empty onOverview={() => actions.open({ kind: 'overview' })} />}
+        keepMounted={keepMounted}
+        onChanged={sync}
+      >
+        {content}
+      </Dock>
+    </div>
+  );
+
+  return (
+    <TooltipProvider delayDuration={150}>
+      <WorkspaceContext.Provider value={actions}>
+        <div className="flex h-svh flex-col overflow-hidden">
+          <div className="flex min-h-0 flex-1">
+            {wide && <ActivityBar activity={shown} />}
+            {wide ? (
+              <ResizablePanelGroup orientation="horizontal" className="min-w-0 flex-1">
+                {shown && (
+                  <>
+                    <ResizablePanel
+                      id="side"
+                      defaultSize={`${sideWidth}px`}
+                      minSize="200px"
+                      maxSize="560px"
+                      onResize={(size) => save(WIDTH_KEY, String(Math.round(size.inPixels)))}
+                    >
+                      <Side activity={shown} />
+                    </ResizablePanel>
+                    <ResizableHandle />
+                  </>
+                )}
+                <ResizablePanel id="tabs" minSize="320px">
+                  {workspace}
+                </ResizablePanel>
+              </ResizablePanelGroup>
+            ) : (
+              <div className="min-w-0 flex-1">{workspace}</div>
+            )}
+          </div>
+          {!wide && <ActivityBar activity={narrowOpen ? activity : null} horizontal />}
+          <StatusBar />
+        </div>
+        {!wide && (
+          <Sheet open={narrowOpen && activity !== null} onOpenChange={setNarrowOpen}>
+            <SheetContent
+              side="left"
+              showCloseButton={false}
+              // Focus stays where it was: focusing the first button would show its tooltip.
+              onOpenAutoFocus={(event) => event.preventDefault()}
+              className="w-80 max-w-[85vw] gap-0 p-0"
+            >
+              <SheetTitle className="sr-only">Panel</SheetTitle>
+              <SheetDescription className="sr-only">
+                Pick something to open in a tab.
+              </SheetDescription>
+              {activity && <Side activity={activity} />}
+            </SheetContent>
+          </Sheet>
+        )}
+      </WorkspaceContext.Provider>
+    </TooltipProvider>
+  );
+};

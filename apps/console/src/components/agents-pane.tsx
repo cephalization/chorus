@@ -1,5 +1,4 @@
 import { useQuery } from '@rocicorp/zero/react';
-import { Link } from '@tanstack/react-router';
 import { Bot } from 'lucide-react';
 import { useState } from 'react';
 import { Blank } from '@/components/blank';
@@ -21,6 +20,7 @@ import { Ago } from '@/lib/time';
 import { useRuntime } from '@/zero/hooks';
 import { queries } from '@/zero/queries';
 import type { Agent } from '@/zero/schema';
+import { useWorkspace } from '@/workspace/store';
 
 const STATUS: Record<Agent['status'], string> = {
   idle: 'idle',
@@ -29,6 +29,7 @@ const STATUS: Record<Agent['status'], string> = {
 };
 
 const Turns = ({ agent }: { agent: string }) => {
+  const { open } = useWorkspace();
   const [turns, result] = useQuery(queries.turns({ agent, limit: 8 }));
   if (!turns.length) {
     return (
@@ -43,10 +44,8 @@ const Turns = ({ agent }: { agent: string }) => {
       {turns.map((turn) => (
         <TurnCard key={turn.id} turn={turn} />
       ))}
-      <Button variant="ghost" size="sm" asChild>
-        <Link to="/agents/$name" params={{ name: agent }}>
-          All turns
-        </Link>
+      <Button variant="ghost" size="sm" onClick={() => open({ kind: 'agent', name: agent })}>
+        All turns
       </Button>
     </Stack>
   );

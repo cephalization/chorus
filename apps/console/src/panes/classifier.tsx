@@ -61,7 +61,7 @@ const Decisions = ({
           <TableHead className="w-24 pl-4">Time</TableHead>
           <TableHead>Line</TableHead>
           <TableHead className="w-32">Decision</TableHead>
-          <TableHead className="hidden w-44 lg:table-cell">Verdict</TableHead>
+          <TableHead className="hidden w-44 @4xl:table-cell">Verdict</TableHead>
           <TableHead className="w-20 pr-4 text-right">Took</TableHead>
         </TableRow>
       </TableHeader>
@@ -80,7 +80,7 @@ const Decisions = ({
                 decision={g.classifier === 'overlap' ? `interruption: ${g.decision}` : g.decision}
               />
             </TableCell>
-            <TableCell className="hidden lg:table-cell">
+            <TableCell className="hidden @4xl:table-cell">
               <VerdictCells verdict={g.verdict} />
             </TableCell>
             <TableCell className="pr-4 text-right font-mono text-xs tabular-nums">
@@ -110,7 +110,7 @@ export const Classifier = () => {
 
   return (
     <Page>
-      <div className="grid items-stretch gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)]">
+      <div className="grid items-stretch gap-4 @4xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)]">
         <Panel
           title="Reply decisions"
           description={`${compact(counts.reply + counts.maybe + counts.ignore)} lines classified · ${runtime?.classifier ?? 'no model'}`}

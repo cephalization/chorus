@@ -43,8 +43,9 @@ services:
 
   # The operations console: live sessions, agent turns, classifier decisions, files and
   # metrics, at http://localhost:3000. It has no login and shows every transcript and everything
-  # the agents write, so it is published on this machine only; put your own auth in front of it
-  # before exposing it anywhere else.
+  # the agents write, so by default it is published on this machine only. CONSOLE_BIND=0.0.0.0
+  # publishes it to every network this machine is on: do that only on a network you trust, and
+  # put your own auth in front of it before exposing it anywhere wider.
   #
   # Three services make it live. teno records what happens into `postgres`; `zero` follows
   # that database and keeps each open console in sync over one WebSocket; `console` serves the
@@ -59,7 +60,7 @@ services:
       WEB_HOST_URL: http://teno:8091
       ZERO_URL: http://zero:4848
     ports:
-      - '127.0.0.1:${CONSOLE_PORT:-3000}:3000'
+      - '${CONSOLE_BIND:-127.0.0.1}:${CONSOLE_PORT:-3000}:3000'
     restart: unless-stopped
 
   postgres:

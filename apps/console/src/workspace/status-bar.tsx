@@ -1,0 +1,92 @@
+/** One line along the bottom: whether the data is current, and what is running now. */
+import { useConnectionState, useQuery } from '@rocicorp/zero/react';
+import type { ReactNode } from 'react';
+import { Dot, type Tone } from '@/components/status';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { Elapsed, useNow } from '@/lib/time';
+import { useRuntime } from '@/zero/hooks';
+import { queries } from '@/zero/queries';
+import { useWorkspace } from './store.ts';
+
+const cell = 'flex min-w-0 shrink-0 items-center gap-1.5 px-2';
+const button = `${cell} hover:bg-accent hover:text-foreground h-full outline-none focus-visible:bg-accent`;
+
+/** Two things can be down: the sync connection to this browser, and the runtime itself. */
+const Health = () => {
+  const connection = useConnectionState();
+  const runtime = useRuntime();
+  const now = useNow(5000);
+  const synced = connection.name === 'connected';
+  const stale = runtime ? now - runtime.heartbeatAt > 15_000 : false;
+  const [tone, label, detail]: [Tone, string, string] = !synced
+    ? connection.name === 'connecting' || connection.name === 'initializing'
+      ? ['warn', 'Connecting', 'Opening the sync connection. Cached data is shown meanwhile.']
+      : [
+          'stop',
+          'Offline',
+          `The sync connection is ${connection.name}. Showing the last data received.`,
+        ]
+    : !runtime
+      ? ['warn', 'No runtime yet', 'Connected. The database has no runtime row yet.']
+      : stale
+        ? [
+            'stop',
+            'Runtime down',
+            'No heartbeat from the runtime for 15 seconds. Showing the last recorded data.',
+          ]
+        : ['live', 'Live', 'Connected. The runtime heartbeat is current.'];
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className={cell}>
+          <Dot tone={tone} pulse={tone !== 'live'} />
+          <span className="text-foreground">{label}</span>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent side="top">{detail}</TooltipContent>
+    </Tooltip>
+  );
+};
+
+const STATUS = { idle: 'idle', thinking: 'generating', tool: 'running a tool' } as const;
+
+export const StatusBar = () => {
+  const { open, show } = useWorkspace();
+  const runtime = useRuntime();
+  const [live] = useQuery(queries.sessions.live());
+  const [agents] = useQuery(queries.agents());
+  const facts: ReactNode[] = runtime
+    ? [runtime.agent, runtime.release, runtime.model ?? 'no model'].map((text, i) => (
+        <span key={i} className={`${cell} hidden truncate md:flex`}>
+          {text}
+        </span>
+      ))
+    : [];
+  return (
+    <footer className="bg-muted/40 text-muted-foreground flex h-6 shrink-0 items-stretch overflow-hidden border-t text-xs whitespace-nowrap">
+      <Health />
+      {facts}
+      <button type="button" className={button} onClick={() => show('sessions')}>
+        <Dot tone={live.length ? 'live' : 'muted'} pulse={live.length > 0} />
+        {live.length} live
+      </button>
+      {agents.map((agent) => (
+        <button
+          key={agent.name}
+          type="button"
+          className={button}
+          onClick={() => open({ kind: 'agent', name: agent.name })}
+        >
+          <Dot tone={agent.status === 'idle' ? 'muted' : 'info'} pulse={agent.status !== 'idle'} />
+          {agent.name} {STATUS[agent.status]}
+        </button>
+      ))}
+      <div className="flex-1" />
+      {runtime && (
+        <span className={`${cell} hidden sm:flex`}>
+          up <Elapsed since={runtime.startedAt} />
+        </span>
+      )}
+    </footer>
+  );
+};

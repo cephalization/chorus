@@ -8,6 +8,15 @@ const KEY = 'teno-identity';
 const listeners = new Set<() => void>();
 let identity: Identity | undefined;
 
+/**
+ * `crypto.randomUUID` exists only on HTTPS and localhost. The console is also opened over
+ * plain HTTP on a home network, where `getRandomValues` is what there is.
+ */
+const randomId = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
+    b.toString(16).padStart(2, '0'),
+  ).join('');
+
 const load = (): Identity => {
   if (identity) return identity;
   try {
@@ -16,7 +25,7 @@ const load = (): Identity => {
   } catch {
     // Storage is blocked: the identity lasts for this page.
   }
-  return (identity = { id: `web-${crypto.randomUUID()}`, name: 'Guest' });
+  return (identity = { id: `web-${randomId()}`, name: 'Guest' });
 };
 
 export const setName = (name: string) => {
@@ -59,14 +68,17 @@ const loadListening = (): Listening => {
   return (listening = { volume: 1, speed: 1 });
 };
 
+/** Every session this browser is joined to has its own player. */
+const players = new Set<{ retune: () => void }>();
+
 /**
- * Plays the agent's clips one after another, at this listener's volume and speed (pitch is
- * kept). Browsers only start audio after a click, so `unlock` is called from the button that
- * joins a session.
+ * Plays one session's clips one after another, at this listener's volume and speed (pitch is
+ * kept). While it is not audible, clips that arrive are dropped and nothing plays.
  */
-const audio = (() => {
+const makePlayer = () => {
   const queue: string[] = [];
   let current: HTMLAudioElement | undefined;
+  let audible = true;
   const apply = (el: HTMLAudioElement) => {
     const { volume, speed } = loadListening();
     el.volume = volume;
@@ -87,25 +99,33 @@ const audio = (() => {
     el.onerror = done;
     el.play().catch(done);
   };
+  const stop = () => {
+    for (const url of queue.splice(0)) URL.revokeObjectURL(url);
+    current?.pause();
+    current = undefined;
+  };
   return {
-    // A muted, empty play inside the click is what lets later clips start by themselves.
-    unlock: () => void new Audio().play().catch(() => {}),
     play: (bytes: ArrayBuffer) => {
+      if (!audible) return;
       queue.push(URL.createObjectURL(new Blob([bytes], { type: 'audio/ogg; codecs=opus' })));
       if (!current) next();
     },
-    stop: () => {
-      for (const url of queue.splice(0)) URL.revokeObjectURL(url);
-      current?.pause();
-      current = undefined;
+    stop,
+    setAudible: (next: boolean) => {
+      audible = next;
+      if (!next) stop();
     },
     retune: () => {
       if (current) apply(current);
     },
   };
-})();
+};
 
-export const unlockAudio = audio.unlock;
+/**
+ * Browsers only start audio after a click. A muted, empty play inside the click that joins a
+ * session is what lets later clips start by themselves.
+ */
+export const unlockAudio = () => void new Audio().play().catch(() => {});
 
 export const setListening = (next: Partial<Listening>) => {
   listening = { ...loadListening(), ...next };
@@ -114,7 +134,7 @@ export const setListening = (next: Partial<Listening>) => {
   } catch {
     // See above.
   }
-  audio.retune();
+  for (const player of players) player.retune();
   for (const l of listeningListeners) l();
 };
 
@@ -166,12 +186,21 @@ export type RoomState = 'idle' | 'connecting' | 'joined' | 'lost';
 
 /**
  * This browser's place in one web session: a socket that carries typed lines up and the
- * agent's audio down. Everything shown on the page (the transcript, who is in the room) still
+ * agent's audio down. The audio is played only while `audible` is true. Everything shown on the page (the transcript, who is in the room) still
  * comes from the synced database, exactly as it does for someone only watching.
  */
-export const useRoom = (sessionId: string, who: Identity, joined: boolean) => {
+export const useRoom = (sessionId: string, who: Identity, joined: boolean, audible: boolean) => {
   const [state, setState] = useState<RoomState>('idle');
   const socket = useRef<WebSocket | undefined>(undefined);
+  const player = useRef<ReturnType<typeof makePlayer>>(undefined);
+  const audio = (player.current ??= makePlayer());
+
+  useEffect(() => {
+    players.add(audio);
+    return () => void players.delete(audio);
+  }, [audio]);
+  // Replies are heard only while this session is the one on screen.
+  useEffect(() => audio.setAudible(audible), [audio, audible]);
 
   useEffect(() => {
     if (!joined) return setState('idle');

@@ -1,5 +1,4 @@
 import { useQuery } from '@rocicorp/zero/react';
-import { Link } from '@tanstack/react-router';
 import { Bot, Radio } from 'lucide-react';
 import { Blank, BlankItem } from '@/components/blank';
 import { Sparkline } from '@/components/charts';
@@ -18,18 +17,23 @@ import {
   ItemMedia,
   ItemTitle,
 } from '@/components/ui/item';
-import { ScrollArea } from '@/components/ui/scroll-area';
 import { bytes, compact, ms, percent } from '@/lib/format';
 import { Elapsed } from '@/lib/time';
 import { useCounters, useMeasures, useRuntime } from '@/zero/hooks';
 import { queries } from '@/zero/queries';
 import type { Session } from '@/zero/schema';
+import { useWorkspace } from '@/workspace/store';
 
 const LiveSession = ({ session }: { session: Session }) => {
   const people = Object.values(session.participants);
+  const { open } = useWorkspace();
   return (
     <Item variant="outline" asChild>
-      <Link to="/sessions/$id" params={{ id: session.id }}>
+      <button
+        type="button"
+        className="text-left"
+        onClick={() => open({ kind: 'session', id: session.id })}
+      >
         <ItemMedia variant="icon">
           <Radio className="text-live" />
         </ItemMedia>
@@ -47,7 +51,7 @@ const LiveSession = ({ session }: { session: Session }) => {
           </ItemDescription>
         </ItemContent>
         <ItemActions>{session.speaking && <ToneBadge tone="live">playing</ToneBadge>}</ItemActions>
-      </Link>
+      </button>
     </Item>
   );
 };
@@ -56,12 +60,18 @@ const Process = () => {
   const [rows] = useQuery(queries.samples({ limit: 150 }));
   const samples = [...rows].reverse();
   const last = samples.at(-1);
+  const { open } = useWorkspace();
   return (
     <Panel
       title="Process"
       action={
-        <Button variant="link" size="sm" className="h-auto p-0" asChild>
-          <Link to="/system">Details</Link>
+        <Button
+          variant="link"
+          size="sm"
+          className="h-auto p-0"
+          onClick={() => open({ kind: 'system' })}
+        >
+          Details
         </Button>
       }
     >
@@ -97,6 +107,7 @@ const Process = () => {
 export const Overview = () => {
   const runtime = useRuntime();
   const counters = useCounters();
+  const { open } = useWorkspace();
   const [live] = useQuery(queries.sessions.live());
   const [agents] = useQuery(queries.agents());
   const [events] = useQuery(queries.events({ limit: 60 }));
@@ -167,11 +178,25 @@ export const Overview = () => {
               </BlankItem>
             )}
           </Panel>
-          <Panel title="Activity" description="Everything the runtime did, newest first" flush>
+          <Panel
+            title="Activity"
+            description="Everything the runtime did, newest first"
+            flush
+            action={
+              <Button
+                variant="link"
+                size="sm"
+                className="h-auto p-0"
+                onClick={() => open({ kind: 'activity' })}
+              >
+                More
+              </Button>
+            }
+          >
             {events.length ? (
-              <ScrollArea className="h-96">
+              <div className="h-96 overflow-y-auto">
                 <Timeline events={events} />
-              </ScrollArea>
+              </div>
             ) : (
               <Blank icon={Radio} title="Nothing yet" />
             )}
@@ -184,7 +209,11 @@ export const Overview = () => {
               <ItemGroup className="gap-2">
                 {agents.map((agent) => (
                   <Item key={agent.name} variant="outline" size="sm" asChild>
-                    <Link to="/agents/$name" params={{ name: agent.name }}>
+                    <button
+                      type="button"
+                      className="text-left"
+                      onClick={() => open({ kind: 'agent', name: agent.name })}
+                    >
                       <ItemMedia variant="icon">
                         <Bot />
                       </ItemMedia>
@@ -206,7 +235,7 @@ export const Overview = () => {
                           {agent.status}
                         </ToneBadge>
                       </ItemActions>
-                    </Link>
+                    </button>
                   </Item>
                 ))}
               </ItemGroup>
