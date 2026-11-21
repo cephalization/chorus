@@ -449,6 +449,44 @@ describe('AgentRuntime', () => {
     expect(model.prompts[1]).toContain('remembered');
   });
 
+  it('tells a speaker that ended its turn with text and no respond call that nobody heard it', async () => {
+    const heard: string[] = [];
+    const text = (id: string, delta: string): Response.StreamPartEncoded[] => [
+      { type: 'text-start', id },
+      { type: 'text-delta', id, delta },
+      { type: 'text-end', id },
+      finish('stop'),
+    ];
+    const model = scripted([
+      // Told that nobody heard it, it calls the tool.
+      text('t1', 'It is noon.'),
+      call('c1', 'respond', { sessionId: 's', text: 'It is noon.' }),
+      [finish('stop')],
+      // Told, and it writes text again: text is never spoken, and it is not told twice.
+      text('t2', 'It is one.'),
+      text('t3', 'It is one o clock.'),
+      // Notes before a respond call are not a missed reply.
+      [
+        ...text('t4', 'They want the time again.').slice(0, 3),
+        ...call('c2', 'respond', { sessionId: 's', text: 'Two.' }),
+      ],
+      [finish('stop')],
+    ]);
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const inbox = yield* Inbox;
+        yield* Effect.sleep('20 millis');
+        for (const line of ['Teno, the time', 'Teno, and now', 'Teno, and now again']) {
+          yield* inbox.append('s', say('Sam', line));
+          yield* Effect.sleep('200 millis');
+        }
+      }).pipe(Effect.provide(stack(model.layer, mkdtempSync(join(tmpdir(), 'teno-')), heard))),
+    );
+    expect(heard).toEqual(['It is noon.', 'Two.']);
+    expect(model.prompts.filter((p) => p.includes('no respond call'))).toHaveLength(2);
+    expect(model.prompts).toHaveLength(7);
+  });
+
   it('reminds the speaker where the conversation stands when its messages are cleared', async () => {
     const model = scripted([]);
     await Effect.runPromise(

@@ -19,6 +19,13 @@ export type TurnOptions = {
   readonly recap?: Effect.Effect<string> | undefined;
 };
 
+/**
+ * Given to a speaker that ended a turn with text and no `respond` call. Text is the model's
+ * own notes and is never spoken; this is one chance to say it if it was meant as a reply.
+ */
+const UNSPOKEN =
+  '(Your turn ended with text and no respond call. Text is only your own notes: nobody in the room heard any of it. If any of it was meant for the room, call respond now with what should be said. If you meant to stay silent, end your turn without writing anything.)';
+
 export type Agent = {
   readonly name: string;
   /** Give the agent one turn. Turns of one agent run one at a time, in order. */
@@ -278,7 +285,29 @@ export const makeSpeakerAgent = Effect.fnUntraced(function* (options: AgentOptio
     runTurn: (message: string, options?: TurnOptions) =>
       Effect.suspend(() => {
         waitMs = options?.waitMs;
-        return loop.run(message, toolkit, onPart, options?.recap);
+        // Text is the model's own notes; only `respond` is heard. Some models drift into
+        // answering in text, more so after a few turns of doing it, so a turn that ends with
+        // text and no respond call is told once that nobody heard it.
+        let responded = false;
+        let written = '';
+        const watch = (part: Response.StreamPart<any>) => {
+          if (part.type === 'text-delta') written += part.delta;
+          else if (part.type === 'tool-call') {
+            // Text before a tool call is the model thinking aloud, not a reply.
+            written = '';
+            if (part.name === 'respond') responded = true;
+          }
+          return onPart(part);
+        };
+        return loop
+          .run(message, toolkit, watch, options?.recap)
+          .pipe(
+            Effect.andThen(
+              Effect.suspend(() =>
+                responded || !written.trim() ? Effect.void : loop.run(UNSPOKEN, toolkit, onPart),
+              ),
+            ),
+          );
       }).pipe(Effect.ensuring(Effect.sync(() => speeches.clear()))),
   } satisfies Agent;
 });
