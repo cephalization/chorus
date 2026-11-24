@@ -535,7 +535,7 @@ describe('AgentRuntime', () => {
         generateText: () => Effect.succeed([]),
         streamText: ({ prompt }) => {
           const last = JSON.stringify(prompt.content.at(-1));
-          if (last.includes('researcher finished')) handoffs.push(last);
+          if (last.includes('background worker finished')) handoffs.push(last);
           const work = /Conversation (\w+) \(.*needs work/.exec(last)?.[1];
           return Stream.fromIterable(
             work
@@ -631,7 +631,7 @@ describe('AgentRuntime', () => {
         overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
       }),
     );
-    const told = () => prompts.filter((p) => p.includes('researcher finished'));
+    const told = () => prompts.filter((p) => p.includes('background worker finished'));
     await Effect.runPromise(
       Effect.gen(function* () {
         const inbox = yield* Inbox;

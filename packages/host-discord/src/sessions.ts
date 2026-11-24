@@ -214,6 +214,7 @@ export class Sessions extends Context.Service<
               }),
               speakerId: userId,
               speakerName,
+              speakerOwner: userId === config.ownerId,
               packets: Stream.fromQueue(queue),
               format: { codec: 'opus', container: 'raw-packets', clockRate: 48000 },
             })
@@ -265,6 +266,7 @@ export class Sessions extends Context.Service<
               ...ref(s),
               participantId: userId,
               displayName,
+              owner: userId === config.ownerId,
               isPresent,
             });
           }).pipe(

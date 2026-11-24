@@ -40,8 +40,13 @@ type Call = {
 };
 
 /** Someone with the session open: watching and typing (`sockets`), in its voice call, or both. */
+/** Who a socket belongs to, as the address said. The console's server sets these from the account. */
+type Who = { readonly name: string; readonly owner: boolean };
+
 type Participant = {
   readonly name: string;
+  /** The account that owns the deployment. */
+  readonly owner: boolean;
   readonly sockets: Set<WebSocket>;
   call?: Call | undefined;
 };
@@ -308,10 +313,11 @@ const server = Layer.effectDiscard(
     };
 
     /** The participant, announced to the hooks the first time one of their sockets opens. */
-    const arrive = (room: Room, participantId: string, name: string): Participant => {
+    const arrive = (room: Room, participantId: string, who: Who): Participant => {
+      const { name } = who;
       let participant = room.participants.get(participantId);
       if (!participant) {
-        participant = { name, sockets: new Set() };
+        participant = { name, owner: who.owner, sockets: new Set() };
         room.participants.set(participantId, participant);
         void enqueue(
           room,
@@ -320,6 +326,7 @@ const server = Layer.effectDiscard(
             ...room.ref,
             participantId,
             displayName: name,
+            owner: who.owner,
             isPresent: Effect.sync(() => room.participants.has(participantId)),
           }),
         );
@@ -348,8 +355,8 @@ const server = Layer.effectDiscard(
       announce(room);
     };
 
-    const join = (room: Room, participantId: string, name: string, socket: WebSocket) => {
-      const present = arrive(room, participantId, name);
+    const join = (room: Room, participantId: string, who: Who, socket: WebSocket) => {
+      const present = arrive(room, participantId, who);
       present.sockets.add(socket);
       announce(room);
 
@@ -379,6 +386,7 @@ const server = Layer.effectDiscard(
             context: context(room),
             speakerId: participantId,
             speakerName: present.name,
+            speakerOwner: present.owner,
             text,
           }),
         );
@@ -419,6 +427,7 @@ const server = Layer.effectDiscard(
               leave: Effect.sync(() => void end(room, 'left')),
               speakerId: participantId,
               speakerName: present.name,
+              speakerOwner: present.owner,
               packets: Stream.fromQueue(packets),
               format: { codec: 'opus', container: 'raw-packets', clockRate: 48000 },
             })
@@ -437,8 +446,8 @@ const server = Layer.effectDiscard(
     };
 
     /** Put a participant in the room's voice call. A second call from them replaces the first. */
-    const joinCall = (room: Room, participantId: string, name: string, socket: WebSocket) => {
-      const present = arrive(room, participantId, name);
+    const joinCall = (room: Room, participantId: string, who: Who, socket: WebSocket) => {
+      const present = arrive(room, participantId, who);
       const earlier = present.call;
       if (earlier) {
         endUtterance(earlier);
@@ -533,9 +542,12 @@ const server = Layer.effectDiscard(
         socket.end('HTTP/1.1 404 Not Found\r\n\r\n');
         return;
       }
-      const name = clean(url.searchParams.get('name'), 40, 'Guest');
+      const who: Who = {
+        name: clean(url.searchParams.get('name'), 40, 'Guest'),
+        owner: url.searchParams.get('owner') === '1',
+      };
       wss.handleUpgrade(req, socket, head, (ws) =>
-        (match![2] === 'voice' ? joinCall : join)(room, participantId, name, ws),
+        (match![2] === 'voice' ? joinCall : join)(room, participantId, who, ws),
       );
     });
 

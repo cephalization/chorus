@@ -3,12 +3,14 @@ import { Effect, Layer } from 'effect';
 import { Floor } from './floor.ts';
 import { Inbox } from './inbox.ts';
 import { Listener } from './listener.ts';
+import { SessionRepoRoute } from './repo.ts';
 import { Speaker } from './speaker.ts';
 
 export * from './config.ts';
 export * from './floor.ts';
 export * from './inbox.ts';
 export * from './listener.ts';
+export * from './repo.ts';
 export * from './speaker.ts';
 export * from './text.ts';
 
@@ -23,6 +25,7 @@ export const ConversationsLive = Layer.effect(
 ).pipe(
   Layer.provideMerge(Speaker.layer),
   Layer.provide(Floor.layer),
+  Layer.merge(SessionRepoRoute),
   Layer.merge(
     // Earlier sessions are found by the first event of their conversation.
     Layer.effect(

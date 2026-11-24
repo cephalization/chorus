@@ -38,6 +38,7 @@ create table if not exists session (
   speaking_at double precision,
   last_activity double precision not null
 );
+alter table session add column if not exists repo text;
 create index if not exists session_started on session (started_at);
 
 create table if not exists line (

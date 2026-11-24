@@ -148,12 +148,12 @@ workspace:
   under `/notes`, and hands a summary to the speaker, which is queued behind whatever the
   speaker is doing. Its tools:
 
-  | Tool                          | What it does                                                       |
-  | ----------------------------- | ------------------------------------------------------------------ |
-  | web search                    | The provider's own, when it has one and the switch is on           |
-  | `web_fetch(url)`              | A public page as Markdown                                          |
-  | `bash(command, timeout?)`     | A real shell in the sandbox container: git, node, python, uv, curl |
-  | `handoff(sessionId, summary)` | Tells the speaker the work is ready                                |
+  | Tool                          | What it does                                                     |
+  | ----------------------------- | ---------------------------------------------------------------- |
+  | web search                    | The provider's own, when it has one and the switch is on         |
+  | `web_fetch(url)`              | A public page as Markdown                                        |
+  | `bash(command, timeout?)`     | A real shell in the sandbox container: git, gh, node, python, uv |
+  | `handoff(sessionId, summary)` | Tells the speaker the work is ready                              |
 
 The workspace is the `TENO_HOME` directory: `/conversations/<id>.jsonl` is the inbox, `/notes`
 is shared, `/files` holds what people add from the console (documents, keys, tokens), and
@@ -168,6 +168,44 @@ different shells, because they need different things:
   the whole command line to a small daemon there, which runs it in a real bash, so tools like
   `grep` and `git` work on local disk. Without `SANDBOX_URL` the worker shares the speaker's
   shell.
+
+### Development work
+
+The agents' prompts are written for software development: one person working alone, or the
+owner and collaborators discussing, planning and pairing on a repository.
+
+- **Repository.** A session can be about one GitHub repository. Set it in **New session**, or
+  from the repository button in the session's header at any time, including after the
+  session ended. It is recorded as a `repo` event in the conversation, and every speaker and
+  worker turn for that session starts by naming it, so nobody has to say which repository is
+  meant. `PUT /api/session-repo` with `{ sessionId, repo }` does the same for a session of
+  any host.
+- **Who decides.** Lines from the owner's account are marked `owner` in the conversation (on
+  Discord, lines from the user in `DISCORD_OWNER_ID`). Anyone can ask for work. Settling a
+  disagreement, anything that leaves the sandbox (a push, a pull request, an issue comment),
+  and deleting work need the owner to have asked in that conversation. This is an
+  instruction in the prompts, not a mechanism: nothing stops a model that ignores it.
+- **Questions and changes.** A question is answered with a lookup or two. A change is made on
+  a branch named for the task, checked with the repository's own tests and linters, and
+  never committed to the default branch, force-pushed or merged. The worker pushes and opens
+  a pull request only when the owner asked for the work to be delivered.
+- **GitHub access.** Put a token in **Files** (`/files`); the worker passes it to `git` and
+  `gh` for the command that needs it. Without one it stops at local commits.
+- **Authorship.** Commits are authored as the owner, and collaborators who took part in the
+  work are credited with `Co-authored-by` trailers. `/notes/people.md` holds each person's
+  name, GitHub login and commit email. The worker reads it, looks for missing details in the
+  repository's history and on GitHub, and asks for a detail it found to be confirmed before
+  using it. You can write that file yourself to skip the asking.
+- **Workspace care.** Every turn states the free space on the workspace's disk, marked low
+  under `AGENT_DISK_LOW_GB` (default 10). The worker removes what it made itself (scratch
+  files, worktrees, processes) when a task ends. Anything else that could go, such as stale
+  checkouts, merged branches, large build output or a grown cache, it lists in its note with
+  sizes, the speaker raises once, and it is removed only when the owner asks. Work that
+  exists only in the workspace is named before it is deleted. Both agents are told to say
+  plainly what they cannot do and what would make it possible.
+- **Notes.** A task's result is `/notes/<conversation>.md`; long work keeps
+  `/notes/<conversation>.progress.md`; decisions that matter in later sessions go in
+  `/notes/repos/<owner>-<name>.md`, which the worker reads before working in that repository.
 
 ### What the worker can reach
 

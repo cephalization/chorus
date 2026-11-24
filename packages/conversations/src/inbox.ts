@@ -27,6 +27,8 @@ export type ConversationEvent =
       readonly oneOnOne?: true | undefined;
       /** The line was typed, not spoken: `text` is exact and `voicedMs` is 0. */
       readonly typed?: true | undefined;
+      /** The host verified this speaker owns the deployment. */
+      readonly owner?: true | undefined;
     }
   | {
       /** What the agent actually said aloud; `interrupted` when it was cut off part-way. */
@@ -40,6 +42,19 @@ export type ConversationEvent =
       readonly t: number;
       readonly participantId: string;
       readonly name: string;
+      /** The host verified this participant owns the deployment. */
+      readonly owner?: true | undefined;
+    }
+  | {
+      /**
+       * The GitHub repository this session is about, as `owner/name`, set when the session was
+       * made or later. The latest one counts; null removes it.
+       */
+      readonly type: 'repo';
+      readonly t: number;
+      readonly repo: string | null;
+      /** Who set it, when known. */
+      readonly by?: string | undefined;
     }
   | {
       /** A participant stopped the agent's speech on purpose (a stop button). */

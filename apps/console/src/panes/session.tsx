@@ -7,6 +7,7 @@ import { CallControls, Callers } from '@/components/call';
 import { Composer } from '@/components/composer';
 import { DecisionSplit } from '@/components/decisions';
 import { Facts, Frame, PaneHeader, Stack } from '@/components/layout';
+import { RepoTag } from '@/components/repo-tag';
 import { Panel } from '@/components/stat';
 import { Dot, ToneBadge } from '@/components/status';
 import { Transcript, type TranscriptLine } from '@/components/transcript';
@@ -56,6 +57,7 @@ const Details = ({ session, pinned }: { session: Session; pinned: boolean }) => 
               ['Host', session.host || '–'],
               ['Room', session.roomId || '–'],
               ['Space', session.spaceId ?? '–'],
+              ['Repository', session.repo ?? '–'],
               ['Started', dateTime(session.startedAt)],
               ['Duration', <Elapsed since={session.startedAt} until={session.endedAt} />],
               ['Lines transcribed', session.utterances],
@@ -175,6 +177,7 @@ const Conversation = ({ session }: { session: Session }) => {
           <Dot tone={live ? 'live' : 'muted'} pulse={live} />
           {live ? 'live' : 'ended'}
         </ToneBadge>
+        <RepoTag session={session} />
         {joinable && (
           <>
             <Callers sessionId={session.id} />

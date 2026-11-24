@@ -38,6 +38,8 @@ export type VoiceInput = SessionRef & {
   readonly speakerId: string;
   /** Best-effort display name. */
   readonly speakerName: string;
+  /** The host verified this speaker owns the deployment. */
+  readonly speakerOwner?: boolean | undefined;
   /** Each element is one raw Opus packet (not Ogg/WAV/PCM/RTP); ends after a pause. */
   readonly packets: Stream.Stream<Uint8Array>;
   readonly format: { codec: 'opus'; container: 'raw-packets'; clockRate: 48000 };
@@ -51,6 +53,8 @@ export type TextInput = SessionRef & {
   readonly context: () => Effect.Effect<RoomContext>;
   readonly speakerId: string;
   readonly speakerName: string;
+  /** The host verified this speaker owns the deployment. */
+  readonly speakerOwner?: boolean | undefined;
   readonly text: string;
 };
 
@@ -63,6 +67,8 @@ export type InterruptInput = SessionRef & {
 export type ParticipantInput = SessionRef & {
   readonly participantId: string;
   readonly displayName: string;
+  /** The host verified this participant owns the deployment. */
+  readonly owner?: boolean | undefined;
   /** Whether they are in the room right now; re-check after slow work (synthesis, a model call). */
   readonly isPresent: Effect.Effect<boolean>;
 };
@@ -299,6 +305,8 @@ export const Activity = Context.Reference<{ readonly emit: (event: ActivityEvent
 export type ApiRequest = {
   readonly method: string;
   readonly url: URL;
+  /** One request header, by lower-case name. */
+  readonly header: (name: string) => string | undefined;
   /** The request body parsed as JSON; `{}` when there is none. */
   readonly json: () => Promise<unknown>;
 };

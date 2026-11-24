@@ -7,6 +7,8 @@ export type BotConfigShape = {
   readonly token: Redacted.Redacted;
   readonly allowedGuildIds: ReadonlySet<string>;
   readonly allowedChannelIds: ReadonlySet<string>;
+  /** The Discord user id of the person who runs this deployment; empty when not set. */
+  readonly ownerId: string;
   readonly actionsEnabled: boolean;
   readonly voiceCapture: boolean;
   readonly autoConsent: boolean;
@@ -40,6 +42,8 @@ export const botConfig = Config.all({
   token: Config.Redacted('DISCORD_TOKEN'),
   allowedGuildIds: idList('ALLOWED_GUILD_IDS'),
   allowedChannelIds: idList('ALLOWED_CHANNEL_IDS'),
+  /** The Discord user id of the person who runs this deployment; empty when not set. */
+  ownerId: Config.String('DISCORD_OWNER_ID').pipe(Config.withDefault('')),
   actionsEnabled: flag('ACTIONS_ENABLED', true),
   voiceCapture: flag('VOICE_CAPTURE', false),
   // A personal assistant in your own server: people are heard unless they opt out.
@@ -63,6 +67,7 @@ export class BotConfig extends Context.Service<BotConfig, BotConfigShape>()(
         token: Redacted.make('test'),
         allowedGuildIds: new Set(),
         allowedChannelIds: new Set(),
+        ownerId: '',
         actionsEnabled: true,
         voiceCapture: true,
         autoConsent: false,

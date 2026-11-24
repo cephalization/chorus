@@ -18,7 +18,7 @@ export type TurnVerdict = {
   readonly answersAgent: number;
   /** P(the last line is about what the agent was just talking about) */
   readonly onAgentTopic: number;
-  /** P(answering well needs work beyond conversation: looking something up, reading notes) */
+  /** P(doing what was asked takes work beyond conversation: looking something up, changing code) */
   readonly needsResearch: number;
 };
 
@@ -95,7 +95,7 @@ export const TurnDecision = Decision.make({
     needsResearch: Decision.probability({
       instructions: 'Does doing what `last` asks take more than answering from general knowledge?',
       criteria: {
-        true: 'It asks to look something up, find current or specific information, go back through what was said earlier, compile a list, or prepare material.',
+        true: 'It asks to look something up, find current or specific information, go back through what was said earlier, compile a list, or prepare material. Or it asks for something to be done in a code repository: read, explain, write, fix, review, run, test, commit, push, open a pull request. Or it confirms, corrects or adds to such work that `agent` was asked for earlier in `transcript`.',
         false:
           'It is small talk, an opinion, or a question a knowledgeable person could answer immediately from memory.',
       },

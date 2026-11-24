@@ -40,12 +40,18 @@ describe('WebHost', () => {
   it('turns a browser session into host events and plays clips to its sockets', async () => {
     const events: string[] = [];
     const other: string[] = [];
+    /** What the host said about who owns the deployment. */
+    const owners: string[] = [];
     const record: Partial<Handlers> = {
       onSessionStart: (s) =>
         Effect.sync(
           () => void events.push(`${s.resumed ? 'resume' : 'start'} ${s.host} ${s.roomId}`),
         ),
-      onParticipantJoin: (p) => Effect.sync(() => void events.push(`join ${p.displayName}`)),
+      onParticipantJoin: (p) =>
+        Effect.sync(() => {
+          events.push(`join ${p.displayName}`);
+          owners.push(`join ${p.displayName} ${p.owner}`);
+        }),
       onParticipantLeave: (p) => Effect.sync(() => void events.push(`leave ${p.displayName}`)),
       onSessionEnd: (s) => Effect.sync(() => void events.push(`end ${s.reason}`)),
       onInterrupt: (i) => Effect.sync(() => void events.push(`interrupt ${i.displayName}`)),
@@ -53,6 +59,7 @@ describe('WebHost', () => {
         Effect.gen(function* () {
           const room = yield* t.context();
           events.push(`text ${t.speakerName}: ${t.text} (oneOnOne=${room.oneOnOne})`);
+          owners.push(`text ${t.speakerName} ${t.speakerOwner}`);
         }),
     };
     const Underneath = Layer.succeed(
@@ -99,7 +106,7 @@ describe('WebHost', () => {
         });
         const received: Array<ServerMessage | { binary: number }> = [];
         const socket = new WebSocket(
-          `${base.replace('http', 'ws')}/sessions/${sessionId}/socket?participant=p1&name=Sam`,
+          `${base.replace('http', 'ws')}/sessions/${sessionId}/socket?participant=p1&name=Sam&owner=1`,
         );
         socket.on('message', (data, isBinary) => {
           const message = isBinary
@@ -123,6 +130,8 @@ describe('WebHost', () => {
         yield* Effect.sleep('30 millis');
         expect(received).toEqual([{ type: 'clip', id: 1, ms: 100 }, { binary: audio.length }]);
         expect(other).toEqual(['discord-session']);
+        // The address said this participant is the owner; the console's server decides that.
+        expect(owners.slice(0, 2)).toEqual(['join Sam true', 'text Sam true']);
 
         yield* Effect.promise(() => fetch(`${base}/sessions/${sessionId}/end`, { method: 'POST' }));
         yield* Effect.sleep('30 millis');

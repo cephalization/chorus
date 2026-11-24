@@ -47,6 +47,7 @@ const session = table('session')
     host: string(),
     roomId: string().from('room_id'),
     spaceId: string().from('space_id').optional(),
+    repo: string().optional(),
     startedAt: number().from('started_at'),
     endedAt: number().from('ended_at').optional(),
     endReason: string().from('end_reason').optional(),

@@ -7,6 +7,7 @@ const config = (o: Partial<BotConfigShape> = {}): BotConfigShape => ({
   token: Redacted.make('t'),
   allowedGuildIds: new Set(),
   allowedChannelIds: new Set(),
+  ownerId: '',
   actionsEnabled: true,
   voiceCapture: false,
   autoConsent: false,

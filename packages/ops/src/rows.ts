@@ -34,6 +34,8 @@ export type SessionRow = {
   host: string;
   roomId: string;
   spaceId: string | null;
+  /** The GitHub repository the session is about, as `owner/name`. */
+  repo: string | null;
   startedAt: number;
   endedAt: number | null;
   endReason: string | null;

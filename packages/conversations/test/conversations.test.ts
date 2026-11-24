@@ -1,11 +1,12 @@
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Hooks, VoiceOutput, VoiceOutputError, unknownRoomContext } from '@teno/core';
+import { ApiRoutes, Hooks, VoiceOutput, VoiceOutputError, unknownRoomContext } from '@teno/core';
 import { SpeechToText, TextToSpeech } from '@teno/speech';
 import { ConfigProvider, Effect, Fiber, Layer, Scope, Stream } from 'effect';
 import { describe, expect, it } from 'vite-plus/test';
 import { ConversationsLive, Floor, Inbox, Speaker } from '../src/index.ts';
+import { SessionRepoRoute, parseRepo, repoOf } from '../src/repo.ts';
 import { echoRatio, isFiller, isSilenceFrame, sentences, speakable } from '../src/text.ts';
 
 const collect = (parts: string[]) =>
@@ -238,5 +239,58 @@ describe('Inbox.files', () => {
       '{"type":"session_ended","t":2,"reason":"left"}',
       '',
     ]);
+  });
+});
+
+describe('session repository', () => {
+  it('reads owner/name from that form and from GitHub addresses', () => {
+    expect(parseRepo('acme/widgets')).toBe('acme/widgets');
+    expect(parseRepo(' https://github.com/acme/widgets.git ')).toBe('acme/widgets');
+    expect(parseRepo('git@github.com:acme/widgets.git')).toBe('acme/widgets');
+    expect(parseRepo('https://github.com/acme/widgets/pull/3')).toBe('acme/widgets');
+    expect(parseRepo('widgets')).toBeUndefined();
+    expect(parseRepo('acme/widgets/extra')).toBeUndefined();
+    expect(parseRepo('acme/wid gets')).toBeUndefined();
+    expect(parseRepo('../etc')).toBeUndefined();
+  });
+
+  it('records a change as an event, once, and removes it with an empty value', async () => {
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const inbox = yield* Inbox;
+        const routes = yield* ApiRoutes;
+        yield* inbox.append('s1', { type: 'session_started', t: 1, host: 'web', roomId: 'Room' });
+        const put = (body: unknown) =>
+          Effect.promise(() =>
+            routes.find('/api/session-repo')!({
+              method: 'PUT',
+              url: new URL('http://ops/api/session-repo'),
+              header: (name) => (name === 'x-teno-user-name' ? 'Sam%20Lee' : undefined),
+              json: () => Promise.resolve(body),
+            }),
+          );
+        const set = yield* put({ sessionId: 's1', repo: 'https://github.com/acme/widgets' });
+        const again = yield* put({ sessionId: 's1', repo: 'acme/widgets' });
+        const tagged = repoOf(yield* inbox.read('s1'));
+        const bad = yield* put({ sessionId: 's1', repo: 'not a repo' });
+        const missing = yield* put({ sessionId: 'nope', repo: 'acme/widgets' });
+        yield* put({ sessionId: 's1', repo: '' });
+        return { set, again, tagged, bad, missing, events: yield* inbox.read('s1') };
+      }).pipe(
+        Effect.provide(
+          SessionRepoRoute.pipe(Layer.provideMerge(Layer.mergeAll(Inbox.memory, ApiRoutes.layer))),
+        ),
+      ),
+    );
+    expect(result.set).toEqual({ status: 200, body: { repo: 'acme/widgets' } });
+    expect(result.again.status).toBe(200);
+    expect(result.tagged).toBe('acme/widgets');
+    expect(result.bad.status).toBe(400);
+    expect(result.missing.status).toBe(404);
+    expect(result.events.filter((e) => e.type === 'repo')).toMatchObject([
+      { repo: 'acme/widgets', by: 'Sam Lee' },
+      { repo: null, by: 'Sam Lee' },
+    ]);
+    expect(repoOf(result.events)).toBeUndefined();
   });
 });

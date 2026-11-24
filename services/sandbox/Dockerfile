@@ -3,7 +3,7 @@
 FROM node:26-bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    bash build-essential ca-certificates curl file git iptables jq less openssh-client \
+    bash build-essential ca-certificates curl file gh git iptables jq less openssh-client \
     procps python3 python3-pip python3-venv ripgrep tini unzip util-linux zip \
   && rm -rf /var/lib/apt/lists/*
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/

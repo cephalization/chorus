@@ -224,4 +224,37 @@ describe('statements', () => {
     ]);
     expect(batch.counters).toEqual({ utterances: 1 });
   });
+
+  it('keeps the repository a session is about, including one set after it ended', () => {
+    const p = projector();
+    p.take();
+    const feed = (event: Parameters<typeof p.restore>[1][number]) =>
+      p.apply({ type: 'feed', conversationId: 's1', event });
+    feed({ type: 'session_started', t: 1, host: 'web', roomId: 'Lounge' });
+    feed({ type: 'repo', t: 2, repo: 'acme/widgets', by: 'Sam' });
+    feed({ type: 'session_ended', t: 3, reason: 'left' });
+    const first = p.take()!;
+    expect(first.upsert.session[0]).toMatchObject({ id: 's1', repo: 'acme/widgets', endedAt: 3 });
+    expect(first.insert.line.map((l) => l.text)).toEqual([
+      'Sam set the repository to acme/widgets',
+    ]);
+
+    // The session is no longer held. Its events bring it back, and the change lands on its row.
+    expect(p.has('s1')).toBe(false);
+    p.restore('s1', [
+      { type: 'session_started', t: 1, host: 'web', roomId: 'Lounge' },
+      { type: 'repo', t: 2, repo: 'acme/widgets', by: 'Sam' },
+      { type: 'session_ended', t: 3, reason: 'left' },
+    ]);
+    feed({ type: 'repo', t: 9, repo: 'acme/gadgets' });
+    const later = p.take()!;
+    expect(later.upsert.session[0]).toMatchObject({
+      id: 's1',
+      host: 'web',
+      roomId: 'Lounge',
+      repo: 'acme/gadgets',
+      startedAt: 1,
+      endedAt: 3,
+    });
+  });
 });

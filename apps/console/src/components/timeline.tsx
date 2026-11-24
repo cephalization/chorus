@@ -52,6 +52,18 @@ const describe = (row: TimelineEvent): [LucideIcon, Tone, ReactNode] => {
           return [DoorOpen, 'muted', <>{f.name} left</>];
         case 'interrupt':
           return [Square, 'warn', <>{f.name} stopped the reply</>];
+        case 'repo':
+          return [
+            DoorOpen,
+            'muted',
+            f.repo ? (
+              <>
+                {f.by ?? 'Someone'} set the repository to {f.repo}
+              </>
+            ) : (
+              <>{f.by ?? 'Someone'} removed the repository</>
+            ),
+          ];
         case 'utterance':
           return [
             Ear,

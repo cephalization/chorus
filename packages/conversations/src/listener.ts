@@ -33,7 +33,7 @@ export const Listener = Effect.gen(function* () {
     inbox.append(sessionId, event).pipe(logFailure(`inbox ${event.type}`));
 
   const transcribe = (
-    { sessionId, speakerId, speakerName, context }: VoiceInput,
+    { sessionId, speakerId, speakerName, speakerOwner, context }: VoiceInput,
     packets: ReadonlyArray<Uint8Array>,
     voicedMs: number,
     endedAt: number,
@@ -75,6 +75,7 @@ export const Listener = Effect.gen(function* () {
         speaker: speakerName,
         text,
         voicedMs: Math.round(voicedMs),
+        ...(speakerOwner ? { owner: true as const } : {}),
         ...(room.occupantCount === null ? {} : { occupants: room.occupantCount }),
         ...(room.oneOnOne ? { oneOnOne: true as const } : {}),
       });
@@ -99,12 +100,13 @@ export const Listener = Effect.gen(function* () {
           Effect.andThen(record(sessionId, { type: 'session_ended', t: Date.now(), reason })),
           Effect.ensuring(Effect.sync(() => floor.forget(sessionId))),
         ),
-    onParticipantJoin: ({ sessionId, participantId, displayName }) =>
+    onParticipantJoin: ({ sessionId, participantId, displayName, owner }) =>
       record(sessionId, {
         type: 'participant_joined',
         t: Date.now(),
         participantId,
         name: displayName,
+        ...(owner ? { owner: true as const } : {}),
       }),
     onParticipantLeave: ({ sessionId, participantId, displayName }) =>
       record(sessionId, {
@@ -125,7 +127,7 @@ export const Listener = Effect.gen(function* () {
           }),
         ),
       ),
-    onText: ({ sessionId, speakerId, speakerName, text, context }) =>
+    onText: ({ sessionId, speakerId, speakerName, speakerOwner, text, context }) =>
       Effect.gen(function* () {
         if (!hasWords(text)) return;
         const room = yield* context();
@@ -137,6 +139,7 @@ export const Listener = Effect.gen(function* () {
           text: text.trim(),
           voicedMs: 0,
           typed: true,
+          ...(speakerOwner ? { owner: true as const } : {}),
           ...(room.occupantCount === null ? {} : { occupants: room.occupantCount }),
           ...(room.oneOnOne ? { oneOnOne: true as const } : {}),
         });

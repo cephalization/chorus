@@ -183,6 +183,9 @@ export const makeGateway = async (options: GatewayOptions): Promise<Gateway> => 
             // Who joins a session is who is signed in, whatever the address said.
             url.searchParams.set('participant', user.id);
             url.searchParams.set('name', user.name);
+            // Only the owner's account is marked as the owner, whatever the address said.
+            url.searchParams.delete('owner');
+            if (user.role === 'owner') url.searchParams.set('owner', '1');
           }
           tunnel(
             socket,

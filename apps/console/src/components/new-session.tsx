@@ -10,7 +10,8 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog';
-import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
+import { RecentRepos, setSessionRepo, useRecentRepos } from '@/components/repo-tag';
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/spinner';
 import { createSession, unlockAudio } from '@/lib/room';
@@ -22,6 +23,8 @@ export const NewSession = ({ variant = 'outline' }: { variant?: 'outline' | 'def
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const [repo, setRepo] = useState('');
+  const recent = useRecentRepos();
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -36,9 +39,12 @@ export const NewSession = ({ variant = 'outline' }: { variant?: 'outline' | 'def
     setBusy(true);
     setError(undefined);
     try {
-      const { sessionId } = await createSession(room || 'Console room');
+      const { sessionId } = await createSession(room || repo.trim() || 'Console room');
       setOpen(false);
       openTab({ kind: 'session', id: sessionId });
+      // The session exists either way; a repository that was refused can be set from its header.
+      if (repo.trim()) await setSessionRepo(sessionId, repo.trim()).catch(() => undefined);
+      setRepo('');
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -67,6 +73,23 @@ export const NewSession = ({ variant = 'outline' }: { variant?: 'outline' | 'def
             <Field>
               <FieldLabel htmlFor="new-session-room">Room name</FieldLabel>
               <Input id="new-session-room" name="room" placeholder="Console room" maxLength={60} />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="new-session-repo">GitHub repository</FieldLabel>
+              <Input
+                id="new-session-repo"
+                value={repo}
+                onChange={(event) => setRepo(event.target.value)}
+                placeholder="owner/name"
+                className="font-mono"
+                autoComplete="off"
+                spellCheck={false}
+              />
+              <FieldDescription>
+                Optional. The agents work in this repository unless someone names another one. It
+                can be set or changed later from the session.
+              </FieldDescription>
+              <RecentRepos repos={recent} onPick={setRepo} />
             </Field>
             {error && <FieldError>{error}</FieldError>}
           </FieldGroup>

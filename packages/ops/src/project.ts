@@ -109,6 +109,7 @@ export const makeProjector = (options: ProjectorOptions) => {
           host: '',
           roomId: '',
           spaceId: null,
+          repo: null,
           startedAt: t,
           endedAt: null,
           endReason: null,
@@ -194,6 +195,17 @@ export const makeProjector = (options: ProjectorOptions) => {
         }
         s.startedAt = e.t;
         count('sessions');
+        break;
+      case 'repo':
+        s.repo = e.repo;
+        line(
+          live,
+          e.t,
+          'note',
+          e.repo
+            ? `${e.by ?? 'Someone'} set the repository to ${e.repo}`
+            : `${e.by ?? 'Someone'} removed the repository`,
+        );
         break;
       case 'session_ended':
         s.endedAt = e.t;
