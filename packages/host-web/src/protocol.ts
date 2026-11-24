@@ -3,10 +3,22 @@
  *
  *   POST /api/web/sessions            { name }        -> { sessionId, roomId }
  *   POST /api/web/sessions/:id/end                    -> { ok: true }
- *   WS   /api/web/sessions/:id/socket?participant=&name=
+ *   POST /api/web/sessions/:id/resume                 -> { sessionId, roomId }
+ *   WS   /api/web/sessions/:id/socket?participant=&name=    being in the room: typing, watching
+ *   WS   /api/web/sessions/:id/voice?participant=&name=     being in the room's voice call
  *
- * On the socket, text frames are JSON messages. Each `clip` message is followed by one binary
- * frame: that clip's Ogg Opus bytes.
+ * Having either socket open is being in the room. On both, text frames are JSON messages.
+ *
+ * Room socket: each `clip` message is followed by one binary frame, that clip's Ogg Opus bytes.
+ * Clips are only sent here to someone who is alone in the room; with more people in it, the
+ * agent's voice goes to the voice call.
+ *
+ * Voice socket, upwards: each binary frame is one raw Opus packet of the caller's microphone
+ * (48 kHz, mono, 20 ms). Frames are only sent while the caller is speaking; a pause ends the
+ * utterance. Downwards, the first byte of a binary frame says what it is:
+ *
+ *   0x01  the agent's clip announced by the `clip` message before it; Ogg Opus bytes follow
+ *   0x02  another caller's packet; the second byte is their slot, a raw Opus packet follows
  */
 export type CreateSessionRequest = { readonly name?: string | undefined };
 export type CreateSessionResponse = { readonly sessionId: string; readonly roomId: string };
@@ -15,14 +27,37 @@ export type ClientMessage =
   /** A typed line, handled like an utterance that needs no transcription. */
   | { readonly type: 'text'; readonly text: string }
   /** Stop the agent's speech now and drop the replies it has queued. */
-  | { readonly type: 'interrupt' };
+  | { readonly type: 'interrupt' }
+  /** Voice socket only: the caller muted or unmuted their microphone. */
+  | { readonly type: 'mute'; readonly muted: boolean };
+
+/** Someone in a room's voice call. `slot` tags their packets on the way to the other callers. */
+export type VoiceCaller = {
+  readonly id: string;
+  readonly name: string;
+  readonly slot: number;
+  readonly muted: boolean;
+};
 
 export type ServerMessage =
   /** The agent's next sentence. Its audio is the binary frame that follows. */
   | { readonly type: 'clip'; readonly id: number; readonly ms: number }
   /** Stop playback now and discard queued clips (the agent was interrupted). */
   | { readonly type: 'stop' }
+  /** Who is here, sent to every socket whenever it changes. */
+  | {
+      readonly type: 'room';
+      /** People with the session open, in the call or not. */
+      readonly people: number;
+      readonly voice: ReadonlyArray<VoiceCaller>;
+    }
   | { readonly type: 'ended'; readonly reason: string }
   | { readonly type: 'error'; readonly message: string };
 
 export const MAX_TEXT_LENGTH = 2000;
+
+/** First byte of a binary frame sent down a voice socket. */
+export const FRAME_CLIP = 0x01;
+export const FRAME_PEER = 0x02;
+/** Larger packets than this are not speech at these settings and are dropped. */
+export const MAX_PACKET_BYTES = 1500;

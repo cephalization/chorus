@@ -10,16 +10,15 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog';
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
+import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/spinner';
-import { createSession, joinWhenOpened, setName, unlockAudio, useIdentity } from '@/lib/room';
+import { createSession, unlockAudio } from '@/lib/room';
 import { useWorkspace } from '@/workspace/store';
 
 /** Create a session in the browser and join it. */
 export const NewSession = ({ variant = 'outline' }: { variant?: 'outline' | 'default' }) => {
   const { open: openTab } = useWorkspace();
-  const who = useIdentity();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -34,12 +33,10 @@ export const NewSession = ({ variant = 'outline' }: { variant?: 'outline' | 'def
       return typeof value === 'string' ? value.trim() : '';
     };
     const room = field('room');
-    setName(field('name'));
     setBusy(true);
     setError(undefined);
     try {
       const { sessionId } = await createSession(room || 'Console room');
-      joinWhenOpened(sessionId);
       setOpen(false);
       openTab({ kind: 'session', id: sessionId });
     } catch (e) {
@@ -62,8 +59,8 @@ export const NewSession = ({ variant = 'outline' }: { variant?: 'outline' | 'def
           <DialogHeader>
             <DialogTitle>New session</DialogTitle>
             <DialogDescription>
-              A room in this browser. Typed lines go through the same pipeline as speech, without
-              transcription, and replies are played here as audio and shown as text.
+              A room for typing and talking. Typed lines go through the same pipeline as speech,
+              without transcription. Anyone signed in can open it and join its voice call.
             </DialogDescription>
           </DialogHeader>
           <FieldGroup>
@@ -71,24 +68,12 @@ export const NewSession = ({ variant = 'outline' }: { variant?: 'outline' | 'def
               <FieldLabel htmlFor="new-session-room">Room name</FieldLabel>
               <Input id="new-session-room" name="room" placeholder="Console room" maxLength={60} />
             </Field>
-            <Field>
-              <FieldLabel htmlFor="new-session-name">Your name</FieldLabel>
-              <Input
-                id="new-session-name"
-                name="name"
-                defaultValue={who.name === 'Guest' ? '' : who.name}
-                placeholder="Guest"
-                maxLength={40}
-                autoComplete="nickname"
-              />
-              <FieldDescription>Shown on your lines in the transcript.</FieldDescription>
-            </Field>
             {error && <FieldError>{error}</FieldError>}
           </FieldGroup>
           <DialogFooter>
             <Button type="submit" disabled={busy}>
               {busy && <Spinner />}
-              Create and join
+              Create
             </Button>
           </DialogFooter>
         </form>

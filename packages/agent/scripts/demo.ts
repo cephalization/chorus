@@ -8,9 +8,9 @@ import { VoiceOutput } from '@teno/core';
 import { TextToSpeech } from '@teno/speech';
 import { ConfigProvider, Effect, Layer } from 'effect';
 import {
+  AgentModels,
   AgentRuntime,
   ClassifierLive,
-  LanguageModelLive,
   Sandbox,
   WorkerEnvironment,
 } from '../src/index.ts';
@@ -46,7 +46,7 @@ const app = AgentRuntime.pipe(
     Layer.mergeAll(publishing(Inbox.files), Floor.layer, Sandbox.justBash, ClassifierLive, Room),
   ),
   Layer.provideMerge(InboxFeed.layer),
-  Layer.provide(LanguageModelLive),
+  Layer.provide(AgentModels.layer),
   Layer.provide(
     Layer.succeed(
       ConfigProvider.ConfigProvider,

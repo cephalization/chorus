@@ -4,11 +4,13 @@ import { join } from 'node:path';
 import { Floor, Inbox, InboxFeed, Speaker, publishing } from '@teno/conversations';
 import { Activity, VoiceOutput, type ActivityEvent } from '@teno/core';
 import { TextToSpeech } from '@teno/speech';
-import { ConfigProvider, Effect, Layer, Stream } from 'effect';
+import { ConfigProvider, Effect, Layer, Redacted, Stream } from 'effect';
 import { AiError, DecisionModel, LanguageModel, type Response } from 'effect/ai';
 import { describe, expect, it } from 'vite-plus/test';
 import {
+  AgentModels,
   AgentRuntime,
+  ClaudeCode,
   Classifier,
   Sandbox,
   WorkerEnvironment,
@@ -18,6 +20,7 @@ import {
   isStopPhrase,
   readNote,
   stringFields,
+  type ClaudeCodeSessionOptions,
   type TurnVerdict,
 } from '../src/index.ts';
 
@@ -299,10 +302,15 @@ describe('AgentRuntime', () => {
     more: {
       readonly env?: Record<string, string>;
       readonly classifier?: Layer.Layer<Classifier>;
+      /** In place of `model`: what each agent runs on. */
+      readonly models?: Layer.Layer<AgentModels>;
     } = {},
   ) =>
     AgentRuntime.pipe(
-      Layer.provide(WorkerEnvironment),
+      Layer.provide([
+        WorkerEnvironment,
+        more.models ?? AgentModels.fromLanguageModel.pipe(Layer.provide(model)),
+      ]),
       Layer.provideMerge(Speaker.layer),
       Layer.provideMerge(
         Layer.mergeAll(
@@ -328,7 +336,6 @@ describe('AgentRuntime', () => {
         ),
       ),
       Layer.provideMerge(InboxFeed.layer),
-      Layer.provide(model),
       Layer.provide(config({ TENO_HOME: home, ...more.env })),
     );
   const say = (speaker: string, text: string) =>
@@ -572,5 +579,165 @@ describe('AgentRuntime', () => {
     expect(about('s')).toContain('the build takes 42 seconds');
     expect(about('x')).toContain('It is ready.');
     expect(handoffs.join('\n')).not.toContain('secret');
+  });
+
+  it('keeps the worker going until it hands off, and holds the result until someone is in the room', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'teno-'));
+    mkdirSync(join(home, 'notes'));
+    writeFileSync(join(home, 'notes/s.md'), 'The build takes 42 seconds.');
+    const prompts: string[] = [];
+    // The worker's first round ends with no handoff. Its second, slower one hands off.
+    const model = Layer.effect(
+      LanguageModel.LanguageModel,
+      LanguageModel.make({
+        generateText: () => Effect.succeed([]),
+        streamText: ({ prompt }) => {
+          const last = JSON.stringify(prompt.content.at(-1));
+          prompts.push(last);
+          if (!last.includes('That round ended without a handoff')) {
+            return Stream.fromIterable([finish('stop')]);
+          }
+          return Stream.unwrap(
+            Effect.delay(
+              Effect.succeed(
+                Stream.fromIterable(
+                  call('h', 'handoff', {
+                    sessionId: 's',
+                    summary: 'It is ready.',
+                    notePath: '/notes/s.md',
+                  }),
+                ),
+              ),
+              '80 millis',
+            ),
+          );
+        },
+      }),
+    );
+    const researches = Layer.succeed(
+      Classifier,
+      Classifier.of({
+        turn: () =>
+          Effect.succeed({
+            complete: 1,
+            namesAgent: 1,
+            toAgent: 1,
+            toSomeoneElse: 0,
+            expectsResponse: 1,
+            answersAgent: 0,
+            onAgentTopic: 0,
+            needsResearch: 1,
+          }),
+        overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
+      }),
+    );
+    const told = () => prompts.filter((p) => p.includes('researcher finished'));
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const inbox = yield* Inbox;
+        yield* Effect.sleep('20 millis');
+        yield* inbox.append('s', say('Sam', 'Teno, how long does the build take'));
+        yield* Effect.sleep('30 millis');
+        yield* inbox.append('s', {
+          type: 'participant_left',
+          t: Date.now(),
+          participantId: 'Sam',
+          name: 'Sam',
+        });
+        yield* inbox.append('s', { type: 'session_ended', t: Date.now(), reason: 'left' });
+        yield* Effect.sleep('300 millis');
+        // The second round repeated the task, and its result waits: the room is empty.
+        expect(prompts.find((p) => p.includes('That round ended'))).toContain('how long does');
+        expect(told()).toEqual([]);
+        yield* inbox.append('s', {
+          type: 'participant_joined',
+          t: Date.now(),
+          participantId: 'Sam',
+          name: 'Sam',
+        });
+        yield* Effect.sleep('200 millis');
+      }).pipe(Effect.provide(stack(model, home, [], 0, { classifier: researches }))),
+    );
+    expect(told()).toHaveLength(1);
+    expect(told()[0]).toContain('nobody was in the room');
+    expect(told()[0]).toContain('42 seconds');
+  });
+  it('runs a turn through Claude Code: speech starts from the streamed arguments, and the tool reports what was said', async () => {
+    const heard: string[] = [];
+    const opened: ClaudeCodeSessionOptions[] = [];
+    const results: string[] = [];
+    const sent: string[] = [];
+    const subscription = Layer.succeed(
+      AgentModels,
+      AgentModels.of({
+        engine: (role) =>
+          Effect.succeed({
+            kind: 'claude-code',
+            key: role,
+            label: 'claude/test',
+            model: 'test',
+            webSearch: true,
+            token: Redacted.make('token'),
+          }),
+        settings: () => {
+          const choice = { provider: 'claude', model: 'test', webSearch: true } as const;
+          return { speaker: choice, worker: choice };
+        },
+        catalog: Effect.die('unused'),
+        set: () => Effect.die('unused'),
+      }),
+    );
+    const scriptedClaude = Layer.succeed(ClaudeCode, {
+      open: (options) => {
+        opened.push(options);
+        return {
+          alive: () => true,
+          close: () => {},
+          interrupt: () => Promise.resolve(),
+          send: async (message, onPart) => {
+            sent.push(message);
+            const json = JSON.stringify({ sessionId: 's', text: 'It is noon. Anything else?' });
+            onPart({ type: 'tool-params-start', id: 'c1', name: 'respond' });
+            onPart({ type: 'tool-params-delta', id: 'c1', delta: json.slice(0, 30) });
+            onPart({ type: 'tool-params-delta', id: 'c1', delta: json.slice(30) });
+            onPart({ type: 'tool-params-end', id: 'c1' });
+            onPart({ type: 'tool-call', id: 'c1', name: 'respond', params: JSON.parse(json) });
+            // Claude Code runs the tool as soon as the call is written.
+            const result = await options.call('respond', JSON.parse(json), 'c1');
+            results.push(result.text);
+            onPart({
+              type: 'finish',
+              usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } },
+            });
+          },
+        };
+      },
+    });
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const inbox = yield* Inbox;
+        yield* Effect.sleep('20 millis');
+        yield* inbox.append('s', say('Sam', 'Teno, what time is it?'));
+        yield* Effect.sleep('250 millis');
+      }).pipe(
+        Effect.provide(
+          stack(Layer.empty as never, mkdtempSync(join(tmpdir(), 'teno-')), heard, 0, {
+            models: subscription,
+          }).pipe(Layer.provide(scriptedClaude)),
+        ),
+      ),
+    );
+    // Both agents opened a session before any turn, each with its own tools and web search.
+    expect(opened.map((o) => o.tools.map((t) => t.name))).toEqual([
+      ['respond', 'bash'],
+      ['bash', 'web_fetch', 'handoff'],
+    ]);
+    expect(opened[0]!.webSearch).toBe(true);
+    expect(opened[0]!.system).toContain('search the web yourself');
+    expect(opened[0]!.tools[0]!.inputSchema).toMatchObject({ required: ['sessionId', 'text'] });
+    expect(sent[0]).toContain('what time is it');
+    // Spoken once, from the streamed arguments; the tool call found that speech and waited for it.
+    expect(heard).toEqual(['It is noon.', 'Anything else?']);
+    expect(results).toEqual(['Spoken: "It is noon. Anything else?"']);
   });
 });

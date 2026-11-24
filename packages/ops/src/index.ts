@@ -4,7 +4,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { join, resolve } from 'node:path';
 import { InboxFeed, type ConversationEvent } from '@teno/conversations';
-import { Activity } from '@teno/core';
+import { Activity, ApiRoutes } from '@teno/core';
 import { Config, Context, Effect, Layer, Option, Redacted, Schedule, Stream } from 'effect';
 import { openDb, type OpsDb } from './db.ts';
 import {
@@ -48,13 +48,6 @@ const settings = Config.all({
   flushMs: Config.Int('OPS_FLUSH_MS').pipe(Config.withDefault(150)),
   agent: Config.String('AGENT_NAME').pipe(Config.withDefault('Teno')),
   release: Config.String('RELEASE').pipe(Config.withDefault('local')),
-  llmKey: Config.Redacted('LLM_API_KEY').pipe(
-    Config.orElse(() => Config.Redacted('FIREWORKS_API_KEY')),
-    Config.option,
-  ),
-  model: Config.String('LLM_MODEL').pipe(
-    Config.withDefault('accounts/fireworks/models/deepseek-v4p1-flash'),
-  ),
   classifierKey: Config.Redacted('TYPESAFE_API_KEY').pipe(Config.option),
   classifierModel: Config.String('CLASSIFIER_MODEL').pipe(Config.withDefault('jev-latest')),
   sttUrl: Config.String('STT_URL').pipe(Config.withDefault('http://stt:5092/v1')),
@@ -128,18 +121,14 @@ const store = Layer.effect(
       Effect.sync(() => openDb(url)),
       (db) => Effect.promise(() => db.close().catch(() => {})),
     );
-    const agents = Option.isSome(c.llmKey);
     const now = Date.now();
     const runtime: RuntimeRow = {
       id: 'runtime',
       agent: c.agent,
       release: c.release,
-      model: agents ? c.model : null,
-      classifier: !agents
-        ? 'off'
-        : Option.isSome(c.classifierKey)
-          ? c.classifierModel
-          : 'heuristics',
+      // Filled in when the agents start and say which models they run on.
+      model: null,
+      classifier: Option.isSome(c.classifierKey) ? c.classifierModel : 'heuristics',
       sttUrl: c.sttUrl,
       ttsUrl: c.ttsUrl,
       home,
@@ -232,7 +221,7 @@ export type OpsOptions = {
 /**
  * The runtime's side of operations: it forwards the inbox feed, samples the process, and
  * serves and accepts workspace files on OPS_PORT (off when unset). Live data does not come from here;
- * the console syncs it from the database. The file API has no authentication: keep it on a
+ * the console syncs it from the database. This API has no login of its own: keep it on a
  * private network, behind the console or your own proxy.
  *
  *   GET    /api/files         every file under TENO_HOME; dependency, cache and build
@@ -240,6 +229,7 @@ export type OpsOptions = {
  *   GET    /api/file?path=    one file's contents
  *   PUT    /api/file?path=    write a file (the request body is its contents)
  *   DELETE /api/file?path=    delete a file
+ *   anything in `ApiRoutes`   routes other features add, such as /api/models
  */
 const server = (options: OpsOptions) =>
   Layer.effectDiscard(
@@ -247,6 +237,7 @@ const server = (options: OpsOptions) =>
       const port = yield* Config.Int('OPS_PORT').pipe(Config.option);
       const ops = yield* OpsStore;
       const feed = yield* InboxFeed;
+      const routes = Option.getOrUndefined(yield* Effect.serviceOption(ApiRoutes));
 
       if (ops.recording) {
         yield* Effect.forkScoped(
@@ -295,6 +286,26 @@ const server = (options: OpsOptions) =>
       const handle = async (req: IncomingMessage, res: ServerResponse) => {
         const url = new URL(req.url ?? '/', 'http://ops');
         const path = url.searchParams.get('path') ?? '';
+        const route = routes?.find(url.pathname);
+        if (route) {
+          const answer = await route({
+            method: req.method ?? 'GET',
+            url,
+            json: async () => {
+              const chunks: Buffer[] = [];
+              let size = 0;
+              for await (const chunk of req as AsyncIterable<Buffer>) {
+                size += chunk.length;
+                if (size > 65_536) throw new Error('body too large');
+                chunks.push(chunk);
+              }
+              return chunks.length
+                ? (JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown)
+                : {};
+            },
+          });
+          return json(res, answer.status, answer.body);
+        }
         if (url.pathname === '/api/file' && req.method === 'PUT') {
           const chunks: Buffer[] = [];
           let size = 0;

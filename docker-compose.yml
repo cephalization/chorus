@@ -1,4 +1,4 @@
-# The whole stack on one machine: `cp .env.example .env`, fill in the Discord token, then
+# The whole stack on one machine: `cp .env.example .env`, add a model provider's key, then
 # `docker compose up --build`. Nothing here needs a public port: Discord is outbound-only.
 #
 # Every service is a seam. Point STT_URL / TTS_URL at hosted OpenAI-compatible endpoints and
@@ -41,16 +41,18 @@ services:
     stop_grace_period: 10s
     restart: unless-stopped
 
-  # The operations console: live sessions, agent turns, classifier decisions, files and
-  # metrics, at http://localhost:3000. It has no login and shows every transcript and everything
-  # the agents write, so by default it is published on this machine only. CONSOLE_BIND=0.0.0.0
-  # publishes it to every network this machine is on: do that only on a network you trust, and
-  # put your own auth in front of it before exposing it anywhere wider.
+  # The console: sessions you type and talk in, agent turns, classifier decisions, files,
+  # metrics and settings, at http://localhost:3000. It is the only service people reach, and it
+  # asks everyone to sign in: the first account made is the owner, who invites the rest. It is
+  # still published on this machine only by default. CONSOLE_BIND=0.0.0.0 publishes it to every
+  # network this machine is on; microphones only work over HTTPS (or on localhost), so put a
+  # TLS proxy or a tunnel in front for anyone who is not on this machine.
   #
   # Three services make it live. teno records what happens into `postgres`; `zero` follows
   # that database and keeps each open console in sync over one WebSocket; `console` serves the
-  # app and is the only one of the three with a published port. Drop all three (and
-  # OPS_DATABASE_URL) to run without a console: the runtime does not need them.
+  # app, keeps the accounts (in the same database), and is the only one of the three with a
+  # published port. Drop all three (and OPS_DATABASE_URL) to run without a console: the runtime
+  # does not need them.
   console:
     build:
       context: .
@@ -59,6 +61,12 @@ services:
       OPS_URL: http://teno:8090
       WEB_HOST_URL: http://teno:8091
       ZERO_URL: http://zero:4848
+      AUTH_DATABASE_URL: postgres://postgres:${OPS_DB_PASSWORD:-teno}@postgres:5432/teno
+      CONSOLE_URL: ${CONSOLE_URL:-}
+      CONSOLE_BASE: ${CONSOLE_BASE:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
     ports:
       - '${CONSOLE_BIND:-127.0.0.1}:${CONSOLE_PORT:-3000}:3000'
     restart: unless-stopped

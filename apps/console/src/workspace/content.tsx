@@ -13,6 +13,7 @@ import { AgentPane } from '@/panes/agent';
 import { Classifier } from '@/panes/classifier';
 import { Overview } from '@/panes/overview';
 import { DetailsPane, SessionPane, sessionTitle } from '@/panes/session';
+import { Settings } from '@/panes/settings';
 import { System } from '@/panes/system';
 import { queries } from '@/zero/queries';
 import { useWorkspace } from './store.ts';
@@ -132,6 +133,8 @@ const Content = ({ tab }: { tab: TabNode<Pane> }) => {
       return <Classifier />;
     case 'system':
       return <System />;
+    case 'settings':
+      return <Settings />;
   }
 };
 

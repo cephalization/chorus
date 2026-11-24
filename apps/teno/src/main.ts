@@ -1,45 +1,45 @@
 import {
+  AgentModels,
   AgentRuntime,
   ClassifierLive,
-  LanguageModelLive,
   Sandbox,
   WorkerEnvironment,
+  anyProviderConfigured,
 } from '@teno/agent';
 import { ConversationsLive, Inbox, InboxFeed, publishing } from '@teno/conversations';
 import { DiscordHost, discordCounters } from '@teno/host-discord';
 import { WebHost } from '@teno/host-web';
 import { Ops } from '@teno/ops';
+import { ApiRoutes } from '@teno/core';
 import { PhoenixTracing, SpeechSelfCheck, SpeechToText, TextToSpeech } from '@teno/speech';
 import { Config, Effect, Layer, Option } from 'effect';
 
 /**
  * The whole deployment is this file: pick a layer for each seam.
  *
- *   host      where the conversations happen        DiscordHost and WebHost (or your own)
+ *   host      where the conversations happen        WebHost, and DiscordHost with a token
  *   speech    speech to text, text to speech        any OpenAI-compatible STT / TTS
  *   inbox     where transcripts land for the agents JSONL files under TENO_HOME
  *   sandbox   the workspace the agents share        just-bash over TENO_HOME
  *   worker    where the worker runs real tools      the sandbox service (SANDBOX_URL)
- *   web       how the worker looks things up        guarded page fetch; its provider's search
+ *   web       how the agents look things up         guarded page fetch; their provider's search
  *   classifier decides which lines start a turn     TypeSafe Jev (heuristics without a key)
- *   model     the agents' language model            any OpenAI-compatible chat endpoint
+ *   model     the agents' language models           chosen in the console from the providers with a key
  *   ops       what you can watch                    recorded to Postgres for the console
  */
 const Speech = Layer.mergeAll(SpeechToText.openAiCompatible, TextToSpeech.openAiCompatible);
 
-/** Agents run when a model key is configured; without one the stack listens and records. */
+/** Agents run when a model provider's key is configured; without one the stack listens and records. */
 const Agents = Layer.unwrap(
   Effect.gen(function* () {
-    const key = yield* Config.Redacted('LLM_API_KEY').pipe(
-      Config.orElse(() => Config.Redacted('FIREWORKS_API_KEY')),
-      Config.option,
-    );
-    if (Option.isNone(key)) {
-      yield* Effect.logWarning('LLM_API_KEY is not set: listening and recording only, no agents');
+    if (!(yield* anyProviderConfigured)) {
+      yield* Effect.logWarning(
+        'no model provider is configured (ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN, OPENAI_API_KEY, …): listening and recording only, no agents',
+      );
       return Layer.empty;
     }
     return AgentRuntime.pipe(
-      Layer.provide([WorkerEnvironment, ClassifierLive, LanguageModelLive]),
+      Layer.provide([WorkerEnvironment, ClassifierLive, AgentModels.layer]),
       Layer.provide(Sandbox.justBash),
     );
   }),
@@ -50,15 +50,29 @@ const Conversations = Layer.mergeAll(Agents, SpeechSelfCheck).pipe(
   Layer.provide([Speech, publishing(Inbox.files), PhoenixTracing]),
 );
 
-/** Each session's speech goes to the host that owns it: web sessions first, the rest to Discord. */
-const Output = WebHost.output.pipe(Layer.provideMerge(DiscordHost.output));
+const Operations = Ops.server({ counters: () => discordCounters });
 
-export const app = Layer.mergeAll(
-  DiscordHost.layer,
-  WebHost.layer,
-  Ops.server({ counters: () => discordCounters }),
-).pipe(
+/** Browser sessions only. */
+const Web = Layer.mergeAll(WebHost.layer, Operations).pipe(
   Layer.provideMerge(Conversations),
-  Layer.provideMerge(Output),
-  Layer.provide([InboxFeed.layer, Ops.activity]),
+  Layer.provideMerge(WebHost.output),
 );
+
+/**
+ * Browser sessions and Discord. Each session's speech goes to the host that owns it: web
+ * sessions first, the rest to Discord.
+ */
+const WebAndDiscord = Layer.mergeAll(DiscordHost.layer, WebHost.layer, Operations).pipe(
+  Layer.provideMerge(Conversations),
+  Layer.provideMerge(WebHost.output.pipe(Layer.provideMerge(DiscordHost.output))),
+);
+
+/** Discord is a host when its token is set. */
+export const app = Layer.unwrap(
+  Effect.gen(function* () {
+    const token = yield* Config.Redacted('DISCORD_TOKEN').pipe(Config.option);
+    if (Option.isSome(token)) return WebAndDiscord;
+    yield* Effect.logInfo('DISCORD_TOKEN is not set: browser sessions only');
+    return Web;
+  }),
+).pipe(Layer.provide([InboxFeed.layer, Ops.activity, ApiRoutes.layer]));

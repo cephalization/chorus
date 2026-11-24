@@ -1,0 +1,199 @@
+/**
+ * Everything the console serves besides its own files, behind sign-in:
+ *
+ *   /api/auth/*          sign-in, sign-up, sign-out, the current session (public)
+ *   /api/console/*       people and the invite code
+ *   /api/zero/query      named queries, for the sync server
+ *   /api/web/*           browser sessions, with WebSockets -> WEB_HOST_URL
+ *   /api/*               the runtime's API                -> OPS_URL
+ *   /zero/*              the sync server, with WebSockets  -> ZERO_URL
+ *
+ * The runtime's own ports have no login and are not published; this is the only way in, and it
+ * tells the runtime who each request is from. The production server and `vp dev` both use it.
+ */
+import { request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
+import type { Duplex } from 'node:stream';
+import { Readable } from 'node:stream';
+import { makeAuth, type User } from './auth.ts';
+import { handleQuery } from './query.ts';
+
+export type GatewayOptions = {
+  readonly databaseUrl: string;
+  readonly publicUrl?: string | undefined;
+  readonly ops: URL;
+  readonly zero: URL;
+  readonly web: URL;
+};
+
+export type Gateway = {
+  /** Answers the request if it is one of the routes above; false means "serve a file". */
+  readonly request: (req: IncomingMessage, res: ServerResponse) => Promise<boolean>;
+  /** Takes the upgrade if it is for the sync server or a browser session. */
+  readonly upgrade: (req: IncomingMessage, socket: Duplex, head: Buffer) => boolean;
+};
+
+const json = (res: ServerResponse, status: number, body: unknown) =>
+  void res
+    .writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+    .end(JSON.stringify(body));
+
+/** Headers the runtime trusts to say who is asking. Never taken from the browser. */
+const identity = (req: IncomingMessage, user: User) => {
+  const headers = { ...req.headers };
+  delete headers.cookie;
+  headers['x-teno-user-id'] = user.id;
+  headers['x-teno-user-name'] = encodeURIComponent(user.name);
+  return headers;
+};
+
+/** Forward one HTTP request and stream the answer back. */
+const forward = (
+  req: IncomingMessage,
+  res: ServerResponse,
+  target: URL,
+  path: string,
+  headers: IncomingMessage['headers'],
+) => {
+  const upstream = httpRequest(
+    { host: target.hostname, port: target.port, path, method: req.method, headers },
+    (answer) => {
+      res.writeHead(answer.statusCode ?? 502, answer.headers);
+      answer.pipe(res);
+    },
+  );
+  upstream.on('error', () => {
+    if (!res.headersSent) res.writeHead(502, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: 'upstream unavailable' }));
+  });
+  req.pipe(upstream);
+};
+
+/** Replay a WebSocket upgrade upstream, then join the two sockets. */
+const tunnel = (
+  socket: Duplex,
+  head: Buffer,
+  target: URL,
+  path: string,
+  headers: IncomingMessage['headers'],
+) => {
+  const upstream = httpRequest({
+    host: target.hostname,
+    port: target.port,
+    path,
+    method: 'GET',
+    headers,
+  });
+  upstream.on('upgrade', (answer, peer, peerHead) => {
+    const lines = Object.entries(answer.headers).flatMap(([name, value]) =>
+      (Array.isArray(value) ? value : [value ?? '']).map((v) => `${name}: ${v}`),
+    );
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\n${lines.join('\r\n')}\r\n\r\n`);
+    if (peerHead.length) socket.write(peerHead);
+    if (head.length) peer.write(head);
+    peer.pipe(socket).pipe(peer);
+    const close = () => {
+      peer.destroy();
+      socket.destroy();
+    };
+    peer.on('error', close).on('close', close);
+    socket.on('error', close).on('close', close);
+  });
+  upstream.on('response', (answer) => {
+    socket.end(`HTTP/1.1 ${answer.statusCode ?? 502} ${answer.statusMessage ?? ''}\r\n\r\n`);
+  });
+  upstream.on('error', () => socket.destroy());
+  upstream.end();
+};
+
+export const makeGateway = async (options: GatewayOptions): Promise<Gateway> => {
+  const auth = await makeAuth(options);
+
+  const consoleApi = async (req: IncomingMessage, res: ServerResponse, url: URL) => {
+    if (url.pathname === '/api/console/status') {
+      return json(res, 200, { hasUsers: await auth.hasUsers() });
+    }
+    const user = await auth.user(req.headers);
+    if (!user) return json(res, 401, { error: 'sign in first' });
+    if (user.role !== 'owner') return json(res, 403, { error: 'only the owner can do this' });
+    if (url.pathname === '/api/console/people' && req.method === 'GET') {
+      return json(res, 200, { people: await auth.people(), invite: await auth.invite() });
+    }
+    if (url.pathname === '/api/console/people' && req.method === 'DELETE') {
+      await auth.remove(url.searchParams.get('id') ?? '');
+      return json(res, 200, { people: await auth.people() });
+    }
+    if (url.pathname === '/api/console/invite' && req.method === 'POST') {
+      return json(res, 200, { invite: await auth.newInvite() });
+    }
+    json(res, 404, { error: 'not found' });
+  };
+
+  return {
+    request: async (req, res) => {
+      const url = new URL(req.url ?? '/', 'http://console');
+      const path = url.pathname;
+      if (!path.startsWith('/api/') && !path.startsWith('/zero/')) return false;
+      if (path.startsWith('/api/auth/')) {
+        await auth.handle(req, res);
+        return true;
+      }
+      if (path.startsWith('/api/console/')) {
+        await consoleApi(req, res, url);
+        return true;
+      }
+      // Asked by the sync server, not by a browser: it says what a named query reads, and
+      // returns no rows.
+      if (path === '/api/zero/query' && req.method === 'POST') {
+        const answer = await handleQuery(
+          new Request(`http://console${req.url}`, {
+            method: 'POST',
+            headers: req.headers as Record<string, string>,
+            body: Readable.toWeb(req) as ReadableStream,
+            duplex: 'half',
+          } as RequestInit),
+        );
+        res.writeHead(answer.status, { 'content-type': 'application/json' });
+        res.end(await answer.text());
+        return true;
+      }
+      const user = await auth.user(req.headers);
+      if (!user) {
+        json(res, 401, { error: 'sign in first' });
+        return true;
+      }
+      const target = path.startsWith('/api/web/')
+        ? options.web
+        : path.startsWith('/api/')
+          ? options.ops
+          : // The sync server accepts one leading path segment, so the prefix passes straight through.
+            options.zero;
+      forward(req, res, target, `${path}${url.search}`, identity(req, user));
+      return true;
+    },
+
+    upgrade: (req, socket, head) => {
+      const url = new URL(req.url ?? '/', 'http://console');
+      const session = url.pathname.startsWith('/api/web/');
+      if (!session && !url.pathname.startsWith('/zero/')) return false;
+      void auth
+        .user(req.headers)
+        .then((user) => {
+          if (!user) return void socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n');
+          if (session) {
+            // Who joins a session is who is signed in, whatever the address said.
+            url.searchParams.set('participant', user.id);
+            url.searchParams.set('name', user.name);
+          }
+          tunnel(
+            socket,
+            head,
+            session ? options.web : options.zero,
+            `${url.pathname}${url.search}`,
+            identity(req, user),
+          );
+        })
+        .catch(() => socket.destroy());
+      return true;
+    },
+  };
+};

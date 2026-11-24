@@ -4,14 +4,29 @@ import {
   Bot,
   FolderTree,
   Gauge,
+  LogOut,
   MessagesSquare,
   Moon,
   RotateCcw,
+  Settings,
   Sun,
   type LucideIcon,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
+import { dropAllDatabases } from '@rocicorp/zero';
+import { Avatar, AvatarFallback } from '@/components/ui/avatar';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { auth, useUser } from '@/lib/auth';
+import { at } from '@/lib/base';
+import { initials } from '@/lib/format';
 import { toggleTheme, useDark } from '@/lib/theme';
 import { cn } from '@/lib/utils';
 import { queries } from '@/zero/queries';
@@ -64,6 +79,49 @@ const Count = ({ n }: { n: number }) =>
     </span>
   ) : null;
 
+/** Signing out also removes this browser's synced copy of the data. */
+const signOut = async () => {
+  await auth.signOut();
+  await dropAllDatabases().catch(() => {});
+  location.assign(at('/'));
+};
+
+/** The signed-in person: their settings, and the way out. */
+const Account = ({ horizontal }: { horizontal: boolean }) => {
+  const user = useUser();
+  const { open } = useWorkspace();
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          aria-label={`Account: ${user.name}`}
+          className="focus-visible:ring-ring flex size-10 shrink-0 items-center justify-center rounded-md outline-none focus-visible:ring-1"
+        >
+          <Avatar className="size-7">
+            <AvatarFallback className="text-xs">{initials(user.name)}</AvatarFallback>
+          </Avatar>
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side={horizontal ? 'top' : 'right'} align="end" className="w-56">
+        <DropdownMenuLabel>
+          <div className="truncate">{user.name}</div>
+          <div className="text-muted-foreground truncate text-xs font-normal">{user.email}</div>
+        </DropdownMenuLabel>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={() => open({ kind: 'settings' })}>
+          <Settings />
+          Settings
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => void signOut()}>
+          <LogOut />
+          Sign out
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+};
+
 export const ActivityBar = ({
   activity,
   horizontal = false,
@@ -72,7 +130,7 @@ export const ActivityBar = ({
   /** Along the bottom of a narrow window instead of down the left of a wide one. */
   horizontal?: boolean;
 }) => {
-  const { show, reset } = useWorkspace();
+  const { show, reset, open } = useWorkspace();
   const dark = useDark();
   const [live] = useQuery(queries.sessions.live());
   const [agents] = useQuery(queries.agents());
@@ -111,6 +169,14 @@ export const ActivityBar = ({
       >
         {dark ? <Sun /> : <Moon />}
       </BarButton>
+      <BarButton
+        label="Settings: models, your account, people"
+        horizontal={horizontal}
+        onClick={() => open({ kind: 'settings' })}
+      >
+        <Settings />
+      </BarButton>
+      <Account horizontal={horizontal} />
     </nav>
   );
 };

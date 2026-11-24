@@ -1,13 +1,30 @@
 import { Speaker, type SayResult } from '@teno/conversations';
 import { Activity, type VoiceOutputError } from '@teno/core';
 import type { UpstreamError } from '@teno/speech';
-import { Cause, Effect, Fiber, Option, Queue, Ref, Semaphore, Stream } from 'effect';
-import { type AiError, Chat, LanguageModel, Prompt, type Response, Toolkit } from 'effect/ai';
+import {
+  Cause,
+  Effect,
+  Fiber,
+  Option,
+  Queue,
+  Redacted,
+  Ref,
+  type Schema,
+  Semaphore,
+  Stream,
+} from 'effect';
+import { type AiError, Chat, LanguageModel, Prompt, type Response, Tool, Toolkit } from 'effect/ai';
+import {
+  ClaudeCode,
+  type ClaudeCodePart,
+  type ClaudeCodeSession,
+  type ClaudeCodeTool,
+} from './claude-code.ts';
 import { stringFields } from './json-fields.ts';
+import { AgentModels, type AgentRole, type Engine } from './models.ts';
 import { Sandbox, WorkerSandbox } from './sandbox.ts';
 import { SpeakerTools, WorkerTools } from './tools.ts';
 import { WebFetch } from './web.ts';
-import { WorkerModel, WorkerNativeTools } from './worker.ts';
 
 export type TurnOptions = {
   /** Hold the first spoken word at least this long (the speaker may still be mid-thought). */
@@ -34,13 +51,14 @@ export type Agent = {
 
 type AgentOptions = {
   readonly name: string;
-  readonly system: string;
+  /** Which of the configured models this agent runs on. */
+  readonly role: AgentRole;
+  /** The system prompt, given whether the model has web search of its own. */
+  readonly system: (webSearch: boolean) => string;
   /** Model rounds per turn: each round may call tools and read their results. */
   readonly maxSteps: number;
   /** Start over (keeping the system prompt) once the message history passes this many messages. */
   readonly maxHistory: number;
-  /** This agent's own model; the shared `LanguageModel` when left out. */
-  readonly model?: LanguageModel.LanguageModel | undefined;
 };
 
 const describeSay = (r: SayResult) =>
@@ -60,14 +78,38 @@ type Speech = {
   fiber?: Fiber.Fiber<SayResult, UpstreamError | VoiceOutputError>;
 };
 
-const makeLoop = Effect.fnUntraced(function* (options: AgentOptions) {
-  const model = options.model ?? (yield* LanguageModel.LanguageModel);
+type Part = Response.StreamPart<any>;
+
+/** What an agent's tools are, and what runs when the model calls one. */
+type Tools = {
+  readonly base: Toolkit.Toolkit<any>;
+  readonly handlers: Record<string, unknown>;
+};
+const withHandlers = <T extends Record<string, Tool.Any>>(
+  base: Toolkit.Toolkit<T>,
+  handlers: Toolkit.HandlersFrom<T>,
+): Tools => ({ base, handlers });
+
+const RESTARTED =
+  '(You are now running on a different model, and your earlier messages did not carry over.)';
+const CLEARED = '(Your earlier messages were cleared to save space.)';
+const CUT_OFF = '(Your previous turn was cut off before you finished: the conversation moved on.)';
+
+/**
+ * One agent's turns, one at a time, on whichever model its role is set to. The model is looked
+ * up at the start of every turn, so a change made in the console applies from the next one;
+ * the agent then starts its messages over, with a recap where the caller has one.
+ */
+const makeLoop = Effect.fnUntraced(function* (options: AgentOptions, tools: Tools) {
+  const models = yield* AgentModels;
+  const claudeCode = yield* ClaudeCode;
   const activity = yield* Activity;
+  const context = yield* Effect.context<never>();
   const turns = yield* Semaphore.make(1);
   let turnCount = 0;
 
-  /** Mirror what the model streams into the activity feed, then pass the part on. */
-  const observe = (turn: string, part: Response.StreamPart<any>) => {
+  /** Mirror what the model streams into the activity feed. */
+  const observe = (turn: string, part: Part | ClaudeCodePart) => {
     const at = { t: Date.now(), agent: options.name, turn };
     if (part.type === 'text-delta' || part.type === 'reasoning-delta') {
       const kind = part.type === 'text-delta' ? 'text' : 'reasoning';
@@ -102,31 +144,214 @@ const makeLoop = Effect.fnUntraced(function* (options: AgentOptions) {
       });
     }
   };
-  const fresh = Chat.fromPrompt([{ role: 'system', content: options.system }]);
-  const chat = yield* Ref.make(yield* fresh);
+
+  /** The agent's tools with their handlers, plus whatever the provider runs itself. */
+  const bound = new Map<string, Toolkit.WithHandler<any>>();
+  const toolkitFor = (engine: Extract<Engine, { kind: 'model' }>) =>
+    Effect.suspend(() => {
+      const have = bound.get(engine.key);
+      if (have) return Effect.succeed(have);
+      // The provider runs its own tools; only ours need handlers.
+      const merged = Toolkit.merge(
+        tools.base,
+        Toolkit.make(...engine.nativeTools),
+      ) as Toolkit.Toolkit<any>;
+      return (
+        merged.pipe(Effect.provide(merged.toLayer(tools.handlers as never))) as Effect.Effect<
+          Toolkit.WithHandler<any>
+        >
+      ).pipe(Effect.tap((toolkit) => Effect.sync(() => void bound.set(engine.key, toolkit))));
+    });
+
+  /** The same tools for Claude Code: their JSON schemas, and a way to run one. */
+  const plain = yield* tools.base.pipe(
+    Effect.provide(tools.base.toLayer(tools.handlers as never)),
+  ) as Effect.Effect<Toolkit.WithHandler<any>>;
+  const specs: ReadonlyArray<ClaudeCodeTool> = Object.values(
+    tools.base.tools as Record<string, Tool.Any>,
+  ).map((tool) => ({
+    name: tool.name,
+    description: Tool.getDescription(tool) ?? '',
+    inputSchema: Tool.getJsonSchema(tool) as Record<string, unknown>,
+  }));
+  const runPromise = Effect.runPromiseWith(context);
+  const callTool = (name: string, params: unknown, id: string) =>
+    runPromise(
+      (
+        plain.handle(name, params as Schema.Json, id) as Effect.Effect<
+          Stream.Stream<Tool.HandlerResult<Tool.Any>, unknown>,
+          unknown
+        >
+      ).pipe(
+        Effect.flatMap(Stream.runLast),
+        Effect.map((last) =>
+          Option.match(last, {
+            onNone: () => ({ text: '(no output)', failed: false }),
+            onSome: (r) => ({
+              text:
+                typeof r.encodedResult === 'string'
+                  ? r.encodedResult
+                  : JSON.stringify(r.encodedResult),
+              failed: r.isFailure,
+            }),
+          }),
+        ),
+        Effect.catchCause((cause) =>
+          Effect.succeed({ text: `The tool failed: ${String(Cause.squash(cause))}`, failed: true }),
+        ),
+      ),
+    );
+
+  /** What the agent is running on now: a message history, or an open Claude Code session. */
+  let key: string | undefined;
+  let chat: Chat.Chat | undefined;
+  let session: ClaudeCodeSession | undefined;
+  let cutOff = false;
+  yield* Effect.addFinalizer(() => Effect.sync(() => session?.close()));
+
+  const openSession = (engine: Extract<Engine, { kind: 'claude-code' }>, system: string) =>
+    claudeCode.open({
+      model: engine.model,
+      system,
+      token: Redacted.value(engine.token),
+      webSearch: engine.webSearch,
+      effort: engine.effort,
+      tools: specs,
+      call: (name, params, id) => calls(name, params, id),
+      log: (line) => void Effect.runForkWith(context)(Effect.logDebug('claude code', line)),
+    });
+
+  /** One round on a `LanguageModel`: its stream of parts, with our tools run in between. */
+  const onModel = (
+    engine: Extract<Engine, { kind: 'model' }>,
+    current: Chat.Chat,
+    message: string,
+    onPart: (part: Part) => Effect.Effect<void>,
+    turn: string,
+  ) =>
+    Effect.gen(function* () {
+      const toolkit = yield* toolkitFor(engine);
+      const before = yield* Ref.get(current.history);
+      // The toolkit's handlers are already bound, so the model is the only requirement left.
+      const round = current
+        .streamText({ prompt: message, toolkit, maxSteps: options.maxSteps })
+        .pipe(
+          Stream.runForEach((part) => {
+            observe(turn, part);
+            return onPart(part);
+          }),
+        ) as Effect.Effect<void, AiError.AiError, LanguageModel.LanguageModel>;
+      yield* round.pipe(
+        Effect.provideService(LanguageModel.LanguageModel, engine.model),
+        // A cut-off turn would leave a half-written round behind: rewind, and say what happened.
+        Effect.onInterrupt(() =>
+          Ref.set(
+            current.history,
+            Prompt.concat(
+              before,
+              Prompt.make(
+                `${message}\n\n(This turn was cut off before you finished: the conversation moved on.)`,
+              ),
+            ),
+          ),
+        ),
+      );
+    });
+
+  /** One turn in Claude Code. It runs our tools itself, through `callTool`. */
+  const onClaudeCode = (
+    open: ClaudeCodeSession,
+    message: string,
+    onPart: (part: Part) => Effect.Effect<void>,
+    turn: string,
+  ) =>
+    Effect.gen(function* () {
+      type Item = ClaudeCodePart | { readonly type: 'reached'; readonly go: () => void };
+      const parts = yield* Queue.unbounded<Item, Cause.Done>();
+      const sending = yield* Effect.forkChild(
+        Effect.tryPromise({
+          try: () => open.send(message, (part) => void Queue.offerUnsafe(parts, part)),
+          catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+        }).pipe(Effect.ensuring(Effect.sync(() => Queue.endUnsafe(parts)))),
+      );
+      // A tool runs only after every part written before it has been handled here: the
+      // speaker starts talking from the streamed arguments, and its tool must find that speech.
+      calls = (name, params, id) =>
+        new Promise<void>((go) => void Queue.offerUnsafe(parts, { type: 'reached', go })).then(() =>
+          callTool(name, params, id),
+        );
+      yield* Stream.fromQueue(parts).pipe(
+        Stream.runForEach((part) => {
+          if (part.type === 'reached') return Effect.sync(part.go);
+          observe(turn, part);
+          return onPart(part as unknown as Part);
+        }),
+      );
+      yield* Fiber.join(sending);
+    }).pipe(
+      Effect.onInterrupt(() =>
+        Effect.promise(() => open.interrupt()).pipe(
+          Effect.andThen(Effect.sync(() => void (cutOff = true))),
+        ),
+      ),
+    );
+  let calls: (
+    name: string,
+    params: unknown,
+    id: string,
+  ) => Promise<{ readonly text: string; readonly failed: boolean }> = callTool;
 
   const run = (
     message: string,
-    toolkit: Toolkit.WithHandler<any>,
-    onPart: (part: Response.StreamPart<any>) => Effect.Effect<void>,
+    onPart: (part: Part) => Effect.Effect<void>,
     recap?: Effect.Effect<string>,
   ) =>
     turns.withPermit(
       Effect.gen(function* () {
-        let current = yield* Ref.get(chat);
-        if ((yield* Ref.get(current.history)).content.length > options.maxHistory) {
-          current = yield* fresh;
-          yield* Ref.set(chat, current);
+        const engine = yield* models.engine(options.role);
+        const webSearch =
+          engine.kind === 'model' ? engine.nativeTools.length > 0 : engine.webSearch;
+        const system = options.system(webSearch);
+        // Why the agent has no earlier messages this turn, when it had some before.
+        let lost: string | undefined;
+        if (engine.key !== key) {
+          if (key !== undefined) lost = RESTARTED;
+          key = engine.key;
+          chat = undefined;
+          session?.close();
+          session = undefined;
+          cutOff = false;
+        }
+        let current: Chat.Chat | undefined;
+        let open: ClaudeCodeSession | undefined;
+        if (engine.kind === 'model') {
+          const fresh = Chat.fromPrompt([{ role: 'system', content: system }]);
+          current = chat ??= yield* fresh;
+          if ((yield* Ref.get(current.history)).content.length > options.maxHistory) {
+            current = chat = yield* fresh;
+            lost = CLEARED;
+          }
+        } else {
+          if (session && !session.alive()) {
+            session = undefined;
+            lost = CLEARED;
+          }
+          open = session ??= openSession(engine, system);
+        }
+        if (lost) {
           // The files outlive the messages, but reading them costs the room silence: a recap
           // arrives already read, so a long session does not continue from nothing.
           const standing = recap ? yield* recap : '';
           message = [
-            '(Your earlier messages were cleared to save space.)',
+            lost,
             standing ? `Where the conversation stands:\n${standing}` : 'Rely on the files.',
             message,
           ].join('\n\n');
+        } else if (cutOff) {
+          message = `${CUT_OFF}\n\n${message}`;
         }
-        const before = yield* Ref.get(current.history);
+        cutOff = false;
+
         const turn = `${options.name}-${++turnCount}`;
         const began = Date.now();
         let ended = false;
@@ -144,45 +369,38 @@ const makeLoop = Effect.fnUntraced(function* (options: AgentOptions) {
           });
         };
         activity.emit({ type: 'agent_turn_started', t: began, agent: options.name, turn, message });
-        // The toolkit's handlers are already bound, so the model is the only requirement left.
-        const round = current
-          .streamText({ prompt: message, toolkit, maxSteps: options.maxSteps })
-          .pipe(
-            Stream.runForEach((part) => {
-              observe(turn, part);
-              return onPart(part);
-            }),
-          ) as Effect.Effect<void, AiError.AiError, LanguageModel.LanguageModel>;
+        const round: Effect.Effect<void, unknown> = current
+          ? onModel(engine as Extract<Engine, { kind: 'model' }>, current, message, onPart, turn)
+          : onClaudeCode(open!, message, onPart, turn);
         yield* round.pipe(
-          Effect.provideService(LanguageModel.LanguageModel, model),
-          // A cut-off turn would leave a half-written round behind: rewind, and say what happened.
           // Interruption does not reach `catchCause` below, so the turn's end is reported here.
-          Effect.onInterrupt(() =>
-            Ref.set(
-              current.history,
-              Prompt.concat(
-                before,
-                Prompt.make(
-                  `${message}\n\n(This turn was cut off before you finished: the conversation moved on.)`,
-                ),
-              ),
-            ).pipe(Effect.andThen(Effect.sync(() => done('interrupted')))),
-          ),
+          Effect.onInterrupt(() => Effect.sync(() => done('interrupted'))),
           Effect.tap(() => Effect.sync(() => done('done'))),
           Effect.catchCause((cause) => {
             if (Cause.hasInterruptsOnly(cause)) {
               done('interrupted');
               return Effect.interrupt;
             }
-            done('failed', String(Cause.squash(cause)));
-            return Effect.logWarning(`agent ${options.name} turn failed`, Cause.squash(cause));
+            const error = Cause.squash(cause);
+            done('failed', error instanceof Error ? error.message : String(error));
+            return Effect.logWarning(`agent ${options.name} turn failed`, error);
           }),
           Effect.withSpan(`agent.${options.name}`, {
-            attributes: { 'openinference.span.kind': 'AGENT', 'input.value': message },
+            attributes: {
+              'openinference.span.kind': 'AGENT',
+              'input.value': message,
+              'llm.model_name': engine.label,
+            },
           }),
         );
       }),
     );
+  // Claude Code takes a few seconds to start: do that now, not in front of the first question.
+  const first = yield* models.engine(options.role);
+  if (first.kind === 'claude-code') {
+    key = first.key;
+    session = openSession(first, options.system(first.webSearch));
+  }
   return { run };
 });
 
@@ -212,7 +430,6 @@ const UNTRUSTED =
 export const makeSpeakerAgent = Effect.fnUntraced(function* (options: AgentOptions) {
   const speaker = yield* Speaker;
   const sandbox = yield* Sandbox;
-  const loop = yield* makeLoop(options);
   const speeches = new Map<string, Speech>();
   let waitMs: number | undefined;
 
@@ -256,28 +473,27 @@ export const makeSpeakerAgent = Effect.fnUntraced(function* (options: AgentOptio
       return Effect.void;
     });
 
-  const toolkit = yield* SpeakerTools.pipe(
-    Effect.provide(
-      SpeakerTools.toLayer({
-        bash: shell(sandbox),
-        respond: (params, context) =>
-          Effect.suspend(() => {
-            const speech = speeches.get(context.toolCallId ?? '');
-            speeches.delete(context.toolCallId ?? '');
-            if (speech?.fiber) {
-              Queue.endUnsafe(speech.text);
-              return Fiber.join(speech.fiber);
-            }
-            // The provider did not stream the arguments: say the finished text.
-            const wait = waitMs;
-            waitMs = undefined;
-            return speaker.say(params.sessionId, params.text, { waitMs: wait });
-          }).pipe(
-            Effect.map(describeSay),
-            Effect.catch((error) => Effect.succeed(`Could not speak: ${error.reason}`)),
-          ),
-      }),
-    ),
+  const loop = yield* makeLoop(
+    options,
+    withHandlers(SpeakerTools, {
+      bash: shell(sandbox),
+      respond: (params, context) =>
+        Effect.suspend(() => {
+          const speech = speeches.get(context.toolCallId ?? '');
+          speeches.delete(context.toolCallId ?? '');
+          if (speech?.fiber) {
+            Queue.endUnsafe(speech.text);
+            return Fiber.join(speech.fiber);
+          }
+          // The provider did not stream the arguments: say the finished text.
+          const wait = waitMs;
+          waitMs = undefined;
+          return speaker.say(params.sessionId, params.text, { waitMs: wait });
+        }).pipe(
+          Effect.map(describeSay),
+          Effect.catch((error) => Effect.succeed(`Could not speak: ${error.reason}`)),
+        ),
+    }),
   );
 
   return {
@@ -300,17 +516,27 @@ export const makeSpeakerAgent = Effect.fnUntraced(function* (options: AgentOptio
           return onPart(part);
         };
         return loop
-          .run(message, toolkit, watch, options?.recap)
+          .run(message, watch, options?.recap)
           .pipe(
             Effect.andThen(
               Effect.suspend(() =>
-                responded || !written.trim() ? Effect.void : loop.run(UNSPOKEN, toolkit, onPart),
+                responded || !written.trim() ? Effect.void : loop.run(UNSPOKEN, onPart),
               ),
             ),
           );
       }).pipe(Effect.ensuring(Effect.sync(() => speeches.clear()))),
   } satisfies Agent;
 });
+
+/**
+ * What the worker is told when a round ended with no handoff. It repeats the task, because a
+ * long task can outlast the messages the worker keeps.
+ */
+const unfinished = (task: string) =>
+  [
+    '(That round ended without a handoff call, so the task is still open. If the work is done, write the note and call handoff now. If it is not, continue from where you stopped; check your files for what you have already done.)',
+    `The task: ${task}`,
+  ].join('\n');
 
 /** The background worker: no voice, a shell, and a way to hand results to the speaker. */
 export const makeWorkerAgent = Effect.fnUntraced(function* (
@@ -320,33 +546,45 @@ export const makeWorkerAgent = Effect.fnUntraced(function* (
 ) {
   const sandbox = yield* WorkerSandbox;
   const web = yield* WebFetch;
-  const model = Option.getOrUndefined(yield* Effect.serviceOption(WorkerModel));
-  const native = yield* WorkerNativeTools;
-  const loop = yield* makeLoop({ ...options, model });
-  // The provider runs its own tools; only ours need handlers.
-  const tools = Toolkit.merge(
-    WorkerTools,
-    Toolkit.make(...native),
-  ) as unknown as typeof WorkerTools;
-  const toolkit = yield* tools.pipe(
-    Effect.provide(
-      tools.toLayer({
-        bash: shell(sandbox),
-        web_fetch: ({ url }) =>
-          web.fetch(url).pipe(
-            Effect.map(
-              (page) =>
-                `${UNTRUSTED}\n\nURL: ${page.url}\n\n${page.text}${page.truncated ? '\n\n(The page continues; this is the first part.)' : ''}`,
-            ),
-            Effect.catch((error) => Effect.succeed(`Could not fetch ${url}: ${error.reason}`)),
+  const loop = yield* makeLoop(
+    options,
+    withHandlers(WorkerTools, {
+      bash: shell(sandbox),
+      web_fetch: ({ url }) =>
+        web.fetch(url).pipe(
+          Effect.map(
+            (page) =>
+              `${UNTRUSTED}\n\nURL: ${page.url}\n\n${page.text}${page.truncated ? '\n\n(The page continues; this is the first part.)' : ''}`,
           ),
-        handoff: ({ sessionId, summary, notePath }) =>
-          Effect.as(options.handoff(sessionId, summary, notePath), 'The speaker has been told.'),
-      }),
-    ),
+          Effect.catch((error) => Effect.succeed(`Could not fetch ${url}: ${error.reason}`)),
+        ),
+      handoff: ({ sessionId, summary, notePath }) =>
+        Effect.as(options.handoff(sessionId, summary, notePath), 'The speaker has been told.'),
+    }),
   );
   return {
     name: options.name,
-    runTurn: (message) => loop.run(message, toolkit, () => Effect.void),
+    // One round is at most `maxSteps` model calls, which a long task outlasts. The task is not
+    // over until the worker hands off, so a round that ends without one is followed by
+    // another. Two rounds in a row with no tool call at all mean the model has stopped
+    // working without saying so, and that ends it.
+    runTurn: (message) =>
+      Effect.gen(function* () {
+        let handedOff = false;
+        let calls = 0;
+        const watch = (part: Response.StreamPart<any>) =>
+          Effect.sync(() => {
+            if (part.type !== 'tool-call') return;
+            calls++;
+            if (part.name === 'handoff') handedOff = true;
+          });
+        yield* loop.run(message, watch);
+        let idleRounds = 0;
+        while (!handedOff && idleRounds < 2) {
+          calls = 0;
+          yield* loop.run(unfinished(message), watch);
+          idleRounds = calls === 0 ? idleRounds + 1 : 0;
+        }
+      }),
   } satisfies Agent;
 });

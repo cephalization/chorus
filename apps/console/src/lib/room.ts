@@ -1,48 +1,16 @@
 import type { ClientMessage, CreateSessionResponse, ServerMessage } from '@teno/host-web/protocol';
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useUser } from './auth.ts';
+import { at } from './base.ts';
+import { setRoomInfo } from './voice.ts';
 
-/** Who this browser is in a session. Kept in the browser; there are no accounts. */
+/** Who this person is in a session: their account. The server sets it, not this page. */
 export type Identity = { readonly id: string; readonly name: string };
 
-const KEY = 'teno-identity';
-const listeners = new Set<() => void>();
-let identity: Identity | undefined;
-
-/**
- * `crypto.randomUUID` exists only on HTTPS and localhost. The console is also opened over
- * plain HTTP on a home network, where `getRandomValues` is what there is.
- */
-const randomId = () =>
-  Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
-    b.toString(16).padStart(2, '0'),
-  ).join('');
-
-const load = (): Identity => {
-  if (identity) return identity;
-  try {
-    const saved = JSON.parse(localStorage.getItem(KEY) ?? 'null') as Identity | null;
-    if (saved?.id && saved.name) return (identity = saved);
-  } catch {
-    // Storage is blocked: the identity lasts for this page.
-  }
-  return (identity = { id: `web-${randomId()}`, name: 'Guest' });
+export const useIdentity = (): Identity => {
+  const user = useUser();
+  return useMemo(() => ({ id: user.id, name: user.name }), [user.id, user.name]);
 };
-
-export const setName = (name: string) => {
-  identity = { id: load().id, name: name.trim().slice(0, 40) || 'Guest' };
-  try {
-    localStorage.setItem(KEY, JSON.stringify(identity));
-  } catch {
-    // See above.
-  }
-  for (const l of listeners) l();
-};
-
-export const useIdentity = () =>
-  useSyncExternalStore((listener) => {
-    listeners.add(listener);
-    return () => void listeners.delete(listener);
-  }, load);
 
 /** How this listener hears replies. Each browser has its own; nothing is sent to the room. */
 export type Listening = { readonly volume: number; readonly speed: number };
@@ -75,7 +43,7 @@ const players = new Set<{ retune: () => void }>();
  * Plays one session's clips one after another, at this listener's volume and speed (pitch is
  * kept). While it is not audible, clips that arrive are dropped and nothing plays.
  */
-const makePlayer = () => {
+export const makePlayer = () => {
   const queue: string[] = [];
   let current: HTMLAudioElement | undefined;
   let audible = true;
@@ -145,7 +113,7 @@ export const useListening = () =>
   }, loadListening);
 
 export const createSession = async (name: string): Promise<CreateSessionResponse> => {
-  const res = await fetch('/api/web/sessions', {
+  const res = await fetch(at('/api/web/sessions'), {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ name }),
@@ -162,7 +130,7 @@ export const createSession = async (name: string): Promise<CreateSessionResponse
 
 /** Open an ended web session again under the same id. */
 export const resumeSession = async (sessionId: string): Promise<void> => {
-  const res = await fetch(`/api/web/sessions/${encodeURIComponent(sessionId)}/resume`, {
+  const res = await fetch(at(`/api/web/sessions/${encodeURIComponent(sessionId)}/resume`), {
     method: 'POST',
   });
   if (!res.ok) {
@@ -175,21 +143,17 @@ export const resumeSession = async (sessionId: string): Promise<void> => {
 };
 
 export const endSession = (sessionId: string) =>
-  fetch(`/api/web/sessions/${encodeURIComponent(sessionId)}/end`, { method: 'POST' });
-
-/** Sessions to join as soon as their page opens: the ones this browser just created. */
-const joinOnOpen = new Set<string>();
-export const joinWhenOpened = (sessionId: string) => void joinOnOpen.add(sessionId);
-export const takeJoinWhenOpened = (sessionId: string) => joinOnOpen.delete(sessionId);
+  fetch(at(`/api/web/sessions/${encodeURIComponent(sessionId)}/end`), { method: 'POST' });
 
 export type RoomState = 'idle' | 'connecting' | 'joined' | 'lost';
 
 /**
- * This browser's place in one web session: a socket that carries typed lines up and the
- * agent's audio down. The audio is played only while `audible` is true. Everything shown on the page (the transcript, who is in the room) still
- * comes from the synced database, exactly as it does for someone only watching.
+ * Being in one web session's room, for as long as its tab is open: a socket that carries typed
+ * lines up and, while this person is alone in the room, the agent's audio down. That audio is
+ * played only while `audible` is true. Everything shown on the page (the transcript, who is
+ * in the room) still comes from the synced database, exactly as it does for an ended session.
  */
-export const useRoom = (sessionId: string, who: Identity, joined: boolean, audible: boolean) => {
+export const useRoom = (sessionId: string, who: Identity, open: boolean, audible: boolean) => {
   const [state, setState] = useState<RoomState>('idle');
   const socket = useRef<WebSocket | undefined>(undefined);
   const player = useRef<ReturnType<typeof makePlayer>>(undefined);
@@ -203,31 +167,44 @@ export const useRoom = (sessionId: string, who: Identity, joined: boolean, audib
   useEffect(() => audio.setAudible(audible), [audio, audible]);
 
   useEffect(() => {
-    if (!joined) return setState('idle');
-    setState('connecting');
-    const url = new URL(`/api/web/sessions/${encodeURIComponent(sessionId)}/socket`, location.href);
-    url.protocol = url.protocol.replace('http', 'ws');
-    url.searchParams.set('participant', who.id);
-    url.searchParams.set('name', who.name);
-    const ws = new WebSocket(url);
-    ws.binaryType = 'arraybuffer';
-    socket.current = ws;
-    ws.onopen = () => setState('joined');
-    ws.onmessage = (event) => {
-      if (typeof event.data !== 'string') return audio.play(event.data as ArrayBuffer);
-      const message = JSON.parse(event.data) as ServerMessage;
-      if (message.type === 'stop' || message.type === 'ended') audio.stop();
+    if (!open) return setState('idle');
+    let closed = false;
+    let ws: WebSocket | undefined;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const connect = () => {
+      setState('connecting');
+      const url = new URL(
+        at(`/api/web/sessions/${encodeURIComponent(sessionId)}/socket`),
+        location.href,
+      );
+      url.protocol = url.protocol.replace('http', 'ws');
+      const next = new WebSocket(url);
+      next.binaryType = 'arraybuffer';
+      ws = socket.current = next;
+      next.onopen = () => setState('joined');
+      next.onmessage = (event) => {
+        if (typeof event.data !== 'string') return audio.play(event.data as ArrayBuffer);
+        const message = JSON.parse(event.data) as ServerMessage;
+        if (message.type === 'stop' || message.type === 'ended') audio.stop();
+        if (message.type === 'room') setRoomInfo(sessionId, message);
+      };
+      next.onclose = () => {
+        if (closed) return;
+        setState('lost');
+        // A dropped connection (a phone waking up, a redeploy) is opened again.
+        retry = setTimeout(connect, 2000);
+      };
     };
-    ws.onclose = () => {
-      if (socket.current === ws) setState('lost');
-    };
+    connect();
     return () => {
+      closed = true;
+      clearTimeout(retry);
       socket.current = undefined;
-      ws.onclose = null;
-      ws.close();
+      ws?.close();
       audio.stop();
+      setRoomInfo(sessionId, undefined);
     };
-  }, [sessionId, who.id, who.name, joined]);
+  }, [sessionId, who.id, open]);
 
   const post = (message: ClientMessage) => {
     const ws = socket.current;

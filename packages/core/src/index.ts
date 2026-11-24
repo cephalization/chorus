@@ -272,6 +272,13 @@ export type ActivityEvent =
       readonly text: string;
     }
   | {
+      /** Which model each agent runs on, at start and whenever it is changed. */
+      readonly type: 'models';
+      readonly t: number;
+      readonly speaker: string;
+      readonly worker: string;
+    }
+  | {
       /** Captured audio that was dropped before the inbox (not speech, filler, or echo). */
       readonly type: 'noise';
       readonly t: number;
@@ -287,3 +294,33 @@ export const Activity = Context.Reference<{ readonly emit: (event: ActivityEvent
   '@teno/core/Activity',
   { defaultValue: () => ({ emit: () => {} }) },
 );
+
+/** One request to the runtime's HTTP API, as a route sees it. */
+export type ApiRequest = {
+  readonly method: string;
+  readonly url: URL;
+  /** The request body parsed as JSON; `{}` when there is none. */
+  readonly json: () => Promise<unknown>;
+};
+export type ApiResponse = { readonly status: number; readonly body: unknown };
+export type ApiRoute = (request: ApiRequest) => Promise<ApiResponse>;
+
+/**
+ * Routes that features add to the runtime's HTTP API (the one the console talks to), by exact
+ * path. Whatever serves the API looks routes up here; a feature registers its own when it starts.
+ */
+export class ApiRoutes extends Context.Service<
+  ApiRoutes,
+  {
+    readonly add: (path: string, route: ApiRoute) => void;
+    readonly find: (path: string) => ApiRoute | undefined;
+  }
+>()('@teno/core/ApiRoutes') {
+  static readonly layer = Layer.sync(ApiRoutes, () => {
+    const routes = new Map<string, ApiRoute>();
+    return ApiRoutes.of({
+      add: (path, route) => void routes.set(path, route),
+      find: (path) => routes.get(path),
+    });
+  });
+}

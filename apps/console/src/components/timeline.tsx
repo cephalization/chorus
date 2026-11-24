@@ -129,6 +129,14 @@ const describe = (row: TimelineEvent): [LucideIcon, Tone, ReactNode] => {
       return [Volume2, 'live', <>Playing {quote(e.text)}</>];
     case 'noise':
       return [VolumeX, 'muted', <>Clip discarded: {e.reason}</>];
+    case 'models':
+      return [
+        Bot,
+        'info',
+        <>
+          Models: speaker {e.speaker}, worker {e.worker}
+        </>,
+      ];
   }
 };
 

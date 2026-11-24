@@ -11,6 +11,7 @@ import {
   ListFilter,
   MessagesSquare,
   Server,
+  Settings,
   type LucideIcon,
 } from 'lucide-react';
 import type { TabNode, WorkspaceModelInput } from 'react-resizable-panels';
@@ -22,7 +23,7 @@ export type Pane =
   | { readonly kind: 'agents' }
   | { readonly kind: 'agent'; readonly name: string }
   | { readonly kind: 'file'; readonly path: string }
-  | { readonly kind: 'overview' | 'activity' | 'classifier' | 'system' };
+  | { readonly kind: 'overview' | 'activity' | 'classifier' | 'system' | 'settings' };
 
 export type Kind = Pane['kind'];
 
@@ -36,6 +37,7 @@ export const ICONS: Record<Kind, LucideIcon> = {
   activity: Activity,
   classifier: ListFilter,
   system: Server,
+  settings: Settings,
 };
 
 const TITLES: Record<Kind, string> = {
@@ -48,6 +50,7 @@ const TITLES: Record<Kind, string> = {
   activity: 'Activity',
   classifier: 'Classifier',
   system: 'System',
+  settings: 'Settings',
 };
 
 export const tabId = (pane: Pane): string => {
@@ -123,6 +126,7 @@ export const paneOfPath = (pathname: string): Pane | undefined => {
     case 'activity':
     case 'classifier':
     case 'system':
+    case 'settings':
       return { kind: section };
     default:
       return undefined;

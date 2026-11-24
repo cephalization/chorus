@@ -2,7 +2,8 @@
 
 A voice agent runtime you deploy on your own infrastructure. It joins a voice room, transcribes
 each speaker into a conversation inbox, and agents that read that inbox reply by voice.
-Discord is the host that ships in the template; the runtime does not depend on it.
+Two hosts ship in the template: sessions in the browser, with typing and group voice calls,
+and Discord voice channels. The runtime depends on neither.
 
 Built on [Effect](https://effect.website) 4. Every swappable part is an Effect layer, and the
 whole deployment is composed in one file: [`apps/teno/src/main.ts`](./apps/teno/src/main.ts).
@@ -25,31 +26,31 @@ whole deployment is composed in one file: [`apps/teno/src/main.ts`](./apps/teno/
                                 └───────────────────────────┘   └───────────────────────────┘
 ```
 
-| Seam           | Service (package)                                          | Ships with                                                 | Swap by                                                       |
-| -------------- | ---------------------------------------------------------- | ---------------------------------------------------------- | ------------------------------------------------------------- |
-| Host           | `Hooks` consumer + `VoiceOutput` (`@teno/core`)            | `DiscordHost` and `WebHost` (`@teno/host-web`)             | Writing two layers; see [Adding a host](#adding-a-host)       |
-| Speech → text  | `SpeechToText` (`@teno/speech`)                            | Parakeet, any OpenAI-style `/audio/transcriptions`         | `STT_URL`, or another layer                                   |
-| Text → speech  | `TextToSpeech` (`@teno/speech`)                            | fiato, any OpenAI-style `/audio/speech` returning Ogg Opus | `TTS_URL`, or another layer                                   |
-| Inbox          | `Inbox` (`@teno/conversations`)                            | JSONL files under `TENO_HOME`                              | Another layer (sandbox filesystem, database)                  |
-| Classifier     | `Classifier` over Effect's `DecisionModel` (`@teno/agent`) | TypeSafe Jev; heuristics without a key                     | `CLASSIFIER_MODEL`, or any `DecisionModel` layer              |
-| Agent model    | Effect's `LanguageModel`                                   | Any OpenAI-compatible chat endpoint                        | `LLM_*`, or another provider's layer                          |
-| Sandbox        | `Sandbox` (`@teno/agent`)                                  | just-bash over `TENO_HOME`, no network                     | Another layer (a container, a microVM)                        |
-| Worker sandbox | `WorkerSandbox` (`@teno/agent`)                            | The `sandbox` container: real tools and the internet       | `SANDBOX_URL`, or another layer (a microVM, a hosted sandbox) |
-| Web            | `WebFetch`, `WorkerNativeTools` (`@teno/agent`)            | Guarded page fetch; no search engine                       | `WorkerModel` + `WorkerNativeTools` for a provider's search   |
-| Tracing        | `PhoenixTracing` (`@teno/speech`)                          | Off; OpenInference spans over OTLP when configured         | `PHOENIX_COLLECTOR_ENDPOINT`                                  |
-| Operations     | `Activity` (`@teno/core`), `Ops` (`@teno/ops`)             | Recorded to Postgres for the [console](#console)           | Another `Activity` layer; or leave `OPS_DATABASE_URL` unset   |
+| Seam           | Service (package)                                          | Ships with                                                                                   | Swap by                                                       |
+| -------------- | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| Host           | `Hooks` consumer + `VoiceOutput` (`@teno/core`)            | `DiscordHost` and `WebHost` (`@teno/host-web`)                                               | Writing two layers; see [Adding a host](#adding-a-host)       |
+| Speech → text  | `SpeechToText` (`@teno/speech`)                            | Parakeet, any OpenAI-style `/audio/transcriptions`                                           | `STT_URL`, or another layer                                   |
+| Text → speech  | `TextToSpeech` (`@teno/speech`)                            | fiato, any OpenAI-style `/audio/speech` returning Ogg Opus                                   | `TTS_URL`, or another layer                                   |
+| Inbox          | `Inbox` (`@teno/conversations`)                            | JSONL files under `TENO_HOME`                                                                | Another layer (sandbox filesystem, database)                  |
+| Classifier     | `Classifier` over Effect's `DecisionModel` (`@teno/agent`) | TypeSafe Jev; heuristics without a key                                                       | `CLASSIFIER_MODEL`, or any `DecisionModel` layer              |
+| Agent models   | `AgentModels` (`@teno/agent`)                              | Anthropic, a Claude subscription, OpenAI, OpenRouter, Gemini, any OpenAI-compatible endpoint | The console's Settings; see [Models](#models)                 |
+| Sandbox        | `Sandbox` (`@teno/agent`)                                  | just-bash over `TENO_HOME`, no network                                                       | Another layer (a container, a microVM)                        |
+| Worker sandbox | `WorkerSandbox` (`@teno/agent`)                            | The `sandbox` container: real tools and the internet                                         | `SANDBOX_URL`, or another layer (a microVM, a hosted sandbox) |
+| Web            | `WebFetch` (`@teno/agent`), the provider's web search      | Guarded page fetch; search on Anthropic, Claude and OpenAI                                   | The web search switch in Settings                             |
+| Tracing        | `PhoenixTracing` (`@teno/speech`)                          | Off; OpenInference spans over OTLP when configured                                           | `PHOENIX_COLLECTOR_ENDPOINT`                                  |
+| Operations     | `Activity` (`@teno/core`), `Ops` (`@teno/ops`)             | Recorded to Postgres for the [console](#console)                                             | Another `Activity` layer; or leave `OPS_DATABASE_URL` unset   |
 
 ## Layout
 
 ```text
 apps/teno/               # the deployment: one Layer graph, composed in src/main.ts
-apps/console/            # the operations console (React, Tailwind, shadcn/ui), its own container
-packages/core/           # host-agnostic contracts: SessionRef, Hooks, VoiceOutput
+apps/console/            # the console (React, Tailwind, shadcn/ui) and its sign-in server, its own container
+packages/core/           # host-agnostic contracts: SessionRef, Hooks, VoiceOutput, model choice
 packages/speech/         # SpeechToText, TextToSpeech, Ogg Opus muxer, boot self-check, tracing
 packages/conversations/  # Listener (speech in), Speaker (speech out), Inbox, Floor (who is talking)
 packages/agent/          # the classifier, sandbox, the speaker and worker agents, and what starts their turns
 packages/host-discord/   # Discord: gateway, slash commands, voice sessions, consent, autojoin
-packages/host-web/       # the browser as a host: sessions created and joined from the console
+packages/host-web/       # the browser as a host: sessions with typing and voice calls, from the console
 packages/ops/            # operations: records what the runtime does to Postgres, serves the files
 services/tts/            # fiato TTS (Python, ONNX) behind /v1/audio/speech
 services/sandbox/        # the worker's sandbox: a real shell behind POST /exec
@@ -61,19 +62,21 @@ docs/historical-analysis.md  # the original Teno analysis this rebuild started f
 ## Run it
 
 ```sh
-cp .env.example .env          # DISCORD_TOKEN, VOICE_CAPTURE=true
-                              # plus LLM_API_KEY and TYPESAFE_API_KEY for the agents
+cp .env.example .env          # a model provider's key (ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN,
+                              # OPENAI_API_KEY, …) and TYPESAFE_API_KEY for the classifier;
+                              # DISCORD_TOKEN only if you want Discord
 docker compose up --build     # the runtime, speech services and console; the first build downloads models
 ```
 
-Then open the [console](#console) at <http://localhost:3000>.
+Then open the [console](#console) at <http://localhost:3000> and make the first account, which
+owns the deployment. Create a session there to type or talk with the agent.
 
 Nothing needs a public port: Discord voice is outbound WebSocket and UDP. Conversations are
 written to the `teno-data` volume at `/data/conversations/`. On boot, teno synthesizes a line
 and transcribes it back, and logs `speech pipeline ok` when both speech services work.
 
-Slash commands register themselves on boot in every server the bot is in (and when it is
-invited to a new one), so there is nothing to run by hand.
+With `DISCORD_TOKEN` set, slash commands register themselves on boot in every server the bot is
+in (and when it is invited to a new one), so there is nothing to run by hand.
 
 Then in Discord: join a voice channel and run `/join`. Everyone in the call is heard by
 default; anyone can opt out with `/consent enabled:false`.
@@ -131,7 +134,8 @@ Tuning: `VOICE_END_SILENCE_MS` (700), `VOICE_MIN_SPEECH_MS` (600), `VOICE_FILLER
 
 ## Agents
 
-Agents run when `LLM_API_KEY` is set. Without it the stack transcribes and records only.
+Agents run when at least one [model provider](#models) has a key. Without one the stack
+transcribes and records only.
 
 An agent's message history is never spoken; only `respond` text is. Two agents share one
 workspace:
@@ -146,6 +150,7 @@ workspace:
 
   | Tool                          | What it does                                                       |
   | ----------------------------- | ------------------------------------------------------------------ |
+  | web search                    | The provider's own, when it has one and the switch is on           |
   | `web_fetch(url)`              | A public page as Markdown                                          |
   | `bash(command, timeout?)`     | A real shell in the sandbox container: git, node, python, uv, curl |
   | `handoff(sessionId, summary)` | Tells the speaker the work is ready                                |
@@ -182,24 +187,46 @@ What this does not prevent: a page can still mislead the worker, and the worker 
 it has read (transcripts and notes are in its workspace) to any public address. The sandbox's
 exec endpoint has no authentication; compose does not publish it.
 
-There is no search engine built in. The intended way to give the worker search is the one its
-model provider already runs: give the worker its own model and that provider's built-in
-tools, which are sent with every worker request next to the three above.
+### Models
 
-```ts
-import { AnthropicLanguageModel, AnthropicTool } from '@effect/ai-anthropic';
-import { WorkerModel, WorkerNativeTools } from '@teno/agent';
+Each agent runs on a provider and model chosen in the console's Settings tab, and the choice
+can be changed while the runtime is up. A provider can be chosen when its key is in the
+runtime's environment; keys are never entered, stored or shown in the console.
 
-const Research = Layer.mergeAll(
-  WorkerModel.from(AnthropicLanguageModel.layer({ model: 'claude-sonnet-5-5' })),
-  WorkerNativeTools.of([AnthropicTool.WebSearch_20250305({ maxUses: 5 })]),
-);
-// in apps/teno/src/main.ts:  Layer.provide([WorkerEnvironment, Research, GatesLive, LanguageModelLive])
-```
+| Provider            | Environment                          | Models offered                   | Web search |
+| ------------------- | ------------------------------------ | -------------------------------- | ---------- |
+| Anthropic API       | `ANTHROPIC_API_KEY`                  | The Claude 5 family              | Yes        |
+| Claude subscription | `CLAUDE_CODE_OAUTH_TOKEN`            | The Claude 5 family              | Yes        |
+| OpenAI              | `OPENAI_API_KEY`                     | The `gpt-6` models the key lists | Yes        |
+| OpenRouter          | `OPENROUTER_API_KEY`                 | Any id, typed in                 | No         |
+| Google Gemini       | `GOOGLE_API_KEY` or `GEMINI_API_KEY` | The Gemini 4 models              | No         |
+| OpenAI-compatible   | `LLM_API_KEY`, `LLM_BASE_URL`        | What the endpoint lists          | No         |
 
-Without `WorkerModel` the worker shares the speaker's model, and without native tools it can
-still read pages it knows the address of and call public APIs with `curl` in the sandbox.
-This seam is wired and type-checked but has not been run against a provider yet.
+- Any model id can be typed in when it is not in the list.
+- Web search is on by default where the provider has one, for both agents, and has a switch
+  per agent. The provider runs the search; results come back to the model as untrusted text.
+  The speaker is told to use it only for a fact one search answers.
+- A change applies from each agent's next turn. The agent then starts its messages over on the
+  new model, with a recap of the conversation's latest lines.
+- The choice is kept in `TENO_HOME/settings/models.json`. `SPEAKER_MODEL` and `WORKER_MODEL`
+  (`provider/model`) set what a new deployment starts on.
+
+**Claude subscription.** Anthropic's supported way to use a subscription from a program is
+Claude Code, driven through the Claude Agent SDK. That is what this provider does: each agent
+keeps one Claude Code process open, with the agent's own system prompt, its own tools served
+from the runtime, every built-in Claude Code tool switched off except web search, and no
+settings, memory or project files read. Make the token with `claude setup-token` on a machine
+signed in to Claude Code and set it as `CLAUDE_CODE_OAUTH_TOKEN`. The plan is that of whoever
+made the token: the deployment's owner running their own agents on their own machine, with
+the people they invite adding to those agents' conversations. Nobody else signs in to Claude
+and no one else's plan is used. Anthropic's terms do not allow offering a plan's login or
+limits to other people as a product; for that, use an API key.
+`node packages/agent/scripts/claude-code-check.ts` runs two turns on this machine's own
+Claude Code login and prints what comes back.
+
+Checked live so far: the Claude subscription provider (turns, streamed speech, web search) and
+the OpenAI-compatible provider. The Anthropic API, OpenAI, OpenRouter and Gemini providers are
+type-checked and share the tested agent loop, but have not been run against their services.
 
 ### Classifier
 
@@ -289,7 +316,6 @@ says with timings, and dumps the conversation file and any notes the worker wrot
   The speaker's next turn is given the conversation's latest `AGENT_RECAP_LINES` lines (20).
 - The worker's commands are one-shot: no long-running background processes, and each one is
   capped at ten minutes.
-- The worker has no web search until you give it a provider's (see above).
 - Agents cannot yet leave a session. They see occupancy only as a count on each utterance.
 - just-bash never settles concurrent writes through its disk-backed filesystem, so sandbox
   commands run one at a time across all agents.
@@ -307,6 +333,7 @@ says with timings, and dumps the conversation file and any notes the worker wrot
 | Classifier | Every decision with its probabilities, the reply/maybe/ignore split, latency                      |
 | Files      | The workspace under `TENO_HOME`: a file tree, a viewer, adding and deleting files                 |
 | System     | CPU, memory, event loop delay, speech and agent latencies, counters, deployment settings          |
+| Settings   | Which model each agent runs on, your name, and for the owner: accounts and the invite code        |
 
 How it gets its data:
 
@@ -326,16 +353,34 @@ browser ◀── one WebSocket, rows for its open queries ───────
   local copy, so pages paint from cache and then catch up.
 - History survives restarts. Rows older than `OPS_RETENTION_DAYS` (14) are deleted, process
   samples after one day. Conversations already on disk are imported on first boot.
-- The files page is the one thing not synced: it reads the workspace through the runtime's
-  file API on `OPS_PORT`.
+- The files and settings pages are not synced: they use the runtime's API on `OPS_PORT`,
+  through the console.
 
 To run without the console, remove the `console`, `postgres` and `zero` services and
 `OPS_DATABASE_URL`; the runtime does not need them.
 
-**Nothing here has a login**, and the console shows every transcript and everything the agents say and
-write. Compose publishes the console on `127.0.0.1` only and publishes neither the database,
-the sync server nor the file API. Put your own authentication in front before exposing any of
-them. The database password defaults to `teno` (`OPS_DB_PASSWORD`), which is only acceptable
+### Signing in
+
+The console shows every transcript and everything the agents say and write, so nothing in it
+is served without an account, including the sync connection and the runtime's API.
+
+- The first account made is the owner. After that an account needs the invite code, which the
+  owner reads and replaces in Settings. The owner can also remove accounts.
+- Every account can open every session and file and change the models; only the owner manages
+  people.
+- Accounts are an email and a password ([Better Auth](https://better-auth.com)), kept in the
+  `auth` schema of the operations database, which the sync server does not follow. Emails are
+  not verified and there is no password reset yet: the owner removes the account and the
+  person signs up again.
+- Your account's name is your name in sessions. The console tells the runtime who each
+  request and socket belongs to; the runtime's own ports (`OPS_PORT`, `WEB_HOST_PORT`) have no
+  login and must stay unpublished, as they are in compose.
+
+Compose publishes the console on `127.0.0.1` only. To let other people in, put HTTPS in front
+of it (a reverse proxy, or a tunnel such as `tailscale serve`): browsers only give a page the
+microphone over HTTPS or on localhost. Set `CONSOLE_URL` to that address if there is only
+one. To share an address with other things, set `CONSOLE_BASE` to a path such as `/teno` and
+route that path to the console; the proxy may pass the path through or cut it off. The database password defaults to `teno` (`OPS_DB_PASSWORD`), which is only acceptable
 because nothing outside the compose network can reach it.
 
 To work on the console without a voice host or any keys, run it against a made-up room:
@@ -345,6 +390,9 @@ docker compose -f docker-compose.dev.yml up -d   # postgres and zero on their ow
 node packages/ops/scripts/simulate.ts            # fake traffic into the database; files on :8090
 vp run @teno/console#dev                         # the console on http://localhost:3100
 ```
+
+The simulator has no browser sessions. For those, run the runtime itself beside the same two
+services (`pnpm dev` with `OPS_DATABASE_URL`, `OPS_PORT=8090` and `WEB_HOST_PORT=8091` set).
 
 The interface is [shadcn/ui](https://ui.shadcn.com) components added with its CLI
 (`apps/console/src/components/ui`), laid out with a handful of page primitives in
@@ -357,18 +405,49 @@ The console uses [`@pierre/trees`](https://trees.software/) for the file tree,
 
 ## Web host
 
-`WebHost` makes the browser a host next to Discord. From the console's Sessions page, **New
-session** creates a room and joins it. What you type is recorded as an `utterance` marked
-`typed` and goes through the same classifier and agents as speech, with no transcription. The
-reply is synthesised as usual: each sentence is sent to every browser in the room as an Ogg
-Opus clip and its text is added to the transcript as the clip starts.
+`WebHost` makes the browser a host next to Discord. In the console, **New session** creates a
+room. Opening a session is being in its room: you can type straight away, and what you type is
+recorded as an `utterance` marked `typed` and goes through the same classifier and agents as
+speech, with no transcription. Replies are synthesised as usual, one Ogg Opus clip per
+sentence, and each sentence's text is added to the transcript as its clip starts.
 
-| Call                                                 | What it does                                    |
-| ---------------------------------------------------- | ----------------------------------------------- |
-| `POST /api/web/sessions` `{ name }`                  | Creates a session; returns `{ sessionId }`      |
-| `POST /api/web/sessions/:id/end`                     | Ends it                                         |
-| `POST /api/web/sessions/:id/resume`                  | Opens an ended web session again, same id       |
-| `WS /api/web/sessions/:id/socket?participant=&name=` | Joins: typed lines go up, audio clips come down |
+### Voice calls
+
+Every session has one voice call, which anyone in the room can start or join with one button,
+and leave again without leaving the room.
+
+- People in the call hear each other and the agent. What they say is transcribed and handled
+  like speech on any other host, including talking over the agent to stop it.
+- **Who hears the agent.** With a call in progress, the people in it. With no call, someone
+  who is alone in the room hears it without joining anything. With several people in the room
+  and no call, nobody hears it; its replies still appear as text for everyone. The session
+  says so when that is the case.
+- A call belongs to the browser window, not to the tab it was started from: it carries on
+  while you look at other tabs of the console, with mute and leave in the status bar. A
+  browser is in one call at a time.
+- Typing works the same in or out of the call.
+
+How the audio travels: the browser encodes the microphone to Opus with WebCodecs (48 kHz,
+mono, 20 ms packets) and sends packets over a WebSocket only while it detects speech, with a
+little audio from just before. The runtime passes each packet to the other callers and adds
+it to that person's current utterance, which ends after `VOICE_END_SILENCE_MS` without
+packets. Other callers' packets are decoded and played about 80 ms behind arrival. Echo
+cancellation, noise suppression and gain control are the browser's own.
+
+Limits to know about: audio goes through the runtime over TCP, which suits a handful of
+people on good connections and not a large room; speech detection is a level threshold, so a
+loud room sends more than speech (the transcription filters still apply); the microphone
+needs HTTPS or localhost and a browser with WebCodecs audio (current Chrome, Edge, Firefox,
+Safari). It has been checked with two automated browsers, one playing recorded speech as its
+microphone; it has not yet been used by people in a real call.
+
+| Call                                | What it does                                             |
+| ----------------------------------- | -------------------------------------------------------- |
+| `POST /api/web/sessions` `{ name }` | Creates a session; returns `{ sessionId }`               |
+| `POST /api/web/sessions/:id/end`    | Ends it                                                  |
+| `POST /api/web/sessions/:id/resume` | Opens an ended web session again, same id                |
+| `WS /api/web/sessions/:id/socket`   | Being in the room: typed lines up, clips down when alone |
+| `WS /api/web/sessions/:id/voice`    | Being in the call: microphone packets up, audio down     |
 
 Typing is not talking over anyone: a typed line never cuts a reply off, and its own reply
 waits for the one in progress. To stop the agent there is a **Stop** button (or Escape in the
@@ -377,15 +456,16 @@ message box). Each listener sets their own volume and playback speed; neither af
 The message types are in `packages/host-web/src/protocol.ts`. A session with nobody in it ends
 after `WEB_SESSION_IDLE_MS` (five minutes), and so does every session when the runtime stops.
 An ended web session can be opened again: it keeps its id, so the conversation continues in
-the same transcript and the agent is shown its latest lines on the next turn. `VoiceOutput` is shared between hosts:
-`WebHost.output` plays into the sessions it owns and passes the rest to the output underneath
-(`apps/teno/src/main.ts`).
+the same transcript and the agent is shown its latest lines on the next turn. `VoiceOutput` is
+shared between hosts: `WebHost.output` plays into the sessions it owns and passes the rest to
+the output underneath (`apps/teno/src/main.ts`).
 
-Not there yet: microphone audio from the browser (the socket is where it will go), and any
-login. The port (`WEB_HOST_PORT`) is not published; the console proxies it, so anyone who can
-open the console can create sessions and type into them.
+The port (`WEB_HOST_PORT`) is not published and has no login of its own. The console signs
+people in, proxies it, and sets who each socket belongs to from the account.
 
 ## Discord host
+
+Discord is on when `DISCORD_TOKEN` is set.
 
 - Scopes: `bot applications.commands`. Never Administrator.
 - Privileged intent: **Message Content** (toggle in the developer portal).

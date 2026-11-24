@@ -1,37 +1,55 @@
 /**
- * The console in production: the built app, the query endpoint the sync server calls, and two
- * pass-throughs so the browser only ever talks to this origin.
- *
- *   /                    the app (dist/)
- *   /api/zero/query      named queries, for the sync server
- *   /api/web/*           browser sessions, with WebSockets -> WEB_HOST_URL
- *   /api/*               the runtime's file API           -> OPS_URL
- *   /zero/*              the sync server, with WebSockets  -> ZERO_URL
- *
- * No login: bind it to a private address or put your own proxy in front.
+ * The console in production: the built app, and everything else through the gateway
+ * (sign-in, the sync server, the runtime's API and browser sessions). See gateway.ts.
  */
 import { createReadStream } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
-import {
-  createServer,
-  request as httpRequest,
-  type IncomingMessage,
-  type ServerResponse,
-} from 'node:http';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { extname, join, normalize, resolve } from 'node:path';
-import { Readable } from 'node:stream';
 import { promisify } from 'node:util';
 import { brotliCompress, constants } from 'node:zlib';
-import { handleQuery } from './query.ts';
+import { makeGateway } from './gateway.ts';
 
 const compress = (raw: Buffer) =>
   promisify(brotliCompress)(raw, { params: { [constants.BROTLI_PARAM_QUALITY]: 5 } });
 
 const port = Number(process.env.PORT ?? 3000);
 const dist = resolve(process.env.CONSOLE_DIST ?? 'dist');
-const ops = new URL(process.env.OPS_URL ?? 'http://teno:8090');
-const zero = new URL(process.env.ZERO_URL ?? 'http://zero:4848');
-const web = new URL(process.env.WEB_HOST_URL ?? 'http://teno:8091');
+/** The path the console is served under, when it shares an address: `/teno`, or nothing. */
+const base = (process.env.CONSOLE_BASE ?? '').replace(/\/+$/, '');
+if (base && !/^(\/[A-Za-z0-9_-]+)+$/.test(base)) {
+  console.error(`CONSOLE_BASE must look like /teno, not ${JSON.stringify(base)}.`);
+  process.exit(1);
+}
+/**
+ * A proxy in front may pass the path through as it is or cut it off first, so both are
+ * accepted: requests are handled as if the console were at the top either way.
+ */
+const unbased = (req: IncomingMessage) => {
+  const url = req.url ?? '/';
+  if (base && (url === base || url.startsWith(`${base}/`) || url.startsWith(`${base}?`))) {
+    const rest = url.slice(base.length);
+    req.url = rest.startsWith('/') ? rest : `/${rest}`;
+  }
+};
+/** The page, telling the browser where the console is served from. */
+const page = (await readFile(join(dist, 'index.html'), 'utf8').catch(() => '')).replace(
+  '<base href="/" />',
+  `<base href="${base}/" />`,
+);
+
+const databaseUrl = process.env.AUTH_DATABASE_URL;
+if (!databaseUrl) {
+  console.error('AUTH_DATABASE_URL is not set: the console keeps its accounts in Postgres.');
+  process.exit(1);
+}
+const gateway = await makeGateway({
+  databaseUrl,
+  publicUrl: process.env.CONSOLE_URL || undefined,
+  ops: new URL(process.env.OPS_URL ?? 'http://teno:8090'),
+  zero: new URL(process.env.ZERO_URL ?? 'http://zero:4848'),
+  web: new URL(process.env.WEB_HOST_URL ?? 'http://teno:8091'),
+});
 
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -79,54 +97,24 @@ const serveFile = async (
   return true;
 };
 
-/** Forward one HTTP request and stream the answer back. */
-const forward = (req: IncomingMessage, res: ServerResponse, target: URL, path: string) => {
-  const upstream = httpRequest(
-    { host: target.hostname, port: target.port, path, method: req.method, headers: req.headers },
-    (answer) => {
-      res.writeHead(answer.statusCode ?? 502, answer.headers);
-      answer.pipe(res);
-    },
-  );
-  upstream.on('error', () => {
-    if (!res.headersSent) res.writeHead(502, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ error: 'upstream unavailable' }));
-  });
-  req.pipe(upstream);
-};
-
 const server = createServer((req, res) => {
+  unbased(req);
   const url = new URL(req.url ?? '/', 'http://console');
   const path = url.pathname;
   void (async () => {
-    if (path === '/api/zero/query' && req.method === 'POST') {
-      const answer = await handleQuery(
-        new Request(`http://console${req.url}`, {
-          method: 'POST',
-          headers: req.headers as Record<string, string>,
-          body: Readable.toWeb(req) as ReadableStream,
-          duplex: 'half',
-        } as RequestInit),
-      );
-      res.writeHead(answer.status, { 'content-type': 'application/json' });
-      return void res.end(await answer.text());
-    }
-    if (path.startsWith('/api/web/')) return forward(req, res, web, `${path}${url.search}`);
-    if (path.startsWith('/api/')) return forward(req, res, ops, `${path}${url.search}`);
-    // The sync server accepts one leading path segment, so the prefix passes straight through.
-    if (path.startsWith('/zero/')) return forward(req, res, zero, `${path}${url.search}`);
+    if (await gateway.request(req, res)) return;
     if (req.method !== 'GET' && req.method !== 'HEAD') return void res.writeHead(405).end();
     const file = join(dist, normalize(decodeURIComponent(path)));
-    if (file.startsWith(dist) && path !== '/') {
+    if (file.startsWith(dist) && path !== '/' && path !== '/index.html') {
       const immutable = path.startsWith('/assets/');
       const cache = immutable ? 'public, max-age=31536000, immutable' : 'no-cache';
       if (await serveFile(req, res, file, cache)) return;
       // A missing asset is a 404, not the app: a stale tab should fail loudly and reload.
       if (immutable) return void res.writeHead(404).end();
     }
-    if (!(await serveFile(req, res, join(dist, 'index.html'), 'no-cache'))) {
-      res.writeHead(404).end();
-    }
+    if (!page) return void res.writeHead(404).end();
+    res.writeHead(200, { 'content-type': TYPES['.html'], 'cache-control': 'no-cache' });
+    res.end(page);
   })().catch((error: unknown) => {
     console.error(error);
     if (!res.headersSent) res.writeHead(500);
@@ -134,43 +122,9 @@ const server = createServer((req, res) => {
   });
 });
 
-// WebSockets, to the sync server or a browser session: replay the upgrade upstream, then join
-// the two sockets.
 server.on('upgrade', (req, socket, head) => {
-  const url = new URL(req.url ?? '/', 'http://console');
-  const target = url.pathname.startsWith('/zero/')
-    ? zero
-    : url.pathname.startsWith('/api/web/')
-      ? web
-      : undefined;
-  if (!target) return void socket.destroy();
-  const upstream = httpRequest({
-    host: target.hostname,
-    port: target.port,
-    path: `${url.pathname}${url.search}`,
-    method: 'GET',
-    headers: req.headers,
-  });
-  upstream.on('upgrade', (answer, peer, peerHead) => {
-    const headers = Object.entries(answer.headers).flatMap(([name, value]) =>
-      (Array.isArray(value) ? value : [value ?? '']).map((v) => `${name}: ${v}`),
-    );
-    socket.write(`HTTP/1.1 101 Switching Protocols\r\n${headers.join('\r\n')}\r\n\r\n`);
-    if (peerHead.length) socket.write(peerHead);
-    if (head.length) peer.write(head);
-    peer.pipe(socket).pipe(peer);
-    const close = () => {
-      peer.destroy();
-      socket.destroy();
-    };
-    peer.on('error', close).on('close', close);
-    socket.on('error', close).on('close', close);
-  });
-  upstream.on('response', (answer) => {
-    socket.end(`HTTP/1.1 ${answer.statusCode ?? 502} ${answer.statusMessage ?? ''}\r\n\r\n`);
-  });
-  upstream.on('error', () => socket.destroy());
-  upstream.end();
+  unbased(req);
+  if (!gateway.upgrade(req, socket, head)) socket.destroy();
 });
 
 server.listen(port, '0.0.0.0', () => console.log(`console listening on ${port}`));

@@ -1,4 +1,4 @@
-import { ArrowUp, LogOut, Square, Volume1, Volume2, VolumeX } from 'lucide-react';
+import { ArrowUp, Square, Volume1, Volume2, VolumeX } from 'lucide-react';
 import { useState, type KeyboardEvent } from 'react';
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
 import {
@@ -78,14 +78,13 @@ const Listening = () => {
   );
 };
 
-/** Where a joined participant types. Enter sends; Shift+Enter starts a new line. */
+/** Where someone in the room types. Enter sends; Shift+Enter starts a new line. */
 export const Composer = ({
   state,
   name,
   replying,
   onSend,
   onInterrupt,
-  onLeave,
 }: {
   state: RoomState;
   name: string;
@@ -93,7 +92,6 @@ export const Composer = ({
   replying: boolean;
   onSend: (text: string) => boolean;
   onInterrupt: () => void;
-  onLeave: () => void;
 }) => {
   const [text, setText] = useState('');
   const ready = state === 'joined';
@@ -116,7 +114,7 @@ export const Composer = ({
           onKeyDown={onKeyDown}
           placeholder={
             state === 'lost'
-              ? 'Disconnected from the session'
+              ? 'Reconnecting to the session…'
               : ready
                 ? 'Type a message'
                 : 'Connecting…'
@@ -126,10 +124,9 @@ export const Composer = ({
           rows={1}
           className="max-h-40 min-h-10"
           aria-label="Message"
-          autoFocus
         />
         <InputGroupAddon align="block-end">
-          <InputGroupText className="min-w-0 truncate">Joined as {name}</InputGroupText>
+          <InputGroupText className="min-w-0 truncate">{name}</InputGroupText>
           <InputGroupButton
             variant="destructive"
             size="xs"
@@ -142,14 +139,6 @@ export const Composer = ({
             Stop
           </InputGroupButton>
           <Listening />
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <InputGroupButton size="icon-xs" onClick={onLeave} aria-label="Leave the session">
-                <LogOut />
-              </InputGroupButton>
-            </TooltipTrigger>
-            <TooltipContent>Leave (the session stays open)</TooltipContent>
-          </Tooltip>
           <InputGroupButton
             variant="default"
             size="icon-xs"

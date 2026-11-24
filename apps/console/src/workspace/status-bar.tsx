@@ -1,9 +1,12 @@
 /** One line along the bottom: whether the data is current, and what is running now. */
 import { useConnectionState, useQuery } from '@rocicorp/zero/react';
+import { Mic, MicOff, PhoneOff } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Dot, type Tone } from '@/components/status';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { Elapsed, useNow } from '@/lib/time';
+import { leaveCall, setMuted, useCall } from '@/lib/voice';
+import { sessionTitle } from '@/panes/session';
 import { useRuntime } from '@/zero/hooks';
 import { queries } from '@/zero/queries';
 import { useWorkspace } from './store.ts';
@@ -48,6 +51,42 @@ const Health = () => {
   );
 };
 
+/** The voice call this browser is in, wherever in the workspace you are looking. */
+const Call = () => {
+  const call = useCall();
+  const { open } = useWorkspace();
+  const [session] = useQuery(queries.sessions.byId({ id: call.sessionId ?? '' }));
+  if (!call.sessionId || call.status === 'idle') return null;
+  const id = call.sessionId;
+  return (
+    <>
+      <button type="button" className={button} onClick={() => open({ kind: 'session', id })}>
+        <Dot tone={call.status === 'joined' ? 'live' : 'warn'} pulse={call.selfSpeaking} />
+        <span className="text-foreground max-w-40 truncate">
+          {call.status === 'joined' ? 'In voice' : 'Joining voice'}
+          {session ? `: ${sessionTitle(session)}` : ''}
+        </span>
+      </button>
+      <button
+        type="button"
+        className={`${button} [&_svg]:size-3.5`}
+        aria-label={call.muted ? 'Unmute your microphone' : 'Mute your microphone'}
+        onClick={() => setMuted(!call.muted)}
+      >
+        {call.muted ? <MicOff className="text-stop" /> : <Mic />}
+      </button>
+      <button
+        type="button"
+        className={`${button} [&_svg]:size-3.5`}
+        aria-label="Leave the voice call"
+        onClick={leaveCall}
+      >
+        <PhoneOff />
+      </button>
+    </>
+  );
+};
+
 const STATUS = { idle: 'idle', thinking: 'generating', tool: 'running a tool' } as const;
 
 export const StatusBar = () => {
@@ -65,6 +104,7 @@ export const StatusBar = () => {
   return (
     <footer className="bg-muted/40 text-muted-foreground flex h-6 shrink-0 items-stretch overflow-hidden border-t text-xs whitespace-nowrap">
       <Health />
+      <Call />
       {facts}
       <button type="button" className={button} onClick={() => show('sessions')}>
         <Dot tone={live.length ? 'live' : 'muted'} pulse={live.length > 0} />

@@ -1,8 +1,8 @@
 import { Hooks, SessionRecords, VoiceOutput, type Handlers } from '@teno/core';
-import { ConfigProvider, Effect, Layer } from 'effect';
+import { ConfigProvider, Effect, Layer, Stream } from 'effect';
 import { describe, expect, it } from 'vite-plus/test';
 import { WebSocket } from 'ws';
-import { WebHost, oggOpusDurationMs, type ServerMessage } from '../src/index.ts';
+import { FRAME_CLIP, WebHost, oggOpusDurationMs, type ServerMessage } from '../src/index.ts';
 
 /** A minimal Ogg page: header with the given granule position, no packets. */
 const page = (granule: bigint, first = false) => {
@@ -101,13 +101,13 @@ describe('WebHost', () => {
         const socket = new WebSocket(
           `${base.replace('http', 'ws')}/sessions/${sessionId}/socket?participant=p1&name=Sam`,
         );
-        socket.on('message', (data, isBinary) =>
-          received.push(
-            isBinary
-              ? { binary: (data as Buffer).length }
-              : (JSON.parse((data as Buffer).toString('utf8')) as ServerMessage),
-          ),
-        );
+        socket.on('message', (data, isBinary) => {
+          const message = isBinary
+            ? { binary: (data as Buffer).length }
+            : (JSON.parse((data as Buffer).toString('utf8')) as ServerMessage);
+          // Who is in the room is covered by the voice call test below.
+          if (!('type' in message) || message.type !== 'room') received.push(message);
+        });
         yield* Effect.promise(() => new Promise((resolve) => socket.once('open', resolve)));
         socket.send(JSON.stringify({ type: 'text', text: '  hello there  ' }));
         socket.send(JSON.stringify({ type: 'interrupt' }));
@@ -157,5 +157,129 @@ describe('WebHost', () => {
       'join Sam',
       'end shutdown',
     ]);
+  });
+
+  it('runs a voice call: callers hear each other and the agent, and their speech becomes utterances', async () => {
+    const callPort = port + 1;
+    const callBase = `http://127.0.0.1:${callPort}/api/web`;
+    const utterances: Array<{ speaker: string; packets: number[]; oneOnOne: boolean }> = [];
+    const record: Partial<Handlers> = {
+      onVoiceStream: (input) =>
+        Effect.gen(function* () {
+          const packets = yield* Stream.runCollect(input.packets);
+          const room = yield* input.context();
+          utterances.push({
+            speaker: input.speakerName,
+            packets: [...packets].map((p) => p[0]!),
+            oneOnOne: room.oneOnOne,
+          });
+        }),
+    };
+    const stack = WebHost.layer.pipe(
+      Layer.provideMerge(WebHost.output),
+      Layer.provide(Hooks.layer(record)),
+      Layer.provide(
+        Layer.succeed(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnvRecord({
+            WEB_HOST_PORT: String(callPort),
+            VOICE_END_SILENCE_MS: '60',
+          }),
+        ),
+      ),
+    );
+    type Seen =
+      | ServerMessage
+      | { clip: number }
+      | { peer: number; packet: number[] }
+      | { ogg: number };
+    const open = (sessionId: string, kind: 'socket' | 'voice', id: string, name: string) =>
+      Effect.promise(
+        () =>
+          new Promise<{ socket: WebSocket; seen: Seen[] }>((resolve) => {
+            const seen: Seen[] = [];
+            const socket = new WebSocket(
+              `${callBase.replace('http', 'ws')}/sessions/${sessionId}/${kind}?participant=${id}&name=${name}`,
+            );
+            socket.on('message', (data, isBinary) => {
+              const bytes = data as Buffer;
+              if (!isBinary) return seen.push(JSON.parse(bytes.toString('utf8')) as ServerMessage);
+              if (kind === 'socket') return seen.push({ ogg: bytes.length });
+              seen.push(
+                bytes[0] === FRAME_CLIP
+                  ? { clip: bytes.length - 1 }
+                  : { peer: bytes[1]!, packet: [...bytes.subarray(2)] },
+              );
+            });
+            socket.once('open', () => resolve({ socket, seen }));
+          }),
+      );
+    const audible = (seen: Seen[]) => seen.filter((m) => 'clip' in m || 'ogg' in m);
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const voice = yield* VoiceOutput;
+        const { sessionId } = yield* Effect.promise(async () => {
+          const res = await fetch(`${callBase}/sessions`, { method: 'POST', body: '{}' });
+          return (await res.json()) as { sessionId: string };
+        });
+        const audio = clip(480 + 312);
+
+        // Alone in the room and not in a call: the agent is heard on the room socket.
+        const sam = yield* open(sessionId, 'socket', 'p1', 'Sam');
+        yield* voice.play(sessionId, audio);
+        expect(audible(sam.seen)).toEqual([{ ogg: audio.length }]);
+
+        // Two people and no call: nobody hears it.
+        const ada = yield* open(sessionId, 'socket', 'p2', 'Ada');
+        yield* voice.play(sessionId, audio);
+        expect(audible(sam.seen)).toHaveLength(1);
+        expect(audible(ada.seen)).toEqual([]);
+
+        // With a call in progress, the people in it hear it and nobody else does.
+        const samCall = yield* open(sessionId, 'voice', 'p1', 'Sam');
+        const adaCall = yield* open(sessionId, 'voice', 'p2', 'Ada');
+        const bo = yield* open(sessionId, 'socket', 'p3', 'Bo');
+        yield* Effect.sleep('30 millis');
+        yield* voice.play(sessionId, audio);
+        expect(audible(samCall.seen)).toEqual([{ clip: audio.length }]);
+        expect(audible(adaCall.seen)).toEqual([{ clip: audio.length }]);
+        expect(audible(sam.seen)).toHaveLength(1);
+        expect(audible(bo.seen)).toEqual([]);
+        expect(bo.seen.at(-1)).toEqual({
+          type: 'room',
+          people: 3,
+          voice: [
+            { id: 'p1', name: 'Sam', slot: 0, muted: false },
+            { id: 'p2', name: 'Ada', slot: 1, muted: false },
+          ],
+        });
+
+        // Sam's packets reach Ada tagged with his slot, and a pause ends his utterance.
+        samCall.socket.send(new Uint8Array([1, 9]), { binary: true });
+        samCall.socket.send(new Uint8Array([2, 9]), { binary: true });
+        yield* Effect.sleep('150 millis');
+        samCall.socket.send(new Uint8Array([3, 9]), { binary: true });
+        // A muted caller is neither relayed nor transcribed.
+        adaCall.socket.send(JSON.stringify({ type: 'mute', muted: true }));
+        adaCall.socket.send(new Uint8Array([7]), { binary: true });
+        yield* Effect.sleep('150 millis');
+        expect(adaCall.seen.filter((m) => 'peer' in m)).toEqual([
+          { peer: 0, packet: [1, 9] },
+          { peer: 0, packet: [2, 9] },
+          { peer: 0, packet: [3, 9] },
+        ]);
+        expect(samCall.seen.filter((m) => 'peer' in m)).toEqual([]);
+        expect(utterances).toEqual([
+          { speaker: 'Sam', packets: [1, 2], oneOnOne: false },
+          { speaker: 'Sam', packets: [3], oneOnOne: false },
+        ]);
+
+        // Leaving the call while the room stays open keeps Sam in the room.
+        samCall.socket.close();
+        yield* Effect.sleep('30 millis');
+        expect(bo.seen.at(-1)).toMatchObject({ type: 'room', people: 3, voice: [{ id: 'p2' }] });
+      }).pipe(Effect.provide(stack), Effect.scoped),
+    );
   });
 });

@@ -1,8 +1,9 @@
 import { useQuery } from '@rocicorp/zero/react';
-import { Info, MessagesSquare, Pin } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { Info, MessagesSquare, Pin, Power } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
 import { useParentTabState } from 'react-resizable-panels';
 import { Blank } from '@/components/blank';
+import { CallControls, Callers } from '@/components/call';
 import { Composer } from '@/components/composer';
 import { DecisionSplit } from '@/components/decisions';
 import { Facts, Frame, PaneHeader, Stack } from '@/components/layout';
@@ -16,12 +17,12 @@ import { dateTime, initials, shortId } from '@/lib/format';
 import {
   endSession,
   resumeSession,
-  takeJoinWhenOpened,
   unlockAudio,
   useIdentity,
   useRoom,
   type Identity,
 } from '@/lib/room';
+import { leaveCall, useCall, useRoomInfo } from '@/lib/voice';
 import { Ago, Elapsed } from '@/lib/time';
 import { cn } from '@/lib/utils';
 import { useRuntime } from '@/zero/hooks';
@@ -135,19 +136,29 @@ const Conversation = ({ session }: { session: Session }) => {
   const runtime = useRuntime();
   const who = useIdentity();
   const [rows] = useQuery(queries.lines({ sessionId: session.id, limit: 1500 }));
-  const synced = useMemo(() => [...rows].reverse(), [rows]);
+  // Joins, leaves and reopenings are in the Activity tab; here they would only break up what
+  // was said.
+  const synced = useMemo(() => rows.filter((row) => row.kind !== 'note').reverse(), [rows]);
   const live = session.endedAt == null;
-  /** Only sessions made in a browser can be joined from one. */
+  /** Only sessions made in a browser can be taken part in from one. */
   const joinable = live && session.host === 'web';
-  const [joined, setJoined] = useState(() => takeJoinWhenOpened(session.id));
-  // Replies are played only while this tab is the one shown in its tabset.
+  // Alone in the room and outside its call, replies are played here, and only while this tab
+  // is the one shown in its tabset. In the call they are played by the call, wherever you look.
   const visible = useParentTabState()?.isVisible ?? true;
-  const room = useRoom(session.id, who, joinable && joined, visible);
+  const room = useRoom(session.id, who, joinable, visible);
+  const info = useRoomInfo(session.id);
+  const call = useCall();
+  const inCall = call.sessionId === session.id && call.status !== 'idle';
+  // A call does not outlast its session.
+  useEffect(() => {
+    if (!live && call.sessionId === session.id) leaveCall();
+  }, [live, call.sessionId, session.id]);
   const [reopen, setReopen] = useState<{ busy: boolean; error?: string }>({ busy: false });
   const { pending, add } = usePending(session.id, who, synced);
   const lines = useMemo(() => [...synced, ...pending], [synced, pending]);
   return (
-    <Frame>
+    // The header's buttons drop their labels when this pane is narrow.
+    <Frame className="@container">
       <PaneHeader
         title={title(session)}
         description={
@@ -160,54 +171,52 @@ const Conversation = ({ session }: { session: Session }) => {
           )
         }
       >
-        <ToneBadge tone={live ? 'live' : 'muted'} className="gap-1.5">
+        <ToneBadge tone={live ? 'live' : 'muted'} className="hidden gap-1.5 @sm:inline-flex">
           <Dot tone={live ? 'live' : 'muted'} pulse={live} />
           {live ? 'live' : 'ended'}
         </ToneBadge>
         {joinable && (
-          <Button variant="outline" size="sm" onClick={() => void endSession(session.id)}>
-            End session
-          </Button>
+          <>
+            <Callers sessionId={session.id} />
+            <CallControls sessionId={session.id} />
+            <Button variant="ghost" size="sm" onClick={() => void endSession(session.id)}>
+              <Power />
+              <span className="sr-only @xl:not-sr-only">End session</span>
+            </Button>
+          </>
         )}
       </PaneHeader>
+      {call.error && call.sessionId === undefined && joinable && (
+        <p className="text-stop shrink-0 border-b px-4 py-2 text-sm">{call.error}</p>
+      )}
       {lines.length ? (
         <Transcript lines={lines} agent={runtime?.agent ?? 'Agent'} speaking={session.speaking} />
       ) : (
         <Blank icon={MessagesSquare} title="Nothing said yet" className="flex-1">
-          {joinable && 'Join and type a message. Replies are played as audio and shown as text.'}
+          {joinable &&
+            'Type a message, or start a voice call and talk. Replies are spoken and shown as text.'}
         </Blank>
       )}
-      {joinable &&
-        (joined ? (
-          <Composer
-            state={room.state}
-            name={who.name}
-            replying={session.speaking != null}
-            onInterrupt={room.interrupt}
-            onSend={(text) => {
-              const ok = room.send(text);
-              if (ok) add(text);
-              return ok;
-            }}
-            onLeave={() => setJoined(false)}
-          />
-        ) : (
-          <div className="flex shrink-0 items-center justify-between gap-4 border-t p-4">
-            <p className="text-muted-foreground text-sm">
-              You are watching. Join to type and to listen to replies.
-            </p>
-            <Button
-              size="sm"
-              onClick={() => {
-                // Audio may only start from a click; this is the click.
-                unlockAudio();
-                setJoined(true);
-              }}
-            >
-              Join as {who.name}
-            </Button>
-          </div>
-        ))}
+      {joinable && info.people > 1 && !inCall && (
+        <p className="text-muted-foreground shrink-0 border-t px-4 py-2 text-xs">
+          {info.people} people have this session open, so replies are spoken in the voice call only.{' '}
+          {info.voice.length ? 'Join it' : 'Start one'} to hear them; they still appear here as
+          text.
+        </p>
+      )}
+      {joinable && (
+        <Composer
+          state={room.state}
+          name={who.name}
+          replying={session.speaking != null}
+          onInterrupt={room.interrupt}
+          onSend={(text) => {
+            const ok = room.send(text);
+            if (ok) add(text);
+            return ok;
+          }}
+        />
+      )}
       {!live &&
         (session.host === 'web' ? (
           <div className="flex shrink-0 items-center justify-between gap-4 border-t p-4">
@@ -223,18 +232,15 @@ const Conversation = ({ session }: { session: Session }) => {
                 unlockAudio();
                 setReopen({ busy: true });
                 resumeSession(session.id).then(
-                  () => {
-                    // The join happens once the synced session shows as live.
-                    setJoined(true);
-                    setReopen({ busy: false });
-                  },
+                  // The room is entered once the synced session shows as live.
+                  () => setReopen({ busy: false }),
                   (e: unknown) =>
                     setReopen({ busy: false, error: e instanceof Error ? e.message : String(e) }),
                 );
               }}
             >
               {reopen.busy && <Spinner />}
-              Open again as {who.name}
+              Open again
             </Button>
           </div>
         ) : (

@@ -412,6 +412,10 @@ export const makeProjector = (options: ProjectorOptions) => {
         runtime.counters = { ...event.counters };
         runtimeDirty = true;
         break;
+      case 'models':
+        runtime.model = `speaker ${event.speaker} · worker ${event.worker}`;
+        runtimeDirty = true;
+        break;
       case 'fs':
         runtime.fsVersion++;
         runtimeDirty = true;

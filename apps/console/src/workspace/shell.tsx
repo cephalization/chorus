@@ -12,6 +12,7 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/componen
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { useWide } from '@/hooks/use-wide';
+import { appPath, at } from '@/lib/base';
 import { ActivityBar } from './activity-bar.tsx';
 import { TabContent, TabLabel } from './content.tsx';
 import { Side } from './side.tsx';
@@ -89,7 +90,7 @@ export const Shell = () => {
     setFocus({ tabId: tab?.id, sessionId, open });
     if (tab) {
       const path = pathOf(tab.data);
-      if (path !== location.pathname) history.replaceState(null, '', path);
+      if (path !== appPath(location.pathname)) history.replaceState(null, '', at(path));
     }
   }, []);
 
@@ -142,7 +143,7 @@ export const Shell = () => {
   useEffect(() => {
     // The address the console was loaded at names a tab: open it. The overview is not forced
     // open, so closing it lasts.
-    const pane = paneOfPath(location.pathname);
+    const pane = paneOfPath(appPath(location.pathname));
     if (pane && pane.kind !== 'overview') actions.open(pane);
     else sync();
   }, [wide]);

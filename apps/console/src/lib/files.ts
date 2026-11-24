@@ -4,6 +4,7 @@
  */
 import { useEffect, useState } from 'react';
 import { useRuntime } from '@/zero/hooks';
+import { at } from './base.ts';
 
 /** A `collapsed` entry is a directory whose contents were not listed; its path ends in a slash. */
 export type FileInfo = { path: string; size: number; mtime: number; collapsed?: true };
@@ -20,7 +21,7 @@ const answer = async <A>(res: Response): Promise<A> => {
   return (await res.json()) as A;
 };
 
-const url = (path: string) => `/api/file?path=${encodeURIComponent(path)}`;
+const url = (path: string) => at(`/api/file?path=${encodeURIComponent(path)}`);
 
 export const readFile = (path: string) => fetch(url(path)).then(answer<FileContent>);
 
@@ -32,7 +33,7 @@ export const deleteFile = (path: string) =>
 
 /** What is inside a directory that the listing shows closed. */
 export const listUnder = (directory: string) =>
-  fetch(`/api/files?under=${encodeURIComponent(directory)}`).then(answer<FileInfo[]>);
+  fetch(at(`/api/files?under=${encodeURIComponent(directory)}`)).then(answer<FileInfo[]>);
 
 /** `folder/name` with the slashes a person may or may not have typed. */
 export const joinPath = (folder: string, name: string) =>
@@ -45,7 +46,7 @@ export const useFiles = () => {
   const [files, setFiles] = useState<FileInfo[]>();
   useEffect(() => {
     let stale = false;
-    fetch('/api/files')
+    fetch(at('/api/files'))
       .then(answer<FileInfo[]>)
       .then((next) => !stale && setFiles(next))
       .catch(() => !stale && setFiles((current) => current ?? []));

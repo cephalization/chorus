@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# The operations console: the built React app and a small Node server that also answers the
+# The console: the built React app and a small Node server that signs people in, answers the
 # sync server's query requests and passes /api and /zero through. Build from the repository
 # root:  docker build -f apps/console/Dockerfile .
 
@@ -20,7 +20,7 @@ COPY --chown=vp:vp apps/console apps/console
 # Row and protocol types shared with the runtime.
 COPY --chown=vp:vp packages/ops/src packages/ops/src
 COPY --chown=vp:vp packages/host-web/src packages/host-web/src
-# The app, then the server as one file with its dependencies bundled in.
+# The app, then the server with its dependencies bundled in (no node_modules at run time).
 RUN cd apps/console && vp build && vp build --ssr server/index.ts --outDir build/server
 RUN cp "$(vp env which node | head -1)" /tmp/node
 
@@ -31,7 +31,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 \
   && rm -rf /var/lib/apt/lists/* && echo '{"type":"module"}' > package.json
 COPY --from=build /tmp/node /usr/local/bin/node
 COPY --from=build /app/apps/console/dist dist
-COPY --from=build /app/apps/console/build/server/index.js server.js
+# The server and the chunks it loads on demand.
+COPY --from=build /app/apps/console/build/server server
 USER nobody
 EXPOSE 3000
-CMD ["node", "server.js"]
+CMD ["node", "server/index.js"]

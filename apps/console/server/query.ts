@@ -1,7 +1,8 @@
 /**
  * The sync server's question, "what does this named query read?", answered from the same
- * definitions the browser uses. There is no login, so every query is public to whoever can
- * reach the console; the only thing enforced here is that nothing outside `queries` syncs.
+ * definitions the browser uses. Every signed-in person can run every query here; what is
+ * enforced is that nothing outside `queries` syncs. The sync connection itself is only opened
+ * for a signed-in browser (gateway.ts).
  */
 import { mustGetQuery } from '@rocicorp/zero';
 import { handleQueryRequest } from '@rocicorp/zero/server';

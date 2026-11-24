@@ -19,15 +19,6 @@ const hue = (id: string) => {
 };
 
 const Row = ({ line, agent }: { line: TranscriptLine; agent: string }) => {
-  if (line.kind === 'note') {
-    return (
-      <div className="text-muted-foreground flex items-center gap-3 px-4 py-2 text-xs">
-        <span className="bg-border h-px flex-1" />
-        {line.text} · {clock(line.t)}
-        <span className="bg-border h-px flex-1" />
-      </div>
-    );
-  }
   const said = line.kind === 'said';
   const turn = line.classifications.find((g) => g.classifier === 'turn') ?? line.classifications[0];
   return (

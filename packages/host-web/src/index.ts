@@ -8,10 +8,13 @@ import {
   type RoomContext,
   type SessionRef,
 } from '@teno/core';
-import { Config, Context, Effect, Layer, Option } from 'effect';
+import { Cause, Config, Context, Effect, Exit, Layer, Option, Queue, Scope, Stream } from 'effect';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { oggOpusDurationMs } from './ogg.ts';
 import {
+  FRAME_CLIP,
+  FRAME_PEER,
+  MAX_PACKET_BYTES,
   MAX_TEXT_LENGTH,
   type ClientMessage,
   type CreateSessionRequest,
@@ -24,7 +27,24 @@ export * from './protocol.ts';
 
 export const HOST = 'web';
 
-type Participant = { readonly name: string; readonly sockets: Set<WebSocket> };
+/** One caller's place in a room's voice call. */
+type Call = {
+  readonly socket: WebSocket;
+  readonly slot: number;
+  muted: boolean;
+  /** The utterance being spoken: packets go here until a pause ends it. */
+  utterance?: {
+    readonly packets: Queue.Queue<Uint8Array, Cause.Done>;
+    timer: ReturnType<typeof setTimeout>;
+  };
+};
+
+/** Someone with the session open: watching and typing (`sockets`), in its voice call, or both. */
+type Participant = {
+  readonly name: string;
+  readonly sockets: Set<WebSocket>;
+  call?: Call | undefined;
+};
 
 type Room = {
   readonly ref: SessionRef;
@@ -33,6 +53,9 @@ type Room = {
   queue: Promise<unknown>;
   playing: boolean;
   clips: number;
+  slots: number;
+  /** Lives as long as the room: work started by an utterance that should outlast it. */
+  readonly scope: Scope.Closeable;
   idle?: ReturnType<typeof setTimeout> | undefined;
 };
 
@@ -40,7 +63,45 @@ const send = (socket: WebSocket, message: ServerMessage) => {
   if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(message));
 };
 
-const sockets = (room: Room) => [...room.participants.values()].flatMap((p) => [...p.sockets]);
+const sockets = (room: Room) =>
+  [...room.participants.values()].flatMap((p) => [
+    ...p.sockets,
+    ...(p.call ? [p.call.socket] : []),
+  ]);
+
+const calls = (room: Room) =>
+  [...room.participants.values()].flatMap((p) => (p.call ? [p.call] : []));
+
+const framed = (kind: number, bytes: Uint8Array, slot?: number) => {
+  const head = slot === undefined ? 1 : 2;
+  const out = new Uint8Array(head + bytes.length);
+  out[0] = kind;
+  if (slot !== undefined) out[1] = slot;
+  out.set(bytes, head);
+  return out;
+};
+
+/**
+ * Where the agent's voice goes. With a voice call in progress, to the people in it. Otherwise
+ * to someone who is alone in the room, on the socket they watch with. With several people in
+ * the room and no call, to nobody: its words still reach everyone as text.
+ */
+const playTo = (room: Room, id: number, ms: number, ogg: Uint8Array) => {
+  const inCall = calls(room);
+  if (inCall.length) {
+    const frame = framed(FRAME_CLIP, ogg);
+    for (const { socket } of inCall) {
+      send(socket, { type: 'clip', id, ms });
+      if (socket.readyState === socket.OPEN) socket.send(frame, { binary: true });
+    }
+    return;
+  }
+  if (room.participants.size !== 1) return;
+  for (const socket of sockets(room)) {
+    send(socket, { type: 'clip', id, ms });
+    if (socket.readyState === socket.OPEN) socket.send(ogg, { binary: true });
+  }
+};
 
 const broadcast = (room: Room, message: ServerMessage) => {
   for (const socket of sockets(room)) send(socket, message);
@@ -52,9 +113,9 @@ export class WebRooms extends Context.Service<WebRooms, Map<string, Room>>()(
 ) {}
 
 /**
- * Playback into web sessions: each clip is sent to every browser in the room, and `play`
- * resolves after the clip's own duration, so pacing and interruption work as they do in a
- * voice channel. A session this host does not own goes to the `VoiceOutput` underneath, when
+ * Playback into web sessions: each clip is sent to whoever should hear it (see `playTo`), and
+ * `play` resolves after the clip's own duration whether or not anyone did, so pacing and
+ * interruption work as they do in a voice channel. A session this host does not own goes to the `VoiceOutput` underneath, when
  * there is one: `WebHost.output.pipe(Layer.provideMerge(DiscordHost.output))`.
  */
 const output = Layer.effectContext(
@@ -74,11 +135,7 @@ const output = Layer.effectContext(
               }
               return Effect.callback<void, VoiceOutputError>((resume) => {
                 const ms = oggOpusDurationMs(ogg);
-                const id = ++room.clips;
-                for (const socket of sockets(room)) {
-                  send(socket, { type: 'clip', id, ms });
-                  if (socket.readyState === socket.OPEN) socket.send(ogg, { binary: true });
-                }
+                playTo(room, ++room.clips, ms, ogg);
                 room.playing = true;
                 const timer = setTimeout(() => {
                   room.playing = false;
@@ -133,18 +190,25 @@ const clean = (value: unknown, max: number, fallback: string) =>
  * Sessions that people create and join from a browser, on WEB_HOST_PORT (off when unset). A
  * session ends when everyone has left it for a while, and can be opened again afterwards: it
  * keeps its id, so the conversation continues in the same transcript.
- * Today a participant types and listens; the socket is where microphone audio will go.
- * There is no authentication: keep the port on a private network, behind the console.
+ * Opening a session is being in its room: typing, and hearing the agent while alone there.
+ * Each room has one voice call, which anyone in the room can join: callers hear each other
+ * and the agent, and what they say is transcribed like speech on any other host.
+ * There is no authentication here: the console, which signs people in, is the only thing that
+ * should reach this port, and it says who each socket belongs to.
  */
 const server = Layer.effectDiscard(
   Effect.gen(function* () {
     const port = yield* Config.Int('WEB_HOST_PORT').pipe(Config.option);
     if (Option.isNone(port)) return;
     const idleMs = yield* Config.Int('WEB_SESSION_IDLE_MS').pipe(Config.withDefault(300_000));
+    /** A caller who sends nothing for this long has finished their utterance. */
+    const endSilenceMs = yield* Config.Int('VOICE_END_SILENCE_MS').pipe(Config.withDefault(700));
     const hooks = yield* Hooks;
     const records = yield* SessionRecords;
     const rooms = yield* WebRooms;
-    const run = Effect.runPromiseWith(yield* Effect.context<never>());
+    const services = yield* Effect.context<never>();
+    const run = Effect.runPromiseWith(services);
+    const fork = Effect.runForkWith(services);
 
     /** Run one hook for a room after the ones already queued; a failing hook is logged. */
     const enqueue = (
@@ -169,14 +233,34 @@ const server = Layer.effectDiscard(
         oneOnOne: room.participants.size === 1,
       }));
 
+    /** Tell every socket who is in the room and in its call. */
+    const announce = (room: Room) =>
+      broadcast(room, {
+        type: 'room',
+        people: room.participants.size,
+        voice: [...room.participants].flatMap(([id, p]) =>
+          p.call ? [{ id, name: p.name, slot: p.call.slot, muted: p.call.muted }] : [],
+        ),
+      });
+
+    const endUtterance = (call: Call) => {
+      const utterance = call.utterance;
+      if (!utterance) return;
+      call.utterance = undefined;
+      clearTimeout(utterance.timer);
+      Queue.endUnsafe(utterance.packets);
+    };
+
     const end = (room: Room, reason: 'left' | 'shutdown') => {
       if (!rooms.delete(room.ref.sessionId)) return room.queue;
       clearTimeout(room.idle);
+      for (const call of calls(room)) endUtterance(call);
       for (const socket of sockets(room)) {
         send(socket, { type: 'ended', reason });
         socket.close(1000, 'session ended');
       }
       room.participants.clear();
+      void run(Scope.close(room.scope, Exit.void));
       return enqueue(
         room,
         'session end',
@@ -199,6 +283,8 @@ const server = Layer.effectDiscard(
         queue: Promise.resolve(),
         playing: false,
         clips: 0,
+        slots: 0,
+        scope: Effect.runSync(Scope.make()),
       };
       rooms.set(ref.sessionId, room);
       void enqueue(
@@ -221,7 +307,8 @@ const server = Layer.effectDiscard(
       return rooms.get(sessionId) ?? open({ ...earlier, sessionId }, true);
     };
 
-    const join = (room: Room, participantId: string, name: string, socket: WebSocket) => {
+    /** The participant, announced to the hooks the first time one of their sockets opens. */
+    const arrive = (room: Room, participantId: string, name: string): Participant => {
       let participant = room.participants.get(participantId);
       if (!participant) {
         participant = { name, sockets: new Set() };
@@ -237,9 +324,34 @@ const server = Layer.effectDiscard(
           }),
         );
       }
-      participant.sockets.add(socket);
       watchIdle(room);
-      const present = participant;
+      return participant;
+    };
+
+    /** Called when one of a participant's sockets closes: they have left once none remain. */
+    const depart = (room: Room, participantId: string, participant: Participant) => {
+      if (room.participants.get(participantId) !== participant) return;
+      if (participant.sockets.size === 0 && !participant.call) {
+        room.participants.delete(participantId);
+        void enqueue(
+          room,
+          'participant leave',
+          hooks.onParticipantLeave?.({
+            ...room.ref,
+            participantId,
+            displayName: participant.name,
+            isPresent: Effect.succeed(false),
+          }),
+        );
+        watchIdle(room);
+      }
+      announce(room);
+    };
+
+    const join = (room: Room, participantId: string, name: string, socket: WebSocket) => {
+      const present = arrive(room, participantId, name);
+      present.sockets.add(socket);
+      announce(room);
 
       socket.on('message', (data, isBinary) => {
         if (isBinary) return;
@@ -273,19 +385,96 @@ const server = Layer.effectDiscard(
       });
       socket.on('close', () => {
         present.sockets.delete(socket);
-        if (present.sockets.size || room.participants.get(participantId) !== present) return;
-        room.participants.delete(participantId);
-        void enqueue(
-          room,
-          'participant leave',
-          hooks.onParticipantLeave?.({
-            ...room.ref,
-            participantId,
-            displayName: present.name,
-            isPresent: Effect.succeed(false),
-          }),
+        depart(room, participantId, present);
+      });
+      socket.on('error', () => socket.terminate());
+    };
+
+    /** One microphone packet: passed to the other callers, and added to the utterance. */
+    const onPacket = (
+      room: Room,
+      participantId: string,
+      present: Participant,
+      call: Call,
+      packet: Uint8Array,
+    ) => {
+      if (call.muted || packet.length === 0 || packet.length > MAX_PACKET_BYTES) return;
+      const frame = framed(FRAME_PEER, packet, call.slot);
+      for (const other of calls(room)) {
+        if (other !== call && other.socket.readyState === other.socket.OPEN) {
+          other.socket.send(frame, { binary: true });
+        }
+      }
+      let utterance = call.utterance;
+      if (!utterance) {
+        const packets = Effect.runSync(Queue.unbounded<Uint8Array, Cause.Done>());
+        utterance = call.utterance = { packets, timer: undefined as never };
+        // Not queued behind the room's other hooks: an utterance lasts as long as it is spoken.
+        fork(
+          hooks
+            .onVoiceStream({
+              ...room.ref,
+              context: context(room),
+              scope: room.scope,
+              leave: Effect.sync(() => void end(room, 'left')),
+              speakerId: participantId,
+              speakerName: present.name,
+              packets: Stream.fromQueue(packets),
+              format: { codec: 'opus', container: 'raw-packets', clockRate: 48000 },
+            })
+            .pipe(
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause)
+                  ? Effect.void
+                  : Effect.logWarning('web host voice stream failed', cause),
+              ),
+            ),
         );
-        watchIdle(room);
+      }
+      Queue.offerUnsafe(utterance.packets, packet);
+      clearTimeout(utterance.timer);
+      utterance.timer = setTimeout(() => endUtterance(call), endSilenceMs);
+    };
+
+    /** Put a participant in the room's voice call. A second call from them replaces the first. */
+    const joinCall = (room: Room, participantId: string, name: string, socket: WebSocket) => {
+      const present = arrive(room, participantId, name);
+      const earlier = present.call;
+      if (earlier) {
+        endUtterance(earlier);
+        earlier.socket.close(4000, 'joined from somewhere else');
+      }
+      const call: Call = { socket, slot: room.slots++ % 256, muted: false };
+      present.call = call;
+      announce(room);
+
+      socket.on('message', (data, isBinary) => {
+        if (isBinary) {
+          // Copied: the socket reuses the buffer it hands over.
+          return onPacket(room, participantId, present, call, new Uint8Array(data as Buffer));
+        }
+        let message: ClientMessage;
+        try {
+          message = JSON.parse((data as Buffer).toString('utf8')) as ClientMessage;
+        } catch {
+          return;
+        }
+        if (message.type === 'mute') {
+          call.muted = message.muted === true;
+          if (call.muted) endUtterance(call);
+          announce(room);
+        } else if (message.type === 'interrupt') {
+          void enqueue(
+            room,
+            'interrupt',
+            hooks.onInterrupt?.({ ...room.ref, participantId, displayName: present.name }),
+          );
+        }
+      });
+      socket.on('close', () => {
+        endUtterance(call);
+        if (present.call === call) present.call = undefined;
+        depart(room, participantId, present);
       });
       socket.on('error', () => socket.terminate());
     };
@@ -337,7 +526,7 @@ const server = Layer.effectDiscard(
     });
     http.on('upgrade', (req, socket, head) => {
       const url = new URL(req.url ?? '/', 'http://web');
-      const match = /^\/api\/web\/sessions\/([^/]+)\/socket$/.exec(url.pathname);
+      const match = /^\/api\/web\/sessions\/([^/]+)\/(socket|voice)$/.exec(url.pathname);
       const room = match ? rooms.get(match[1]!) : undefined;
       const participantId = clean(url.searchParams.get('participant'), 80, '');
       if (!room || !participantId) {
@@ -345,7 +534,9 @@ const server = Layer.effectDiscard(
         return;
       }
       const name = clean(url.searchParams.get('name'), 40, 'Guest');
-      wss.handleUpgrade(req, socket, head, (ws) => join(room, participantId, name, ws));
+      wss.handleUpgrade(req, socket, head, (ws) =>
+        (match![2] === 'voice' ? joinCall : join)(room, participantId, name, ws),
+      );
     });
 
     yield* Effect.acquireRelease(
