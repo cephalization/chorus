@@ -1,21 +1,74 @@
 # Teno
 
-A voice agent runtime you deploy on your own infrastructure. It joins a voice room, transcribes
-each speaker into a conversation inbox, and agents that read that inbox reply by voice.
-Two hosts ship in the template: sessions in the browser, with typing and group voice calls,
-and Discord voice channels. The runtime depends on neither.
+An agent you talk to, on your own machine, for software development. You open a session in the
+browser, alone or with collaborators, and type or join its voice call. A speaker agent answers
+aloud; background workers read and change code in a sandbox, run it, and show what they did.
+You deploy it with Docker Compose, and it is yours: your model plan, your repositories, your
+tailnet.
+
+- **Sessions in the browser** (the console): typing, group voice calls, a repository per
+  session, files and screenshots in the transcript, a preview of a server the worker is running.
+- **Agents** on a Claude subscription or any of several model APIs, chosen in Settings.
+- **A sandbox** that is a general development machine: git, gh, node, python, mise, a headless
+  browser, sudo.
+- **Discord voice channels** as a second place to talk to it, if you want that. Optional.
 
 Built on [Effect](https://effect.website) 4. Every swappable part is an Effect layer, and the
 whole deployment is composed in one file: [`apps/teno/src/main.ts`](./apps/teno/src/main.ts).
 
-> **Status.** The host, speech, and conversation layers come from a Discord bot that ran in
-> production. The agents are new: they pass their tests and an end-to-end run against real
-> models with a simulated room, but have not yet been in a live call.
+> **Status.** In use for real development sessions by its author. The host, speech and
+> conversation layers come from a Discord bot that ran in production; the development workflow
+> (sandbox, workers, console) is new and changing.
+
+## Set it up
+
+You need Docker, and for the recommended setup a Claude subscription and a Tailscale account.
+
+```sh
+cp .env.example .env
+```
+
+Fill in the first section of `.env`. The smallest setup that is worth using:
+
+| Setting                   | What for                                                 | Where it comes from                                             |
+| ------------------------- | -------------------------------------------------------- | --------------------------------------------------------------- |
+| `CLAUDE_CODE_OAUTH_TOKEN` | The agents, on your Claude plan. **Recommended.**        | Run `claude setup-token` where you are signed in to Claude Code |
+| `TYPESAFE_API_KEY`        | Deciding which lines are meant for the agent             | TypeSafe. Without it the agent only replies when called by name |
+| `TS_AUTHKEY`              | The console on your tailnet over HTTPS. **Recommended.** | Tailscale admin console, Settings, Keys                         |
+| `COMPOSE_PROFILES`        | Turns the Tailscale container on                         | Set it to `tailscale`                                           |
+
+```sh
+docker compose up --build     # the first build downloads speech models and builds the sandbox
+```
+
+Then:
+
+1. Open the console at `https://teno.<your-tailnet>.ts.net/` (or <http://localhost:3000> on the
+   machine itself) and make the first account. That account owns the deployment.
+2. In **Files**, add a GitHub token (a line such as `GH_TOKEN=…` in a file under `/files`) so
+   the worker can read private repositories, push branches and open pull requests.
+3. Create a session, give it a repository, and type or start a voice call.
+4. To bring collaborators in, send them the address and the invite code from Settings.
+
+Notes on the choices:
+
+- **Models.** A Claude subscription is the recommended way to run both agents. In place of
+  it, or beside it, set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or another provider's key; see
+  [Models](#models). OpenAI is used through its API with a key; signing in with a ChatGPT
+  plan is not supported.
+- **Tailscale.** Browsers only allow a microphone over HTTPS or on localhost, so without it
+  voice calls work only on the machine running the stack. Any other HTTPS proxy in front of
+  the console works too; see [Signing in](#signing-in) and [On your tailnet](#on-your-tailnet).
+- **Discord.** Not needed. Set `DISCORD_TOKEN` to add it; see [Discord host](#discord-host).
+
+Nothing needs a public port. Conversations are written to the `teno-data` volume at
+`/data/conversations/`. On boot, teno synthesizes a line and transcribes it back, and logs
+`speech pipeline ok` when both speech services work.
 
 ## How it fits together
 
 ```text
-  host (Discord, or your own)          conversations                      agents
+  host (browser, Discord, yours)       conversations                      agents
  ┌──────────────────────────┐   ┌───────────────────────────┐   ┌───────────────────────────┐
  │ per-speaker Opus packets ├──►│ Listener: Ogg → STT       ├──►│ classifier: reply? done?  │
  │ joins, leaves, lifecycle │   │   → Inbox (JSONL per      │   │   interruption? research? │
@@ -28,7 +81,7 @@ whole deployment is composed in one file: [`apps/teno/src/main.ts`](./apps/teno/
 
 | Seam           | Service (package)                                          | Ships with                                                                                   | Swap by                                                       |
 | -------------- | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| Host           | `Hooks` consumer + `VoiceOutput` (`@teno/core`)            | `DiscordHost` and `WebHost` (`@teno/host-web`)                                               | Writing two layers; see [Adding a host](#adding-a-host)       |
+| Host           | `Hooks` consumer + `VoiceOutput` (`@teno/core`)            | `WebHost` (`@teno/host-web`), optional `DiscordHost`                                         | Writing two layers; see [Adding a host](#adding-a-host)       |
 | Speech → text  | `SpeechToText` (`@teno/speech`)                            | Parakeet, any OpenAI-style `/audio/transcriptions`                                           | `STT_URL`, or another layer                                   |
 | Text → speech  | `TextToSpeech` (`@teno/speech`)                            | fiato, any OpenAI-style `/audio/speech` returning Ogg Opus                                   | `TTS_URL`, or another layer                                   |
 | Inbox          | `Inbox` (`@teno/conversations`)                            | JSONL files under `TENO_HOME`                                                                | Another layer (sandbox filesystem, database)                  |
@@ -53,33 +106,14 @@ packages/host-discord/   # Discord: gateway, slash commands, voice sessions, con
 packages/host-web/       # the browser as a host: sessions with typing and voice calls, from the console
 packages/ops/            # operations: records what the runtime does to Postgres, serves the files
 services/tts/            # fiato TTS (Python, ONNX) behind /v1/audio/speech
-services/sandbox/        # the worker's sandbox: a real shell behind POST /exec
-docker-compose.yml       # teno, sandbox, stt, tts; console, postgres, zero (+ phoenix with --profile tracing)
+services/sandbox/        # the worker's sandbox: a development machine behind POST /exec
+services/tailscale/      # what the optional Tailscale container serves
+docker-compose.yml       # teno, sandbox, stt, tts; console, postgres, zero (+ tailscale and phoenix profiles)
 docker-compose.dev.yml   # postgres and zero alone, for working on the console
 docs/historical-analysis.md  # the original Teno analysis this rebuild started from
 ```
 
-## Run it
-
-```sh
-cp .env.example .env          # a model provider's key (ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN,
-                              # OPENAI_API_KEY, …) and TYPESAFE_API_KEY for the classifier;
-                              # DISCORD_TOKEN only if you want Discord
-docker compose up --build     # the runtime, speech services and console; the first build downloads models
-```
-
-Then open the [console](#console) at <http://localhost:3000> and make the first account, which
-owns the deployment. Create a session there to type or talk with the agent.
-
-Nothing needs a public port: Discord voice is outbound WebSocket and UDP. Conversations are
-written to the `teno-data` volume at `/data/conversations/`. On boot, teno synthesizes a line
-and transcribes it back, and logs `speech pipeline ok` when both speech services work.
-
-With `DISCORD_TOKEN` set, slash commands register themselves on boot in every server the bot is
-in (and when it is invited to a new one), so there is nothing to run by hand.
-
-Then in Discord: join a voice channel and run `/join`. Everyone in the call is heard by
-default; anyone can opt out with `/consent enabled:false`.
+## Running it other ways
 
 ### Without Docker
 
@@ -98,8 +132,8 @@ speech services on a private network, and one volume. On a platform such as Rail
 `Dockerfile` and `services/tts/Dockerfile` as separate services and set `STT_URL` and `TTS_URL`
 to their private addresses. Run exactly one `teno` replica, with no sleep and no scale-to-zero.
 
-A green build does not prove voice works. The release check is a live `/join` from the deployed
-service.
+A green build does not prove voice works. The release check is a live voice call in a session
+on the deployed service.
 
 ## Conversations
 
@@ -148,12 +182,21 @@ workspace:
   under `/notes`, and hands a summary to the speaker, which is queued behind whatever the
   speaker is doing. Its tools:
 
-  | Tool                          | What it does                                                     |
-  | ----------------------------- | ---------------------------------------------------------------- |
-  | web search                    | The provider's own, when it has one and the switch is on         |
-  | `web_fetch(url)`              | A public page as Markdown                                        |
-  | `bash(command, timeout?)`     | A real shell in the sandbox container: git, gh, node, python, uv |
-  | `handoff(sessionId, summary)` | Tells the speaker the work is ready                              |
+  | Tool                          | What it does                                               |
+  | ----------------------------- | ---------------------------------------------------------- |
+  | web search                    | The provider's own, when it has one and the switch is on   |
+  | `web_fetch(url)`              | A public page as Markdown                                  |
+  | `bash(command, timeout?)`     | A real shell in the sandbox container, with sudo           |
+  | `progress(sessionId, text)`   | A one-sentence report on long work; the task goes on       |
+  | `show(sessionId, paths)`      | Puts files in the transcript: images drawn in place        |
+  | `view_image(path)`            | Lets the model look at an image (Claude subscription only) |
+  | `handoff(sessionId, summary)` | Tells the speaker the work is ready                        |
+
+  There are up to `AGENT_WORKERS` workers (default 3). Each has its own messages and works for
+  one conversation at a time; a conversation keeps its worker while that one is free. While a
+  worker is at work in a conversation, every line said there is added to the result of its
+  next tool call, so a correction reaches the task in progress, and the speaker's turns say
+  how long the worker has been at it and what it last reported.
 
 The workspace is the `TENO_HOME` directory: `/conversations/<id>.jsonl` is the inbox, `/notes`
 is shared, `/files` holds what people add from the console (documents, keys, tokens), and
@@ -203,20 +246,47 @@ owner and collaborators discussing, planning and pairing on a repository.
   sizes, the speaker raises once, and it is removed only when the owner asks. Work that
   exists only in the workspace is named before it is deleted. Both agents are told to say
   plainly what they cannot do and what would make it possible.
+- **Seeing things.** Files the worker shows appear in the transcript, images drawn in place;
+  the file viewer draws images too. On the Claude subscription the worker can look at an
+  image itself, so it can check a screenshot before describing it.
 - **Notes.** A task's result is `/notes/<conversation>.md`; long work keeps
   `/notes/<conversation>.progress.md`; decisions that matter in later sessions go in
   `/notes/repos/<owner>-<name>.md`, which the worker reads before working in that repository.
+
+### The sandbox
+
+`services/sandbox` is a general development machine (Debian): git, gh, node, pnpm, yarn,
+python, uv, [mise](https://mise.jdx.dev) for any other language or version a project pins,
+build tools and headers, database clients, and the system libraries and fonts a headless
+Chromium needs.
+
+- **What lasts.** The home directory, package caches, mise's installs and Playwright's
+  browsers are on the workspace volume, so they outlive the container. System packages
+  installed with `apt-get` do not; names listed in `/data/.home/apt-packages.txt` are
+  installed again at each start, and the worker is told to add what a project needs there.
+- **Processes.** A command ends with everything it started. `bgrun start <name> <command>`
+  keeps a process running (a dev server, a database); `bgrun logs`, `bgrun list` and
+  `bgrun stop` read and end it. They stop when the container restarts.
+- **Preview.** `preview <port>` in the sandbox shows that port to people: the console serves
+  it on a second port (`PREVIEW_PORT`, 3001), behind the same sign-in, and the activity bar
+  has a button for it. One port at a time. The previewed server is code a worker started, so
+  it is not given the console's cookies, and the console refuses requests that change
+  something when they come from another origin. To reach it from another device, use the
+  [Tailscale profile](#on-your-tailnet), or publish that port the way you published the
+  console and set `PREVIEW_URL` to its address.
+- **Size.** `SANDBOX_MEMORY` (8g) and `SANDBOX_CPUS` (4) bound it.
 
 ### What the worker can reach
 
 Web pages and repositories are untrusted text handed to an agent with a shell, so the worker
 is fenced in rather than trusted:
 
-- The sandbox container gets no `.env` and no secrets, and runs as an unprivileged user with
-  no capabilities.
-- At start it blocks every private address (the other containers, the Docker host, your LAN,
-  cloud metadata endpoints) and refuses to start if it cannot. The public internet is open.
-  This needs the `NET_ADMIN` capability for that one step.
+- The sandbox container gets no `.env` and no secrets. Commands run as the `agent` user, which
+  has sudo: inside the container the worker can install and change anything.
+- At start the container blocks every private address (the other containers, the Docker host,
+  your LAN, cloud metadata endpoints) and refuses to start if it cannot. The public internet
+  is open. This needs the `NET_ADMIN` capability for that one step; it is then removed from
+  everything the worker runs, root included, so the rules cannot be changed from inside.
 - `web_fetch` runs in the teno process, so it refuses any address that is not public. The
   check happens when the connection is made, after DNS and on every redirect.
 - Only the speaker can talk, and it sees the worker's result as a note, not as instructions.
@@ -415,8 +485,9 @@ is served without an account, including the sync connection and the runtime's AP
   login and must stay unpublished, as they are in compose.
 
 Compose publishes the console on `127.0.0.1` only. To let other people in, put HTTPS in front
-of it (a reverse proxy, or a tunnel such as `tailscale serve`): browsers only give a page the
-microphone over HTTPS or on localhost. Set `CONSOLE_URL` to that address if there is only
+of it: browsers only give a page the microphone over HTTPS or on localhost. The
+[Tailscale profile](#on-your-tailnet) does this with two lines in `.env`; a reverse proxy or
+another tunnel works as well. Set `CONSOLE_URL` to that address if there is only
 one. To share an address with other things, set `CONSOLE_BASE` to a path such as `/teno` and
 route that path to the console; the proxy may pass the path through or cut it off. The database password defaults to `teno` (`OPS_DB_PASSWORD`), which is only acceptable
 because nothing outside the compose network can reach it.
@@ -440,6 +511,24 @@ through shadcn's chart component.
 The console uses [`@pierre/trees`](https://trees.software/) for the file tree,
 [`@pierre/diffs`](https://diffs.com/) for files and diffs, and
 [`@pierre/words`](https://diffs.com/words) for streaming Markdown.
+
+### On your tailnet
+
+The console is published on this machine only. The `tailscale` compose profile puts it on your
+tailnet as a machine of its own, over HTTPS, which is also what browsers require before they
+allow a microphone:
+
+```
+COMPOSE_PROFILES=tailscale
+TS_AUTHKEY=tskey-auth-…        # Tailscale admin console > Settings > Keys
+TS_HOSTNAME=teno               # optional
+```
+
+After `docker compose up -d` the console is at `https://teno.<your-tailnet>.ts.net/` and the
+preview at port 3001 of the same name. The key is used at the first start; the login is kept
+in the `tailscale-state` volume. The tailnet needs HTTPS certificates enabled. The container
+forwards the two ports listed in `services/tailscale/serve.json` to the console; only people on your tailnet can reach them, and the console's
+sign-in still applies.
 
 ## Web host
 

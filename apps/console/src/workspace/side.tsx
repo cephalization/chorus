@@ -136,7 +136,7 @@ const SessionsSide = () => {
           className="flex-1"
         >
           {result.type === 'complete' &&
-            'A session starts when the agent joins a voice channel, or when you create one here.'}
+            'Create a session to type or talk with the agent. With Discord set up, one also starts when the agent joins a voice channel.'}
         </Blank>
       )}
     </Frame>

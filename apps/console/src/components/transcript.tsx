@@ -1,12 +1,15 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { AudioLines, ChevronRight, Keyboard } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { AudioLines, ChevronRight, FileText, Images, Keyboard } from 'lucide-react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { DecisionBadge, ToneBadge } from '@/components/status';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
+import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { VerdictBars } from '@/components/verdict';
 import { clock, initials, ms } from '@/lib/format';
+import { isImage, rawUrl } from '@/lib/files';
 import { cn } from '@/lib/utils';
+import { useWorkspace } from '@/workspace/store';
 import type { Classification, Line } from '@/zero/schema';
 
 export type TranscriptLine = Line & { readonly classifications: ReadonlyArray<Classification> };
@@ -18,7 +21,77 @@ const hue = (id: string) => {
   return HUES[h % HUES.length]!;
 };
 
+/** Files an agent showed: pictures drawn in place, anything else as a link. Each opens its file. */
+const Shown = ({ line, agent }: { line: TranscriptLine; agent: string }) => {
+  const { open } = useWorkspace();
+  const shown = useMemo(() => {
+    try {
+      const parsed = JSON.parse(line.text) as { paths?: unknown; caption?: unknown };
+      return {
+        paths: Array.isArray(parsed.paths) ? parsed.paths.filter((p) => typeof p === 'string') : [],
+        caption: typeof parsed.caption === 'string' ? parsed.caption : undefined,
+      };
+    } catch {
+      return { paths: [] as string[], caption: undefined };
+    }
+  }, [line.text]);
+  const name = (path: string) => path.split('/').pop() ?? path;
+  return (
+    <div className="flex gap-3 px-4 py-2">
+      <Avatar className="size-7">
+        <AvatarFallback className="bg-primary/15 text-primary text-xs">
+          <Images className="size-3.5" />
+        </AvatarFallback>
+      </Avatar>
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="text-primary text-sm font-medium">{agent}</span>
+          <span className="text-muted-foreground font-mono text-xs tabular-nums">
+            {clock(line.t)}
+          </span>
+        </div>
+        {shown.caption && <p className="text-sm leading-relaxed wrap-anywhere">{shown.caption}</p>}
+        <div className="mt-2 grid grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] gap-2">
+          {shown.paths.map((path) =>
+            isImage(path) ? (
+              <button
+                key={path}
+                type="button"
+                title={`Open /${path}`}
+                onClick={() => open({ kind: 'file', path })}
+                className="bg-muted/40 hover:border-ring focus-visible:ring-ring/50 overflow-hidden rounded-md border text-left outline-none focus-visible:ring-[3px]"
+              >
+                <img
+                  src={rawUrl(path)}
+                  alt={name(path)}
+                  loading="lazy"
+                  className="aspect-video w-full object-contain"
+                />
+                <span className="text-muted-foreground block truncate border-t px-2 py-1 font-mono text-xs">
+                  {name(path)}
+                </span>
+              </button>
+            ) : (
+              <Button
+                key={path}
+                variant="outline"
+                size="sm"
+                className="justify-start font-mono text-xs"
+                onClick={() => open({ kind: 'file', path })}
+              >
+                <FileText />
+                <span className="truncate">{name(path)}</span>
+              </Button>
+            ),
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
 const Row = ({ line, agent }: { line: TranscriptLine; agent: string }) => {
+  if (line.kind === 'files') return <Shown line={line} agent={agent} />;
   const said = line.kind === 'said';
   const turn = line.classifications.find((g) => g.classifier === 'turn') ?? line.classifications[0];
   return (

@@ -196,6 +196,9 @@ export const makeProjector = (options: ProjectorOptions) => {
         s.startedAt = e.t;
         count('sessions');
         break;
+      case 'shown':
+        line(live, e.t, 'files', JSON.stringify({ paths: e.paths, caption: e.caption }));
+        break;
       case 'repo':
         s.repo = e.repo;
         line(

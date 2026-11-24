@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { Speaker, type SayResult } from '@teno/conversations';
 import { Activity, type VoiceOutputError } from '@teno/core';
 import type { UpstreamError } from '@teno/speech';
@@ -19,10 +20,13 @@ import {
   type ClaudeCodePart,
   type ClaudeCodeSession,
   type ClaudeCodeTool,
+  type ToolResult,
+  imageResult,
+  readToolResult,
 } from './claude-code.ts';
 import { stringFields } from './json-fields.ts';
 import { AgentModels, type AgentRole, type Engine } from './models.ts';
-import { Sandbox, WorkerSandbox } from './sandbox.ts';
+import { Sandbox, WorkerSandbox, workspaceFile } from './sandbox.ts';
 import { SpeakerTools, WorkerTools } from './tools.ts';
 import { WebFetch } from './web.ts';
 
@@ -186,18 +190,21 @@ const makeLoop = Effect.fnUntraced(function* (options: AgentOptions, tools: Tool
         Effect.flatMap(Stream.runLast),
         Effect.map((last) =>
           Option.match(last, {
-            onNone: () => ({ text: '(no output)', failed: false }),
-            onSome: (r) => ({
-              text:
+            onNone: (): ToolResult => ({ text: '(no output)', failed: false }),
+            onSome: (r) =>
+              readToolResult(
                 typeof r.encodedResult === 'string'
                   ? r.encodedResult
                   : JSON.stringify(r.encodedResult),
-              failed: r.isFailure,
-            }),
+                r.isFailure,
+              ),
           }),
         ),
         Effect.catchCause((cause) =>
-          Effect.succeed({ text: `The tool failed: ${String(Cause.squash(cause))}`, failed: true }),
+          Effect.succeed<ToolResult>({
+            text: `The tool failed: ${String(Cause.squash(cause))}`,
+            failed: true,
+          }),
         ),
       ),
     );
@@ -295,11 +302,7 @@ const makeLoop = Effect.fnUntraced(function* (options: AgentOptions, tools: Tool
         ),
       ),
     );
-  let calls: (
-    name: string,
-    params: unknown,
-    id: string,
-  ) => Promise<{ readonly text: string; readonly failed: boolean }> = callTool;
+  let calls: (name: string, params: unknown, id: string) => Promise<ToolResult> = callTool;
 
   const run = (
     message: string,
@@ -538,32 +541,98 @@ const unfinished = (task: string) =>
     `The task: ${task}`,
   ].join('\n');
 
-/** The background worker: no voice, a shell, and a way to hand results to the speaker. */
+const IMAGE_TYPES: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+};
+const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+
+/** A worker: an agent that can also be given a line while it is in the middle of a turn. */
+export type WorkerAgent = Omit<Agent, 'runTurn'> & {
+  /**
+   * Something for the worker to read now. It is added to the result of the next tool it runs,
+   * so it arrives in the middle of a task without ending it. `wantsWork` marks a line that
+   * asks for something, as opposed to one that only adds context.
+   */
+  readonly tell: (line: string, wantsWork: boolean) => void;
+  /**
+   * Give the worker one turn. The result is the lines that asked for work and arrived too late
+   * to be read in it.
+   */
+  readonly runTurn: (message: string) => Effect.Effect<ReadonlyArray<string>>;
+};
+
+/** The background worker: no voice, a shell, and ways to report to the speaker and the room. */
 export const makeWorkerAgent = Effect.fnUntraced(function* (
   options: AgentOptions & {
+    /** The workspace directory, as this process sees it. */
+    readonly home: string;
     readonly handoff: (sessionId: string, summary: string, notePath: string) => Effect.Effect<void>;
+    readonly progress: (sessionId: string, text: string) => Effect.Effect<void>;
+    /** Show files in a conversation. Fails with the reason when they cannot be shown. */
+    readonly show: (
+      sessionId: string,
+      paths: ReadonlyArray<string>,
+      caption: string | undefined,
+    ) => Effect.Effect<string>;
   },
 ) {
   const sandbox = yield* WorkerSandbox;
   const web = yield* WebFetch;
+  const models = yield* AgentModels;
+  const told: Array<{ readonly line: string; readonly wantsWork: boolean }> = [];
+  /** Add what the worker has been told since its last tool call to this tool's result. */
+  const withNews = <E, R>(result: Effect.Effect<string, E, R>) =>
+    Effect.map(result, (text) => {
+      if (told.length === 0) return text;
+      const lines = told.splice(0).map((t) => t.line);
+      return `${text}\n\n(Said in the conversation while you were working. Take it into account now; it does not end your task.)\n${lines.join('\n')}`;
+    });
+  const viewImage = (path: string) =>
+    Effect.gen(function* () {
+      const engine = yield* models.engine(options.role);
+      if (engine.kind !== 'claude-code') {
+        return 'Images cannot be shown to you on this model connection. Describe the page from what you can read out of it (text, element sizes and positions), and say that you did not look at the picture.';
+      }
+      const type = IMAGE_TYPES[path.split('.').pop()?.toLowerCase() ?? ''];
+      if (!type) return 'Not an image this tool reads: png, jpeg, gif or webp only.';
+      const full = yield* Effect.promise(() => workspaceFile(options.home, path));
+      if (!full) return `No such file in the workspace: ${path}`;
+      const bytes = yield* Effect.promise(() => readFile(full).catch(() => undefined));
+      if (!bytes) return `Could not read ${path}.`;
+      if (bytes.length > MAX_IMAGE_BYTES) {
+        return `That image is ${Math.round(bytes.length / 1024)} KB; the limit is 4096 KB. Make a smaller copy and view that.`;
+      }
+      return imageResult(type, bytes.toString('base64'), `The image at ${path}:`);
+    });
   const loop = yield* makeLoop(
     options,
     withHandlers(WorkerTools, {
-      bash: shell(sandbox),
+      bash: (params) => withNews(shell(sandbox)(params)),
       web_fetch: ({ url }) =>
-        web.fetch(url).pipe(
-          Effect.map(
-            (page) =>
-              `${UNTRUSTED}\n\nURL: ${page.url}\n\n${page.text}${page.truncated ? '\n\n(The page continues; this is the first part.)' : ''}`,
+        withNews(
+          web.fetch(url).pipe(
+            Effect.map(
+              (page) =>
+                `${UNTRUSTED}\n\nURL: ${page.url}\n\n${page.text}${page.truncated ? '\n\n(The page continues; this is the first part.)' : ''}`,
+            ),
+            Effect.catch((error) => Effect.succeed(`Could not fetch ${url}: ${error.reason}`)),
           ),
-          Effect.catch((error) => Effect.succeed(`Could not fetch ${url}: ${error.reason}`)),
         ),
+      progress: ({ sessionId, text }) =>
+        withNews(Effect.as(options.progress(sessionId, text), 'The speaker has been told.')),
+      show: ({ sessionId, paths, caption }) => withNews(options.show(sessionId, paths, caption)),
+      view_image: ({ path }) => viewImage(path),
       handoff: ({ sessionId, summary, notePath }) =>
         Effect.as(options.handoff(sessionId, summary, notePath), 'The speaker has been told.'),
     }),
   );
   return {
     name: options.name,
+    tell: (line, wantsWork) => void told.push({ line, wantsWork }),
     // One round is at most `maxSteps` model calls, which a long task outlasts. The task is not
     // over until the worker hands off, so a round that ends without one is followed by
     // another. Two rounds in a row with no tool call at all mean the model has stopped
@@ -585,6 +654,11 @@ export const makeWorkerAgent = Effect.fnUntraced(function* (
           yield* loop.run(unfinished(message), watch);
           idleRounds = calls === 0 ? idleRounds + 1 : 0;
         }
-      }),
-  } satisfies Agent;
+        // Lines that came after the last tool call were never read.
+        return told
+          .splice(0)
+          .filter((t) => t.wantsWork)
+          .map((t) => t.line);
+      }).pipe(Effect.onInterrupt(() => Effect.sync(() => void told.splice(0)))),
+  } satisfies WorkerAgent;
 });

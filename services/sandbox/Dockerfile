@@ -1,35 +1,66 @@
-# The worker's sandbox: a real shell with the usual tools, the shared workspace, and the
-# internet. It holds no secrets, and nothing in it is trusted by the runtime.
+# The worker's sandbox: a general development machine with the shared workspace and the
+# internet. It holds no secrets, and nothing in it is trusted by the runtime. Commands run as
+# the `agent` user, which has sudo; what the container can reach is limited from outside it
+# (see entrypoint.sh), not by what the user inside may do.
 FROM node:26-bookworm-slim
 
+# What most projects need before their own toolchain: compilers and headers, version control,
+# the usual command-line tools, database clients, and fonts for a headless browser.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    bash build-essential ca-certificates curl file gh git iptables jq less openssh-client \
-    procps python3 python3-pip python3-venv ripgrep tini unzip util-linux zip \
-  && rm -rf /var/lib/apt/lists/*
+    bash build-essential ca-certificates cmake curl dnsutils fd-find file fontconfig \
+    fonts-dejavu-core fonts-liberation fonts-noto-color-emoji gh git git-lfs gnupg iproute2 \
+    iptables jq less libbz2-dev libffi-dev liblzma-dev libreadline-dev libsqlite3-dev libssl-dev \
+    lsof netcat-openbsd openssh-client patch pkg-config postgresql-client procps psmisc python3 \
+    python3-dev python3-pip python3-venv ripgrep rsync sqlite3 sudo tini tree unzip util-linux \
+    vim-tiny wget xz-utils zip zlib1g-dev zstd \
+  && ln -s /usr/bin/fdfind /usr/local/bin/fd \
+  # The system libraries a headless Chromium needs. The browser itself is downloaded by
+  # whichever Playwright version a project uses, into the cache on the volume.
+  && npx -y playwright@latest install-deps chromium \
+  && npm install -g pnpm yarn \
+  && npm cache clean --force \
+  && rm -rf /var/lib/apt/lists/* /root/.npm
+
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
+# mise installs whatever version of a language or tool a project asks for (node, python, go,
+# rust, java, …), into the volume, so an install outlives the container.
+RUN curl -fsSL https://mise.run | MISE_INSTALL_PATH=/usr/local/bin/mise sh
 
 # The same paths the speaker's in-process shell sees: /conversations, /notes and /files are the
-# shared volume, and /work is where repositories and scratch files go.
-RUN mkdir -p /data /home/agent /opt/sandbox \
+# shared volume, and /work is where repositories and scratch files go. Commands run as uid
+# 65534, the owner of the shared volume, here named `agent` and allowed to become root.
+RUN mkdir -p /data /opt/sandbox \
   && ln -s /data/conversations /conversations \
   && ln -s /data/notes /notes \
   && ln -s /data/files /files \
   && ln -s /data/work /work \
-  && chown 65534:65534 /home/agent
-# Package caches and stores sit in one hidden directory of the volume: on the same filesystem
-# as the checkouts (so pnpm can hard-link) and out of the way of what people browse.
-ENV HOME=/home/agent \
-    NPM_CONFIG_PREFIX=/home/agent/.npm-global \
-    PATH=/home/agent/.npm-global/bin:/home/agent/.local/bin:$PATH \
-    GIT_TERMINAL_PROMPT=0 \
-    CI=1 \
+  && usermod -l agent -d /data/.home -s /bin/bash nobody \
+  && echo 'agent ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/agent \
+  && chmod 0440 /etc/sudoers.d/agent
+
+# The home directory, caches, package stores and mise's installs sit in hidden directories of
+# the volume: they outlive the container, are on the same filesystem as the checkouts (so pnpm
+# can hard-link), and are out of the way of what people browse.
+ENV HOME=/data/.home \
     XDG_CACHE_HOME=/data/.cache \
+    NPM_CONFIG_PREFIX=/data/.home/.npm-global \
     npm_config_cache=/data/.cache/npm \
-    npm_config_store_dir=/data/.cache/pnpm-store
+    npm_config_store_dir=/data/.cache/pnpm-store \
+    PLAYWRIGHT_BROWSERS_PATH=/data/.cache/ms-playwright \
+    MISE_DATA_DIR=/data/.home/.local/share/mise \
+    MISE_CONFIG_DIR=/data/.home/.config/mise \
+    MISE_CACHE_DIR=/data/.cache/mise \
+    MISE_YES=1 \
+    MISE_TRUSTED_CONFIG_PATHS=/data/work:/work \
+    PATH=/data/.home/.local/share/mise/shims:/data/.home/.npm-global/bin:/data/.home/.local/bin:$PATH \
+    GIT_TERMINAL_PROMPT=0 \
+    DEBIAN_FRONTEND=noninteractive \
+    CI=1
 
 COPY server.mjs entrypoint.sh /opt/sandbox/
+COPY bin/ /usr/local/bin/
 VOLUME /data
-EXPOSE 8070
+EXPOSE 8070 8071
 HEALTHCHECK --interval=15s --timeout=3s --start-period=5s \
   CMD node -e "fetch('http://127.0.0.1:8070/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
 ENTRYPOINT ["/opt/sandbox/entrypoint.sh"]

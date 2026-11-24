@@ -49,6 +49,9 @@ const gateway = await makeGateway({
   ops: new URL(process.env.OPS_URL ?? 'http://teno:8090'),
   zero: new URL(process.env.ZERO_URL ?? 'http://zero:4848'),
   web: new URL(process.env.WEB_HOST_URL ?? 'http://teno:8091'),
+  preview: process.env.SANDBOX_PREVIEW_URL ? new URL(process.env.SANDBOX_PREVIEW_URL) : undefined,
+  previewPort: Number(process.env.PREVIEW_PUBLIC_PORT ?? process.env.PREVIEW_PORT ?? 3001),
+  previewAddress: process.env.PREVIEW_URL || undefined,
 });
 
 const TYPES: Record<string, string> = {
@@ -128,8 +131,23 @@ server.on('upgrade', (req, socket, head) => {
 });
 
 server.listen(port, '0.0.0.0', () => console.log(`console listening on ${port}`));
+
+// The preview has a port of its own, because the server shown there expects to be at the top
+// of its address. It is behind the same sign-in: the session cookie is sent to every port of
+// this host.
+const previews = process.env.SANDBOX_PREVIEW_URL
+  ? createServer((req, res) => gateway.preview.request(req, res))
+  : undefined;
+if (previews) {
+  const previewPort = Number(process.env.PREVIEW_PORT ?? 3001);
+  previews.on('upgrade', (req, socket, head) => gateway.preview.upgrade(req, socket, head));
+  previews.listen(previewPort, '0.0.0.0', () => console.log(`preview on ${previewPort}`));
+}
+
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.on(signal, () => {
+    previews?.closeAllConnections();
+    previews?.close();
     server.closeAllConnections();
     server.close(() => process.exit(0));
   });

@@ -21,6 +21,26 @@ import type { Effort } from './models.ts';
  * Claude Code keeps the conversation and compacts it when it grows, so nothing here trims it.
  * The token comes from `claude setup-token` and is passed as CLAUDE_CODE_OAUTH_TOKEN.
  */
+/** What running a tool gave: text, and for a tool that shows the model a picture, the picture. */
+export type ToolResult = {
+  readonly text: string;
+  readonly failed: boolean;
+  readonly image?: { readonly mediaType: string; readonly data: string } | undefined;
+};
+
+/**
+ * A tool's result is a string. One that carries an image is written in this form, and taken
+ * apart again before it reaches Claude Code, which receives the image as an image.
+ */
+const IMAGE = '\u0001teno-image\u0001';
+export const imageResult = (mediaType: string, base64: string, text: string) =>
+  `${IMAGE}${mediaType}\u0001${base64}\u0001${text}`;
+export const readToolResult = (text: string, failed: boolean): ToolResult => {
+  if (!text.startsWith(IMAGE)) return { text, failed };
+  const [mediaType = '', data = '', ...rest] = text.slice(IMAGE.length).split('\u0001');
+  return { text: rest.join('\u0001'), failed, image: { mediaType, data } };
+};
+
 export type ClaudeCodeTool = {
   readonly name: string;
   readonly description: string;
@@ -62,11 +82,7 @@ export type ClaudeCodeSessionOptions = {
   readonly effort?: Effort | undefined;
   readonly tools: ReadonlyArray<ClaudeCodeTool>;
   /** Run one of `tools`. `toolUseId` is the id the matching `tool-call` part carried. */
-  readonly call: (
-    name: string,
-    params: unknown,
-    toolUseId: string,
-  ) => Promise<{ readonly text: string; readonly failed: boolean }>;
+  readonly call: (name: string, params: unknown, toolUseId: string) => Promise<ToolResult>;
   readonly log?: (line: string) => void;
   /**
    * Replaces the environment Claude Code is started with. Only for running against this
@@ -184,8 +200,19 @@ export const openClaudeCodeSession = (options: ClaudeCodeSessionOptions): Claude
       (at >= 0 ? queued?.splice(at, 1)[0] : undefined) ?? (typeof named === 'string' ? named : '');
     const result = await options
       .call(name, params ?? {}, id)
-      .catch((error: unknown) => ({ text: `The tool failed: ${String(error)}`, failed: true }));
-    return { content: [{ type: 'text' as const, text: result.text }], isError: result.failed };
+      .catch((error: unknown): ToolResult => ({
+        text: `The tool failed: ${String(error)}`,
+        failed: true,
+      }));
+    return {
+      content: [
+        { type: 'text' as const, text: result.text },
+        ...(result.image
+          ? [{ type: 'image' as const, data: result.image.data, mimeType: result.image.mediaType }]
+          : []),
+      ],
+      isError: result.failed,
+    };
   });
 
   const sdkOptions: Options = {

@@ -23,11 +23,24 @@ export type GatewayOptions = {
   readonly ops: URL;
   readonly zero: URL;
   readonly web: URL;
+  /** The sandbox's preview listener, when the deployment has one. */
+  readonly preview?: URL | undefined;
+  /** The port this server answers the preview on, and its public address when that differs. */
+  readonly previewPort?: number | undefined;
+  readonly previewAddress?: string | undefined;
 };
 
 export type Gateway = {
   /** Answers the request if it is one of the routes above; false means "serve a file". */
   readonly request: (req: IncomingMessage, res: ServerResponse) => Promise<boolean>;
+  /**
+   * The preview: every request and WebSocket on the preview port, passed to whatever server
+   * the worker is showing from its sandbox, for signed-in people only.
+   */
+  readonly preview: {
+    readonly request: (req: IncomingMessage, res: ServerResponse) => void;
+    readonly upgrade: (req: IncomingMessage, socket: Duplex, head: Buffer) => void;
+  };
   /** Takes the upgrade if it is for the sync server or a browser session. */
   readonly upgrade: (req: IncomingMessage, socket: Duplex, head: Buffer) => boolean;
 };
@@ -44,6 +57,39 @@ const identity = (req: IncomingMessage, user: User) => {
   headers['x-teno-user-id'] = user.id;
   headers['x-teno-user-name'] = encodeURIComponent(user.name);
   return headers;
+};
+
+/**
+ * The headers of a request to the previewed server: the console's own cookies are left out,
+ * because that server is code a worker started, and other cookies (its own) pass through.
+ */
+const previewHeaders = (req: IncomingMessage) => {
+  const headers = { ...req.headers };
+  const kept = (headers.cookie ?? '')
+    .split(';')
+    .map((c) => c.trim())
+    .filter((c) => c && !/^(__Secure-|__Host-)?teno[.-]/i.test(c));
+  if (kept.length) headers.cookie = kept.join('; ');
+  else delete headers.cookie;
+  return headers;
+};
+
+/**
+ * Whether a request that changes something came from a page of the console itself. A browser
+ * names the page's origin on such requests; one from another origin (the previewed server is
+ * on this host under another port, and gets the same cookies) is refused. Requests with no
+ * Origin are not from a page.
+ */
+const sameOrigin = (req: IncomingMessage) => {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return true;
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  const host = req.headers['x-forwarded-host'] ?? req.headers.host;
+  try {
+    return new URL(origin).host === (Array.isArray(host) ? host[0] : host);
+  } catch {
+    return false;
+  }
 };
 
 /** Forward one HTTP request and stream the answer back. */
@@ -110,7 +156,13 @@ export const makeGateway = async (options: GatewayOptions): Promise<Gateway> => 
 
   const consoleApi = async (req: IncomingMessage, res: ServerResponse, url: URL) => {
     if (url.pathname === '/api/console/status') {
-      return json(res, 200, { hasUsers: await auth.hasUsers() });
+      return json(res, 200, {
+        hasUsers: await auth.hasUsers(),
+        // Where the preview is: an address when one was configured, otherwise a port on this host.
+        preview: options.preview
+          ? { url: options.previewAddress ?? null, port: options.previewPort ?? null }
+          : null,
+      });
     }
     const user = await auth.user(req.headers);
     if (!user) return json(res, 401, { error: 'sign in first' });
@@ -133,6 +185,12 @@ export const makeGateway = async (options: GatewayOptions): Promise<Gateway> => 
       const url = new URL(req.url ?? '/', 'http://console');
       const path = url.pathname;
       if (!path.startsWith('/api/') && !path.startsWith('/zero/')) return false;
+      // The sync server's own request is exempt: it is not from a page, and it carries the
+      // Origin of the browser it is asking for, under the sync server's host.
+      if (path !== '/api/zero/query' && !sameOrigin(req)) {
+        json(res, 403, { error: 'this request did not come from the console' });
+        return true;
+      }
       if (path.startsWith('/api/auth/')) {
         await auth.handle(req, res);
         return true;
@@ -169,6 +227,34 @@ export const makeGateway = async (options: GatewayOptions): Promise<Gateway> => 
             options.zero;
       forward(req, res, target, `${path}${url.search}`, identity(req, user));
       return true;
+    },
+
+    preview: {
+      request: (req, res) => {
+        const target = options.preview;
+        if (!target) return void res.writeHead(404).end();
+        void auth.user(req.headers).then(
+          (user) => {
+            if (!user) {
+              res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' });
+              return void res.end('Sign in to the console first, then open the preview again.');
+            }
+            forward(req, res, target, req.url ?? '/', previewHeaders(req));
+          },
+          () => void res.writeHead(500).end(),
+        );
+      },
+      upgrade: (req, socket, head) => {
+        const target = options.preview;
+        if (!target) return void socket.destroy();
+        void auth.user(req.headers).then(
+          (user) => {
+            if (!user) return void socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n');
+            tunnel(socket, head, target, req.url ?? '/', previewHeaders(req));
+          },
+          () => socket.destroy(),
+        );
+      },
     },
 
     upgrade: (req, socket, head) => {

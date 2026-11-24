@@ -36,6 +36,8 @@ import {
   useFiles,
   type FileContent,
   type FileInfo,
+  isImage,
+  rawUrl,
 } from '@/lib/files';
 import { bytes } from '@/lib/format';
 import { useDark } from '@/lib/theme';
@@ -346,9 +348,23 @@ export const FileViewer = ({
         )}
       </PaneHeader>
       <div className="min-h-0 flex-1 overflow-auto">
-        {file.binary ? (
+        {file.binary && isImage(file.path) ? (
+          <div className="flex min-h-full items-center justify-center p-6">
+            <img
+              // The version changes when the file is written again, so the picture is reloaded.
+              src={`${rawUrl(file.path)}&v=${Math.round(file.mtime)}`}
+              alt={file.path}
+              className="max-w-full rounded-md border"
+            />
+          </div>
+        ) : file.binary ? (
           <Blank icon={FileQuestion} title="Not a text file" className="h-full">
-            Its contents are not shown. Agents can still read it from their shell.
+            <p>Its contents are not shown. Agents can still read it from their shell.</p>
+            <Button variant="outline" size="sm" asChild>
+              <a href={rawUrl(file.path)} download>
+                Download
+              </a>
+            </Button>
           </Blank>
         ) : shown === 'rendered' ? (
           <div className="mx-auto max-w-3xl p-6">

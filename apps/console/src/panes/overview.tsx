@@ -173,8 +173,7 @@ export const Overview = () => {
               </ItemGroup>
             ) : (
               <BlankItem icon={Radio} title="No live sessions" action={<NewSession />}>
-                Run <code className="font-mono">/join</code> in a voice channel, or create a session
-                here.
+                Create a session to type or talk with the agent.
               </BlankItem>
             )}
           </Panel>

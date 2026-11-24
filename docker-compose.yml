@@ -64,11 +64,41 @@ services:
       AUTH_DATABASE_URL: postgres://postgres:${OPS_DB_PASSWORD:-teno}@postgres:5432/teno
       CONSOLE_URL: ${CONSOLE_URL:-}
       CONSOLE_BASE: ${CONSOLE_BASE:-}
+      # The preview: a second port that shows whichever server the worker is running in its
+      # sandbox (`preview <port>` there), to signed-in people. PREVIEW_URL is its address when
+      # that is not this host on PREVIEW_PORT, e.g. behind a proxy or a tunnel.
+      SANDBOX_PREVIEW_URL: http://sandbox:8071
+      PREVIEW_PUBLIC_PORT: ${PREVIEW_PORT:-3001}
+      PREVIEW_URL: ${PREVIEW_URL:-}
     depends_on:
       postgres:
         condition: service_healthy
     ports:
       - '${CONSOLE_BIND:-127.0.0.1}:${CONSOLE_PORT:-3000}:3000'
+      - '${CONSOLE_BIND:-127.0.0.1}:${PREVIEW_PORT:-3001}:3001'
+    restart: unless-stopped
+
+  # Optional: the console on your tailnet, over HTTPS, as a machine of its own
+  # (https://<TS_HOSTNAME>.<your-tailnet>.ts.net, and the preview on port 3001 of the same
+  # name). Turn it on with COMPOSE_PROFILES=tailscale and TS_AUTHKEY in .env. It forwards to the
+  # console by name; services/tailscale/serve.json says which ports. Its login is kept in a
+  # volume, so the key is used once.
+  tailscale:
+    profiles: ['tailscale']
+    image: tailscale/tailscale:stable
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:-}
+      TS_HOSTNAME: ${TS_HOSTNAME:-teno}
+      TS_EXTRA_ARGS: ${TS_EXTRA_ARGS:-}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SERVE_CONFIG: /config/serve.json
+      # No kernel networking: nothing here routes traffic, it only answers and forwards.
+      TS_USERSPACE: 'true'
+    volumes:
+      - tailscale-state:/var/lib/tailscale
+      - ./services/tailscale/serve.json:/config/serve.json:ro
+    depends_on:
+      - console
     restart: unless-stopped
 
   postgres:
@@ -104,19 +134,23 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  # Where the background worker runs real tools: git, node, python, curl, with the internet and
-  # the shared workspace, and nothing else. It gets no .env and no secrets. NET_ADMIN is used
-  # once at start to block every private address (the other containers, the host, your LAN),
-  # then the process drops to an unprivileged user with no capabilities.
+  # Where the background worker runs real tools: a general development machine (git, node,
+  # python, uv, mise, build tools, a headless browser's libraries) with the internet and the
+  # shared workspace. It gets no .env and no secrets. The worker has sudo in it. NET_ADMIN is
+  # used once at start to block every private address (the other containers, the host, your
+  # LAN); the capability is then removed from everything the worker runs, root included, so
+  # those rules stay. Nothing of it is published: the console passes the preview port on.
   sandbox:
     build: services/sandbox
     cap_add:
       - NET_ADMIN
     volumes:
       - teno-data:/data
-    pids_limit: 512
-    mem_limit: ${SANDBOX_MEMORY:-2g}
-    cpus: ${SANDBOX_CPUS:-2}
+    # Builds, test runners and a browser: this is a development machine's worth of work.
+    pids_limit: 4096
+    mem_limit: ${SANDBOX_MEMORY:-8g}
+    cpus: ${SANDBOX_CPUS:-4}
+    shm_size: 1g
     restart: unless-stopped
 
   # Speech to text: Parakeet behind an OpenAI-style /v1/audio/transcriptions.
@@ -157,4 +191,5 @@ volumes:
   teno-data:
   ops-db:
   zero-data:
+  tailscale-state:
   phoenix-data:

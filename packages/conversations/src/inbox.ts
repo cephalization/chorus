@@ -46,6 +46,13 @@ export type ConversationEvent =
       readonly owner?: true | undefined;
     }
   | {
+      /** An agent put files in front of the people here: paths under the workspace directory. */
+      readonly type: 'shown';
+      readonly t: number;
+      readonly paths: ReadonlyArray<string>;
+      readonly caption?: string | undefined;
+    }
+  | {
       /**
        * The GitHub repository this session is about, as `owner/name`, set when the session was
        * made or later. The latest one counts; null removes it.

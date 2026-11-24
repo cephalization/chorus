@@ -55,7 +55,8 @@ export type LineRow = {
   readonly sessionId: string;
   readonly seq: number;
   readonly t: number;
-  readonly kind: 'utterance' | 'said' | 'note';
+  /** `files`: an agent showed files; `text` is JSON `{ paths, caption? }`. */
+  readonly kind: 'utterance' | 'said' | 'note' | 'files';
   readonly speaker: string | null;
   readonly speakerId: string | null;
   readonly text: string;

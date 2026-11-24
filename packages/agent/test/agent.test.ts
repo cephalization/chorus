@@ -521,6 +521,149 @@ describe('AgentRuntime', () => {
     expect(third).not.toContain('forty thousand');
   });
 
+  it('gives a busy worker what is said, reports its progress, and shows its files', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'teno-'));
+    mkdirSync(join(home, 'notes'));
+    mkdirSync(join(home, 'files'));
+    writeFileSync(join(home, 'notes/shot.png'), 'png');
+    const speaker: string[] = [];
+    const worker: string[] = [];
+    let round = 0;
+    const model = Layer.effect(
+      LanguageModel.LanguageModel,
+      LanguageModel.make({
+        generateText: () => Effect.succeed([]),
+        streamText: ({ prompt }) => {
+          const last = JSON.stringify(prompt.content.at(-1));
+          if (!JSON.stringify(prompt.content[0]).includes('background worker for')) {
+            speaker.push(last);
+            return Stream.fromIterable([finish('stop')]);
+          }
+          worker.push(last);
+          const step = [
+            () => call('w1', 'bash', { command: 'echo started' }),
+            () => call('w2', 'progress', { sessionId: 's', text: 'The server is up.' }),
+            () => call('w3', 'show', { sessionId: 's', paths: ['/notes/shot.png', '/etc/hosts'] }),
+            () =>
+              call('w4', 'show', { sessionId: 's', paths: ['/notes/shot.png'], caption: 'Before' }),
+            () =>
+              call('w5', 'handoff', { sessionId: 's', summary: 'Done.', notePath: '/notes/s.md' }),
+          ][round++];
+          // The first round takes a while, so the second line is said while the worker is busy.
+          return Stream.fromEffect(Effect.sleep(round === 1 ? '150 millis' : '0 millis')).pipe(
+            Stream.flatMap(() => Stream.fromIterable(step ? step() : [finish('stop')])),
+          );
+        },
+      }),
+    );
+    const verdict = {
+      complete: 1,
+      namesAgent: 0,
+      toSomeoneElse: 0,
+      answersAgent: 0,
+      onAgentTopic: 1,
+    };
+    const classifier = Layer.succeed(
+      Classifier,
+      Classifier.of({
+        turn: ({ transcript }) =>
+          Effect.succeed(
+            transcript.at(-1)!.text.includes('auth')
+              ? // Said to the agent, asking for nothing: a detail for the work under way.
+                { ...verdict, toAgent: 0.97, expectsResponse: 0.1, needsResearch: 0.5 }
+              : { ...verdict, toAgent: 1, namesAgent: 1, expectsResponse: 1, needsResearch: 1 },
+          ),
+        overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
+      }),
+    );
+    const events = await Effect.runPromise(
+      Effect.gen(function* () {
+        const inbox = yield* Inbox;
+        yield* Effect.sleep('20 millis');
+        yield* inbox.append('s', say('Sam', 'Teno, run the app and show me'));
+        yield* Effect.sleep('60 millis');
+        yield* inbox.append('s', say('Sam', 'I usually turn auth off first'));
+        yield* Effect.sleep('500 millis');
+        return yield* inbox.read('s');
+      }).pipe(Effect.provide(stack(model, home, [], 0, { classifier }))),
+    );
+    // One task: the second line reached the worker inside it, with the result of its command.
+    expect(worker.filter((w) => w.includes('needs work'))).toHaveLength(1);
+    expect(worker[1]).toContain('Said in the conversation while you were working');
+    expect(worker[1]).toContain('I usually turn auth off first');
+    // The person who said it is told it was passed on, and hears the progress report.
+    expect(speaker.some((p) => p.includes('the worker has been given it'))).toBe(true);
+    const report = speaker.find((p) => p.includes('reports on work under way'))!;
+    expect(report).toContain('The server is up.');
+    // While the worker is busy, the speaker's turn says what it is working on.
+    expect(speaker.some((p) => p.includes('has been working here for'))).toBe(true);
+    // Only files in the workspace are shown, and they land in the conversation.
+    expect(worker[3]).toContain('Nothing was shown');
+    expect(events.filter((e) => e.type === 'shown')).toMatchObject([
+      { paths: ['notes/shot.png'], caption: 'Before' },
+    ]);
+  });
+
+  it('works for two conversations at once, each with its own worker', async () => {
+    const started: Array<{ id: string; at: number }> = [];
+    const done: number[] = [];
+    const model = Layer.effect(
+      LanguageModel.LanguageModel,
+      LanguageModel.make({
+        generateText: () => Effect.succeed([]),
+        streamText: ({ prompt }) => {
+          const last = JSON.stringify(prompt.content.at(-1));
+          const id = /Conversation (\w+) \(.*needs work/.exec(last)?.[1];
+          if (!id) return Stream.fromIterable([finish('stop')]);
+          started.push({ id, at: Date.now() });
+          return Stream.fromEffect(Effect.sleep('200 millis')).pipe(
+            Stream.flatMap(() => {
+              done.push(Date.now());
+              return Stream.fromIterable(
+                call(`h-${id}`, 'handoff', {
+                  sessionId: id,
+                  summary: 'Ok.',
+                  notePath: '/notes/x.md',
+                }),
+              );
+            }),
+          );
+        },
+      }),
+    );
+    const classifier = Layer.succeed(
+      Classifier,
+      Classifier.of({
+        turn: () =>
+          Effect.succeed({
+            complete: 1,
+            namesAgent: 1,
+            toAgent: 1,
+            toSomeoneElse: 0,
+            expectsResponse: 1,
+            answersAgent: 0,
+            onAgentTopic: 0,
+            needsResearch: 1,
+          }),
+        overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
+      }),
+    );
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const inbox = yield* Inbox;
+        yield* Effect.sleep('20 millis');
+        yield* inbox.append('a', say('Sam', 'Teno, build the first one'));
+        yield* inbox.append('b', say('Ada', 'Teno, build the second one'));
+        yield* Effect.sleep('500 millis');
+      }).pipe(
+        Effect.provide(stack(model, mkdtempSync(join(tmpdir(), 'teno-')), [], 0, { classifier })),
+      ),
+    );
+    expect(started.map((s) => s.id).sort()).toEqual(['a', 'b']);
+    // The second started before the first finished.
+    expect(Math.max(...started.map((s) => s.at))).toBeLessThan(Math.min(...done));
+  });
+
   it('gives the speaker the note with a handoff, but only a note', async () => {
     const home = mkdtempSync(join(tmpdir(), 'teno-'));
     mkdirSync(join(home, 'notes'));
@@ -730,7 +873,7 @@ describe('AgentRuntime', () => {
     // Both agents opened a session before any turn, each with its own tools and web search.
     expect(opened.map((o) => o.tools.map((t) => t.name))).toEqual([
       ['respond', 'bash'],
-      ['bash', 'web_fetch', 'handoff'],
+      ['bash', 'web_fetch', 'progress', 'show', 'view_image', 'handoff'],
     ]);
     expect(opened[0]!.webSearch).toBe(true);
     expect(opened[0]!.system).toContain('search the web yourself');

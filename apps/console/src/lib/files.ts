@@ -23,6 +23,12 @@ const answer = async <A>(res: Response): Promise<A> => {
 
 const url = (path: string) => at(`/api/file?path=${encodeURIComponent(path)}`);
 
+/** The file's own bytes: what an `<img>` or a download link points at. */
+export const rawUrl = (path: string) => at(`/api/file/raw?path=${encodeURIComponent(path)}`);
+
+/** Whether the console draws this file as a picture. */
+export const isImage = (path: string) => /\.(png|jpe?g|gif|webp)$/i.test(path);
+
 export const readFile = (path: string) => fetch(url(path)).then(answer<FileContent>);
 
 export const putFile = (path: string, content: Blob | string) =>

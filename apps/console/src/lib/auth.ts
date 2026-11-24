@@ -31,6 +31,20 @@ export const useUser = (): User => {
   return user;
 };
 
+/**
+ * Where the preview of the worker's running server is, or undefined when this deployment has
+ * none. Without a configured address it is this host on the preview port.
+ */
+export const previewAddress = async (): Promise<string | undefined> => {
+  const res = await fetch(at('/api/console/status'));
+  if (!res.ok) return undefined;
+  const { preview } = (await res.json()) as {
+    preview?: { url: string | null; port: number | null } | null;
+  };
+  if (!preview) return undefined;
+  return preview.url ?? `${location.protocol}//${location.hostname}:${preview.port ?? 3001}/`;
+};
+
 /** Whether any account exists yet: the first one made becomes the owner. */
 export const hasAccounts = async (): Promise<boolean> => {
   const res = await fetch(at('/api/console/status'));

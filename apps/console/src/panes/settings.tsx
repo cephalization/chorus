@@ -276,6 +276,11 @@ const Models = () => {
           <AlertDescription>{state.error}</AlertDescription>
         </Alert>
       )}
+      <p className="text-muted-foreground text-sm">
+        A provider can be chosen once its key is in the runtime&apos;s <code>.env</code>. A Claude
+        subscription is the recommended one: run <code>claude setup-token</code>, set{' '}
+        <code>CLAUDE_CODE_OAUTH_TOKEN</code>, and restart the runtime.
+      </p>
       <div className="grid items-start gap-4 @4xl:grid-cols-2">
         {(['speaker', 'worker'] as const).map((role) => (
           <Panel key={role} title={ROLE[role].title} description={ROLE[role].description}>

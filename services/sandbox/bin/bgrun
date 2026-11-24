@@ -1,0 +1,53 @@
+#!/usr/bin/env node
+// Keep a process running after the command that started it has returned.
+const api = `http://127.0.0.1:${process.env.SANDBOX_PORT ?? 8070}`;
+const usage = `usage:
+  bgrun start <name> <command…>   start a process that keeps running (a server, a watcher)
+  bgrun list                      what is running, and what has ended
+  bgrun logs <name> [lines]       the end of its output (default 40 lines)
+  bgrun stop <name>               stop it
+Output goes to /work/scratch/.bg/<name>.log. The process starts in the current directory
+with the current environment.`;
+
+const call = async (path, body) => {
+  const res = await fetch(api + path, {
+    method: body ? 'POST' : 'GET',
+    ...(body ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}),
+  });
+  const answer = await res.json();
+  if (!res.ok) {
+    console.error(`bgrun: ${answer.error ?? res.status}`);
+    process.exit(1);
+  }
+  return answer;
+};
+const age = (ms) => {
+  const s = Math.round(ms / 1000);
+  return s < 90 ? `${s}s` : s < 5400 ? `${Math.round(s / 60)}m` : `${Math.round(s / 3600)}h`;
+};
+const line = (p) =>
+  p.running
+    ? `${p.name}  running for ${age(Date.now() - p.startedAt)}  pid ${p.pid}  ${p.command}`
+    : `${p.name}  ended (${p.exit}) ${age(Date.now() - p.endedAt)} ago  ${p.command}`;
+
+const [verb, name, ...rest] = process.argv.slice(2);
+if (verb === 'start' && name && rest.length) {
+  const started = await call('/bg/start', {
+    name,
+    command: rest.join(' '),
+    cwd: process.cwd(),
+    env: process.env,
+  });
+  console.log(`started ${started.name} (pid ${started.pid}); output: ${started.log}`);
+} else if (verb === 'list' || verb === undefined) {
+  const all = await call('/bg');
+  console.log(all.length ? all.map(line).join('\n') : 'nothing has been started');
+} else if (verb === 'logs' && name) {
+  const logs = await call(`/bg/logs?name=${encodeURIComponent(name)}&lines=${Number(rest[0]) || 40}`);
+  console.log(`${line(logs)}\n${logs.output}`);
+} else if (verb === 'stop' && name) {
+  console.log(line(await call('/bg/stop', { name })).replace('running for', 'stopping, ran for'));
+} else {
+  console.error(usage);
+  process.exit(verb === 'help' || verb === '--help' ? 0 : 2);
+}

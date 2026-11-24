@@ -1,0 +1,25 @@
+#!/usr/bin/env node
+// Choose which local port people see when they open the preview from the console.
+const api = `http://127.0.0.1:${process.env.SANDBOX_PORT ?? 8070}/preview`;
+const [arg] = process.argv.slice(2);
+const show = ({ port }) =>
+  console.log(port ? `the preview shows port ${port}` : 'nothing is being previewed');
+
+if (arg === undefined) {
+  show(await (await fetch(api)).json());
+} else if (arg === 'off' || /^\d+$/.test(arg)) {
+  const res = await fetch(api, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ port: arg === 'off' ? null : Number(arg) }),
+  });
+  const answer = await res.json();
+  if (!res.ok) {
+    console.error(`preview: ${answer.error ?? res.status}`);
+    process.exit(1);
+  }
+  show(answer);
+} else {
+  console.error('usage: preview <port> | preview off | preview');
+  process.exit(2);
+}

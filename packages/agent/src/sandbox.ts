@@ -36,6 +36,27 @@ export const readNote = async (
   }
 };
 
+/**
+ * Where a path the worker named is on this machine: `/notes/a.png`, `/work/x`, `/files/y` (or
+ * the same under `/data`). Undefined unless it is a regular file inside one of those three
+ * directories of the workspace once links are resolved.
+ */
+export const workspaceFile = async (home: string, path: string): Promise<string | undefined> => {
+  try {
+    if (path.includes('\0')) return undefined;
+    const base = await realpath(resolve(home));
+    const inside = path.replace(/^\/data(?=\/)/, '').replace(/^\/+/, '');
+    const top = inside.split('/')[0] ?? '';
+    if (!['notes', 'work', 'files'].includes(top)) return undefined;
+    const full = await realpath(resolve(base, inside));
+    const root = await realpath(resolve(base, top));
+    if (!full.startsWith(root + sep) || !(await stat(full)).isFile()) return undefined;
+    return full;
+  } catch {
+    return undefined;
+  }
+};
+
 const clip = (s: string, max: number) =>
   s.length <= max ? s : `${s.slice(0, max)}\n… (${s.length - max} more characters)`;
 

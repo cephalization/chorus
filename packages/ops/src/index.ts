@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { readFileSync } from 'node:fs';
+import { createReadStream, readFileSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { join, resolve } from 'node:path';
@@ -11,6 +11,7 @@ import {
   MAX_UPLOAD_BYTES,
   fingerprint,
   listFiles,
+  locateFileUnder,
   readFileUnder,
   removeFileUnder,
   writeFileUnder,
@@ -236,6 +237,7 @@ export type OpsOptions = {
  *   GET    /api/files         every file under TENO_HOME; dependency, cache and build
  *                             directories are listed closed, and ?under= lists one of them
  *   GET    /api/file?path=    one file's contents
+ *   GET    /api/file/raw?path=  the file's bytes: an image inline, anything else as a download
  *   PUT    /api/file?path=    write a file (the request body is its contents)
  *   DELETE /api/file?path=    delete a file
  *   anything in `ApiRoutes`   routes other features add, such as /api/models
@@ -342,6 +344,22 @@ const server = (options: OpsOptions) =>
         if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' });
         if (url.pathname === '/api/files') {
           return json(res, 200, await listFiles(ops.home, url.searchParams.get('under') ?? ''));
+        }
+        if (url.pathname === '/api/file/raw') {
+          // The file's own bytes: an image to draw in place, anything else as a download.
+          const found = await locateFileUnder(ops.home, path);
+          if (!found) return json(res, 404, { error: 'not found' });
+          res.writeHead(200, {
+            'content-type': found.image ?? 'application/octet-stream',
+            'content-length': found.size,
+            'content-disposition': `${found.image ? 'inline' : 'attachment'}; filename="${found.name.replace(/[^\w.-]/g, '_')}"`,
+            'x-content-type-options': 'nosniff',
+            'cache-control': 'private, no-cache',
+          });
+          createReadStream(found.full)
+            .on('error', () => res.destroy())
+            .pipe(res);
+          return;
         }
         if (url.pathname === '/api/file') {
           const file = await readFileUnder(ops.home, path);

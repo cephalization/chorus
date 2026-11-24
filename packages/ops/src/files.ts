@@ -119,6 +119,42 @@ export const readFileUnder = async (
   }
 };
 
+/** Image types a browser may be given to draw in place. SVG is left out: it can carry script. */
+const IMAGE_TYPES: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+};
+
+/**
+ * Where one file under `root` is on disk, for sending its bytes as they are. `image` is its
+ * media type when it is an image a browser can draw. Undefined under the same conditions as
+ * {@link readFileUnder}.
+ */
+export const locateFileUnder = async (
+  root: string,
+  path: string,
+): Promise<{ full: string; size: number; name: string; image: string | undefined } | undefined> => {
+  try {
+    const base = await realpath(root);
+    const full = await realpath(resolve(base, path.replace(/^\/+/, '')));
+    if (!full.startsWith(base + sep)) return undefined;
+    const info = await stat(full);
+    if (!info.isFile()) return undefined;
+    const name = full.split(sep).pop() ?? 'file';
+    return {
+      full,
+      size: info.size,
+      name,
+      image: IMAGE_TYPES[name.split('.').pop()?.toLowerCase() ?? ''],
+    };
+  } catch {
+    return undefined;
+  }
+};
+
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 
 /** Directories under the root that only the runtime writes. */

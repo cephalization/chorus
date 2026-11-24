@@ -6,13 +6,14 @@ import {
   Gauge,
   LogOut,
   MessagesSquare,
+  MonitorPlay,
   Moon,
   RotateCcw,
   Settings,
   Sun,
   type LucideIcon,
 } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { dropAllDatabases } from '@rocicorp/zero';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import {
@@ -24,7 +25,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { auth, useUser } from '@/lib/auth';
+import { auth, previewAddress, useUser } from '@/lib/auth';
 import { at } from '@/lib/base';
 import { initials } from '@/lib/format';
 import { toggleTheme, useDark } from '@/lib/theme';
@@ -132,6 +133,10 @@ export const ActivityBar = ({
 }) => {
   const { show, reset, open } = useWorkspace();
   const dark = useDark();
+  const [preview, setPreview] = useState<string>();
+  useEffect(() => {
+    void previewAddress().then(setPreview, () => undefined);
+  }, []);
   const [live] = useQuery(queries.sessions.live());
   const [agents] = useQuery(queries.agents());
   const counts: Partial<Record<Activity, number>> = {
@@ -159,6 +164,15 @@ export const ActivityBar = ({
         </BarButton>
       ))}
       <div className="flex-1" />
+      {preview && (
+        <BarButton
+          label="Open the preview: the server the worker is showing"
+          horizontal={horizontal}
+          onClick={() => window.open(preview, '_blank', 'noopener')}
+        >
+          <MonitorPlay />
+        </BarButton>
+      )}
       <BarButton label="Reset the tab layout" horizontal={horizontal} onClick={reset}>
         <RotateCcw />
       </BarButton>
