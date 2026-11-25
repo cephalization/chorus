@@ -2,6 +2,7 @@
  * The whole console: an activity bar, the side panel it picks, the tabbed workspace, and a
  * status bar. Everything a person looks at is a tab they can move, split and close.
  */
+import { MAIN_SESSION_ID } from '@chorus/host-web/protocol';
 import { LayoutDashboard } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { TabNode } from 'react-resizable-panels';
@@ -178,7 +179,13 @@ export const Shell = () => {
     // The address the console was loaded at names a tab: open it. The overview is not forced
     // open, so closing it lasts.
     const pane = paneOfPath(appPath(location.pathname));
-    if (pane && pane.kind !== 'overview') actions.open(pane);
+    if (pane && pane.kind !== 'overview') return actions.open(pane);
+    // Nothing asked for: people land in the main room, unless a session is already open.
+    const handle = dock.current;
+    const sessions = handle
+      ? tabsOf(handle.getModel()).some(({ tab }) => tab.data.kind === 'session')
+      : true;
+    if (!sessions) actions.open({ kind: 'session', id: MAIN_SESSION_ID });
     else sync();
   }, [wide]);
 

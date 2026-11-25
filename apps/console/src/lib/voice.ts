@@ -1,6 +1,8 @@
 /**
- * This browser's voice call. There is at most one, in one session, and it belongs to the page
- * and not to a tab: it carries on while other tabs of the workspace are in front.
+ * This browser's voice. There is at most one call, in one session, and it belongs to the page
+ * and not to a tab: it carries on while other tabs of the workspace are in front. The
+ * microphone is opened once, when voice is first joined, and stays open until voice is left;
+ * moving to another session's call only changes the connection the packets go over.
  *
  * Up:   microphone -> 20 ms frames -> Opus (WebCodecs) -> the session's voice socket, sent only
  *       while the caller is speaking. A pause in the packets is what ends an utterance.
@@ -116,13 +118,22 @@ class ChorusCapture extends AudioWorkletProcessor {
 registerProcessor('chorus-capture', ChorusCapture);
 `;
 
-type Live = {
+/** The microphone and its encoder: opened once, kept while this browser is in voice. */
+type Media = {
+  readonly context: AudioContext;
+  /** Where encoded packets go: the current call's connection, when there is one. */
+  out: ((packet: ArrayBuffer) => void) | undefined;
+  readonly close: () => void;
+};
+/** One session's call: the connection, the agent's clips, and the other callers' audio. */
+type Link = {
   readonly sessionId: string;
   readonly close: () => void;
   readonly post: (m: ClientMessage) => void;
 };
-let live: Live | undefined;
-/** Bumped by every join and leave, so a join that finishes late knows it was superseded. */
+let media: Media | undefined;
+let link: Link | undefined;
+/** Bumped by every join, move and leave, so one that finishes late knows it was superseded. */
 let attempt = 0;
 
 const rms = (frame: Float32Array) => {
@@ -131,227 +142,278 @@ const rms = (frame: Float32Array) => {
   return Math.sqrt(sum / frame.length);
 };
 
+const undoAll = (undo: Array<() => void>) => {
+  for (const step of undo.splice(0).reverse()) {
+    try {
+      step();
+    } catch {
+      // Closing twice, or closing what never opened.
+    }
+  }
+};
+
+/** Leave voice altogether: the call ends and the microphone is released. */
 export const leaveCall = () => {
   attempt++;
-  live?.close();
-  live = undefined;
+  link?.close();
+  link = undefined;
+  media?.close();
+  media = undefined;
   set({ ...IDLE, error: state.error });
 };
 
 export const setMuted = (muted: boolean) => {
-  live?.post({ type: 'mute', muted });
+  link?.post({ type: 'mute', muted });
   set({ muted, selfSpeaking: muted ? false : state.selfSpeaking });
 };
 
-/** Join a session's voice call, leaving any other. Call it from a click: it asks for the microphone. */
+const fail = (mine: number, error: string) => {
+  if (mine !== attempt) return;
+  link?.close();
+  link = undefined;
+  media?.close();
+  media = undefined;
+  set({ ...IDLE, error });
+};
+
+/** Open the microphone and start encoding it. */
+const openMedia = async (mine: number): Promise<Media | undefined> => {
+  const undo: Array<() => void> = [];
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+      channelCount: 1,
+    },
+  });
+  undo.push(() => stream.getTracks().forEach((track) => track.stop()));
+  if (mine !== attempt) {
+    undoAll(undo);
+    return undefined;
+  }
+
+  const context = new AudioContext({ sampleRate: RATE, latencyHint: 'interactive' });
+  undo.push(() => void context.close());
+  await context.resume();
+  const module = URL.createObjectURL(new Blob([CAPTURE], { type: 'text/javascript' }));
+  await context.audioWorklet.addModule(module).finally(() => URL.revokeObjectURL(module));
+  if (mine !== attempt) {
+    undoAll(undo);
+    return undefined;
+  }
+
+  const opened: Media = { context, out: undefined, close: () => undoAll(undo) };
+
+  /** Packets from just before speech began, oldest first. */
+  const lead: ArrayBuffer[] = [];
+  let sending = 0; // frames still to send after the last loud one
+  let loud = 0; // consecutive loud frames
+  let floor = 0.004; // the room's background level, followed slowly
+  let time = 0;
+  const encoder = new AudioEncoder({
+    output: (chunk) => {
+      const packet = new ArrayBuffer(chunk.byteLength);
+      chunk.copyTo(packet);
+      const out = opened.out;
+      if (sending > 0 && !state.muted && out) {
+        for (const earlier of lead.splice(0)) out(earlier);
+        out(packet);
+      } else {
+        lead.push(packet);
+        if (lead.length > LEAD_FRAMES) lead.shift();
+      }
+    },
+    error: (error) => fail(attempt, `The microphone could not be encoded: ${error.message}`),
+  });
+  undo.push(() => {
+    if (encoder.state !== 'closed') encoder.close();
+  });
+  encoder.configure({ codec: 'opus', sampleRate: RATE, numberOfChannels: 1, bitrate: 32_000 });
+
+  const capture = new AudioWorkletNode(context, 'chorus-capture', {
+    numberOfInputs: 1,
+    numberOfOutputs: 0,
+    channelCount: 1,
+  });
+  capture.port.onmessage = (event: MessageEvent<Float32Array<ArrayBuffer>>) => {
+    const frame = event.data;
+    // Speech is told from the room's background by level: loud for two frames starts sending.
+    const level = rms(frame);
+    const isLoud = level > Math.max(0.012, floor * 3);
+    if (!isLoud) floor = floor * 0.98 + level * 0.02;
+    loud = isLoud ? loud + 1 : 0;
+    if (loud >= 2) sending = TRAIL_FRAMES;
+    else if (sending > 0) sending--;
+    const speaking = sending > 0 && !state.muted;
+    if (speaking !== state.selfSpeaking) set({ selfSpeaking: speaking });
+    if (encoder.state !== 'configured') return;
+    const data = new AudioData({
+      format: 'f32',
+      sampleRate: RATE,
+      numberOfFrames: frame.length,
+      numberOfChannels: 1,
+      timestamp: time,
+      data: frame,
+    });
+    time += 20_000;
+    encoder.encode(data);
+    data.close();
+  };
+  const source = context.createMediaStreamSource(stream);
+  source.connect(capture);
+  undo.push(() => {
+    capture.port.onmessage = null;
+    source.disconnect();
+  });
+  return opened;
+};
+
+/** Connect the open microphone to one session's call. */
+const openLink = async (mine: number, sessionId: string, on: Media): Promise<Link | undefined> => {
+  const undo: Array<() => void> = [];
+  const { context } = on;
+  const url = new URL(
+    at(`/api/web/sessions/${encodeURIComponent(sessionId)}/voice`),
+    location.href,
+  );
+  url.protocol = url.protocol.replace('http', 'ws');
+  const socket = new WebSocket(url);
+  socket.binaryType = 'arraybuffer';
+  undo.push(() => {
+    socket.onclose = null;
+    socket.close();
+  });
+
+  const agent = makePlayer();
+  undo.push(agent.stop);
+  // The other callers, by slot: each has a decoder, and audio scheduled just ahead of now.
+  const heard = new Map<
+    number,
+    { decoder: AudioDecoder; next: number; at: number; quiet?: ReturnType<typeof setTimeout> }
+  >();
+  undo.push(() => {
+    for (const peer of heard.values()) {
+      clearTimeout(peer.quiet);
+      if (peer.decoder.state !== 'closed') peer.decoder.close();
+    }
+    set({ speaking: new Set() });
+  });
+  const markSpeaking = (slot: number, on: boolean) => {
+    if (state.speaking.has(slot) === on) return;
+    const speaking = new Set(state.speaking);
+    if (on) speaking.add(slot);
+    else speaking.delete(slot);
+    set({ speaking });
+  };
+  const peerOf = (slot: number) => {
+    let peer = heard.get(slot);
+    if (peer && peer.decoder.state !== 'closed') return peer;
+    const decoder = new AudioDecoder({
+      output: (data) => {
+        const buffer = context.createBuffer(1, data.numberOfFrames, data.sampleRate);
+        data.copyTo(buffer.getChannelData(0), { planeIndex: 0, format: 'f32-planar' });
+        data.close();
+        const source = context.createBufferSource();
+        source.buffer = buffer;
+        source.connect(context.destination);
+        const entry = heard.get(slot);
+        if (!entry) return;
+        // A little behind real time, so that packets arriving unevenly still play evenly.
+        const now = context.currentTime;
+        if (entry.next < now + 0.02 || entry.next > now + 0.5) entry.next = now + 0.08;
+        source.start(entry.next);
+        entry.next += buffer.duration;
+      },
+      error: () => {},
+    });
+    decoder.configure({ codec: 'opus', sampleRate: RATE, numberOfChannels: 1 });
+    peer = { decoder, next: 0, at: 0 };
+    heard.set(slot, peer);
+    return peer;
+  };
+  const close = () => {
+    if (on.out === send) on.out = undefined;
+    undoAll(undo);
+  };
+  const send = (packet: ArrayBuffer) => {
+    if (socket.readyState === WebSocket.OPEN) socket.send(packet);
+  };
+  socket.onmessage = (event) => {
+    if (typeof event.data === 'string') {
+      const message = JSON.parse(event.data) as ServerMessage;
+      if (message.type === 'stop') agent.stop();
+      else if (message.type === 'room') setRoomInfo(sessionId, message);
+      else if (message.type === 'ended') fail(mine, 'The session ended.');
+      return;
+    }
+    const bytes = new Uint8Array(event.data as ArrayBuffer);
+    if (bytes[0] === FRAME_CLIP) return agent.play(bytes.slice(1).buffer);
+    if (bytes[0] !== FRAME_PEER || bytes.length < 3) return;
+    const slot = bytes[1]!;
+    const peer = peerOf(slot);
+    peer.at += 20_000;
+    peer.decoder.decode(
+      new EncodedAudioChunk({ type: 'key', timestamp: peer.at, data: bytes.subarray(2) }),
+    );
+    markSpeaking(slot, true);
+    clearTimeout(peer.quiet);
+    peer.quiet = setTimeout(() => markSpeaking(slot, false), 400);
+  };
+  socket.onclose = (event) =>
+    fail(
+      mine,
+      event.code === 4000
+        ? 'You joined this call from another window.'
+        : event.code === 4001
+          ? 'Your voice moved to another session in another window.'
+          : 'The voice connection was lost.',
+    );
+  await new Promise<void>((resolve, reject) => {
+    socket.onopen = () => resolve();
+    socket.onerror = () => reject(new Error('The voice connection could not be opened.'));
+  });
+  if (mine !== attempt) {
+    close();
+    return undefined;
+  }
+  on.out = send;
+  return {
+    sessionId,
+    close,
+    post: (message) => {
+      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+    },
+  };
+};
+
+/**
+ * Put this browser's voice in a session's call. The first time, it asks for the microphone, so
+ * call it from a click. When voice is already somewhere else it moves: the microphone stays
+ * open and only the connection changes, so there is no prompt and no gap to speak of.
+ */
 export const joinCall = async (sessionId: string): Promise<void> => {
-  leaveCall();
+  if (link?.sessionId === sessionId && state.status === 'joined') return;
   const mine = ++attempt;
   const unsupported = voiceSupport();
   if (unsupported) return set({ error: unsupported });
-  set({ sessionId, status: 'connecting', error: undefined, muted: false });
-
-  const cleanup: Array<() => void> = [];
-  const close = () => {
-    for (const undo of cleanup.splice(0).reverse()) {
-      try {
-        undo();
-      } catch {
-        // Already closed.
-      }
-    }
-  };
-  const fail = (error: string) => {
-    close();
-    if (mine !== attempt) return;
-    live = undefined;
-    set({ ...IDLE, error });
-  };
-
+  const muted = media ? state.muted : false;
+  // The call being left is closed first: a person's voice is in one room at a time.
+  link?.close();
+  link = undefined;
+  set({ sessionId, status: 'connecting', error: undefined, muted, speaking: new Set() });
   try {
-    const media = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-        channelCount: 1,
-      },
-    });
-    cleanup.push(() => media.getTracks().forEach((track) => track.stop()));
-    if (mine !== attempt) return close();
-
-    const context = new AudioContext({ sampleRate: RATE, latencyHint: 'interactive' });
-    cleanup.push(() => void context.close());
-    await context.resume();
-    const module = URL.createObjectURL(new Blob([CAPTURE], { type: 'text/javascript' }));
-    await context.audioWorklet.addModule(module).finally(() => URL.revokeObjectURL(module));
-    if (mine !== attempt) return close();
-
-    const url = new URL(
-      at(`/api/web/sessions/${encodeURIComponent(sessionId)}/voice`),
-      location.href,
-    );
-    url.protocol = url.protocol.replace('http', 'ws');
-    const socket = new WebSocket(url);
-    socket.binaryType = 'arraybuffer';
-    cleanup.push(() => {
-      socket.onclose = null;
-      socket.close();
-    });
-
-    // --- down: the agent's clips, and the other callers ---
-    const agent = makePlayer();
-    cleanup.push(agent.stop);
-    const heard = new Map<
-      number,
-      { decoder: AudioDecoder; next: number; at: number; quiet?: ReturnType<typeof setTimeout> }
-    >();
-    cleanup.push(() => {
-      for (const peer of heard.values()) {
-        clearTimeout(peer.quiet);
-        if (peer.decoder.state !== 'closed') peer.decoder.close();
-      }
-    });
-    const markSpeaking = (slot: number, on: boolean) => {
-      if (state.speaking.has(slot) === on) return;
-      const speaking = new Set(state.speaking);
-      if (on) speaking.add(slot);
-      else speaking.delete(slot);
-      set({ speaking });
-    };
-    const peerOf = (slot: number) => {
-      let peer = heard.get(slot);
-      if (peer && peer.decoder.state !== 'closed') return peer;
-      const decoder = new AudioDecoder({
-        output: (data) => {
-          const buffer = context.createBuffer(1, data.numberOfFrames, data.sampleRate);
-          data.copyTo(buffer.getChannelData(0), { planeIndex: 0, format: 'f32-planar' });
-          data.close();
-          const source = context.createBufferSource();
-          source.buffer = buffer;
-          source.connect(context.destination);
-          const entry = heard.get(slot);
-          if (!entry) return;
-          // Packets are played 80 ms behind their arrival so uneven delivery does not leave
-          // gaps; a queue that has grown past half a second is cut back to that.
-          const now = context.currentTime;
-          if (entry.next < now + 0.02 || entry.next > now + 0.5) entry.next = now + 0.08;
-          source.start(entry.next);
-          entry.next += buffer.duration;
-        },
-        error: () => {},
-      });
-      decoder.configure({ codec: 'opus', sampleRate: RATE, numberOfChannels: 1 });
-      peer = { decoder, next: 0, at: 0 };
-      heard.set(slot, peer);
-      return peer;
-    };
-    socket.onmessage = (event) => {
-      if (typeof event.data === 'string') {
-        const message = JSON.parse(event.data) as ServerMessage;
-        if (message.type === 'stop') agent.stop();
-        else if (message.type === 'room') setRoomInfo(sessionId, message);
-        else if (message.type === 'ended') fail('The session ended.');
-        return;
-      }
-      const bytes = new Uint8Array(event.data as ArrayBuffer);
-      if (bytes[0] === FRAME_CLIP) return agent.play(bytes.slice(1).buffer);
-      if (bytes[0] !== FRAME_PEER || bytes.length < 3) return;
-      const slot = bytes[1]!;
-      const peer = peerOf(slot);
-      peer.at += 20_000;
-      peer.decoder.decode(
-        new EncodedAudioChunk({ type: 'key', timestamp: peer.at, data: bytes.subarray(2) }),
-      );
-      markSpeaking(slot, true);
-      clearTimeout(peer.quiet);
-      peer.quiet = setTimeout(() => markSpeaking(slot, false), 400);
-    };
-    socket.onclose = (event) =>
-      fail(
-        event.code === 4000
-          ? 'You joined this call from another window.'
-          : 'The voice connection was lost.',
-      );
-    await new Promise<void>((resolve, reject) => {
-      socket.onopen = () => resolve();
-      socket.onerror = () => reject(new Error('The voice connection could not be opened.'));
-    });
-    if (mine !== attempt) return close();
-
-    // --- up: the microphone ---
-    /** Packets from just before speech began, oldest first. */
-    const lead: ArrayBuffer[] = [];
-    let sending = 0; // frames still to send after the last loud one
-    let loud = 0; // consecutive loud frames
-    let floor = 0.004; // the room's background level, followed slowly
-    let time = 0;
-    const encoder = new AudioEncoder({
-      output: (chunk) => {
-        const packet = new ArrayBuffer(chunk.byteLength);
-        chunk.copyTo(packet);
-        if (sending > 0 && !state.muted && socket.readyState === WebSocket.OPEN) {
-          for (const earlier of lead.splice(0)) socket.send(earlier);
-          socket.send(packet);
-        } else {
-          lead.push(packet);
-          if (lead.length > LEAD_FRAMES) lead.shift();
-        }
-      },
-      error: (error) => fail(`The microphone could not be encoded: ${error.message}`),
-    });
-    cleanup.push(() => {
-      if (encoder.state !== 'closed') encoder.close();
-    });
-    encoder.configure({ codec: 'opus', sampleRate: RATE, numberOfChannels: 1, bitrate: 32_000 });
-
-    const capture = new AudioWorkletNode(context, 'chorus-capture', {
-      numberOfInputs: 1,
-      numberOfOutputs: 0,
-      channelCount: 1,
-    });
-    capture.port.onmessage = (event: MessageEvent<Float32Array<ArrayBuffer>>) => {
-      const frame = event.data;
-      // Speech is a level well above the background, held for two frames in a row.
-      const level = rms(frame);
-      const isLoud = level > Math.max(0.012, floor * 3);
-      if (!isLoud) floor = floor * 0.98 + level * 0.02;
-      loud = isLoud ? loud + 1 : 0;
-      if (loud >= 2) sending = TRAIL_FRAMES;
-      else if (sending > 0) sending--;
-      const speaking = sending > 0 && !state.muted;
-      if (speaking !== state.selfSpeaking) set({ selfSpeaking: speaking });
-      if (encoder.state !== 'configured') return;
-      const data = new AudioData({
-        format: 'f32',
-        sampleRate: RATE,
-        numberOfFrames: frame.length,
-        numberOfChannels: 1,
-        timestamp: time,
-        data: frame,
-      });
-      time += 20_000;
-      encoder.encode(data);
-      data.close();
-    };
-    const source = context.createMediaStreamSource(media);
-    source.connect(capture);
-    cleanup.push(() => {
-      capture.port.onmessage = null;
-      source.disconnect();
-    });
-
-    live = {
-      sessionId,
-      close,
-      post: (message) => {
-        if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
-      },
-    };
+    media ??= await openMedia(mine);
+    if (!media || mine !== attempt) return;
+    const next = await openLink(mine, sessionId, media);
+    if (!next || mine !== attempt) return;
+    link = next;
+    if (muted) next.post({ type: 'mute', muted: true });
     set({ status: 'joined' });
   } catch (error) {
     const denied = error instanceof DOMException && error.name === 'NotAllowedError';
     fail(
+      mine,
       denied
         ? 'The browser did not allow the microphone. Allow it for this site and join again.'
         : error instanceof Error
@@ -362,4 +424,4 @@ export const joinCall = async (sessionId: string): Promise<void> => {
 };
 
 /** Stop the agent's reply from the call (the same as the Stop button in the room). */
-export const interruptFromCall = () => live?.post({ type: 'interrupt' });
+export const interruptFromCall = () => link?.post({ type: 'interrupt' });

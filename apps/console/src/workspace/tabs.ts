@@ -15,6 +15,7 @@ import {
   SquareTerminal,
   type LucideIcon,
 } from 'lucide-react';
+import { MAIN_SESSION_ID } from '@chorus/host-web/protocol';
 import type { TabNode, WorkspaceModelInput } from 'react-resizable-panels';
 
 export type Pane =
@@ -168,7 +169,7 @@ export const WIDE: WorkspaceModelInput<Pane> = {
             id: MAIN,
             keepWhenEmpty: true,
             size: 72,
-            tabs: [tabOf({ kind: 'overview' })],
+            tabs: [tabOf({ kind: 'session', id: MAIN_SESSION_ID }), tabOf({ kind: 'overview' })],
           },
           {
             type: 'tabset',
@@ -199,6 +200,7 @@ export const NARROW: WorkspaceModelInput<Pane> = {
     id: MAIN,
     keepWhenEmpty: true,
     tabs: [
+      tabOf({ kind: 'session', id: MAIN_SESSION_ID }),
       tabOf({ kind: 'overview' }),
       tabOf({ kind: 'agents' }),
       tabOf({ kind: 'details' }),

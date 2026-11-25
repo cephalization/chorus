@@ -7,7 +7,10 @@
  *   WS   /api/web/sessions/:id/socket?participant=&name=    being in the room: typing, watching
  *   WS   /api/web/sessions/:id/voice?participant=&name=     being in the room's voice call
  *
- * Having either socket open is being in the room. On both, text frames are JSON messages.
+ * Having either socket open is having the room open. A person is counted as being there when
+ * their voice is in its call, or when they have it open and their voice is in no other room's
+ * call. Opening a socket for a session that ended opens the session again. On both sockets,
+ * text frames are JSON messages.
  *
  * Room socket: each `clip` message is followed by one binary frame, that clip's Ogg Opus bytes.
  * Clips are only sent here to someone who is alone in the room; with more people in it, the
@@ -20,6 +23,13 @@
  *   0x01  the agent's clip announced by the `clip` message before it; Ogg Opus bytes follow
  *   0x02  another caller's packet; the second byte is their slot, a raw Opus packet follows
  */
+/**
+ * The main room: the one session that is always open. People land in it, and work asked for
+ * in it gets a session of its own.
+ */
+export const MAIN_SESSION_ID = 'main';
+export const MAIN_ROOM_NAME = 'Main room';
+
 export type CreateSessionRequest = { readonly name?: string | undefined };
 export type CreateSessionResponse = { readonly sessionId: string; readonly roomId: string };
 

@@ -38,6 +38,12 @@ export type SessionRow = {
   repo: string | null;
   /** The sandbox port a worker is showing to the people in this session, if any. */
   previewPort: number | null;
+  /** Participant id to display name, for whoever is in the session's voice call now. */
+  callers: Record<string, string>;
+  /** When the session stopped being listed as open; null while it is listed. */
+  archivedAt: number | null;
+  /** The latest piece of work a worker did or is doing for the session. */
+  work: SessionWork | null;
   startedAt: number;
   endedAt: number | null;
   endReason: string | null;
@@ -51,17 +57,67 @@ export type SessionRow = {
   lastActivity: number;
 };
 
-/** One transcript line: a transcribed utterance, something the agent said, or a join/leave note. */
+/** Where a session's latest piece of work stands. */
+export type SessionWork = {
+  readonly id: string;
+  readonly state: 'working' | 'finished' | 'failed';
+  /** What was asked. */
+  readonly ask: string;
+  /** The worker's latest report, or the result in a sentence once finished. */
+  readonly text: string;
+  readonly t: number;
+};
+
+/** A piece of work as its transcript row shows it: the JSON in a `work` line's `text`. */
+export type WorkLine = {
+  readonly id: string;
+  readonly state: 'working' | 'finished' | 'failed';
+  readonly ask: string;
+  readonly by: string | null;
+  readonly worker: string | null;
+  readonly startedAt: number;
+  readonly endedAt: number | null;
+  /** The worker's reports, oldest first. */
+  readonly steps: ReadonlyArray<{ readonly t: number; readonly text: string }>;
+  /** How many lines said here were given to the worker while it worked. */
+  readonly told: number;
+  readonly tokens: number;
+  /** The result in a sentence, and the note it wrote. */
+  readonly result: string | null;
+  readonly note: string | null;
+};
+
+/**
+ * One transcript line: a transcribed utterance, something the agent said, or a join/leave note.
+ * Lines are ordered by `t`, then `seq`: a line moved in from another session keeps the time it
+ * was said.
+ */
 export type LineRow = {
   readonly id: string;
   readonly sessionId: string;
   readonly seq: number;
   readonly t: number;
-  /** `files`: an agent showed files; `text` is JSON `{ paths, caption? }`. */
-  readonly kind: 'utterance' | 'said' | 'note' | 'files';
+  /**
+   * `files`: an agent showed files; `text` is JSON `{ paths, caption?, openFor? }`.
+   * `work`: a piece of work; `text` is a JSON `WorkLine`, rewritten as the work goes on.
+   * `session`: a session the agent opened from here; `text` is JSON `{ sessionId, title }`.
+   * `moved`: lines were moved out; `text` is JSON `{ to, count }`.
+   * `prompt`: an offer to move; `text` is JSON `{ id, to, title, taken: [{ by, byId, to }] }`.
+   * `opened`: something opened for one person; `text` is JSON `{ what, target?, openFor }`.
+   */
+  readonly kind:
+    | 'utterance'
+    | 'said'
+    | 'note'
+    | 'files'
+    | 'work'
+    | 'session'
+    | 'moved'
+    | 'prompt'
+    | 'opened';
   readonly speaker: string | null;
   readonly speakerId: string | null;
-  readonly text: string;
+  text: string;
   readonly voicedMs: number | null;
   readonly interrupted: boolean;
   /** Typed into the session instead of spoken. */
@@ -126,7 +182,7 @@ export type EntryRow = {
 /** What a timeline row carries: an inbox event or a piece of runtime activity. */
 export type TimelineData =
   | { readonly type: 'feed'; readonly conversationId: string; readonly event: ConversationEvent }
-  | Exclude<ActivityEvent, { type: 'agent_text' | 'agent_usage' }>;
+  | Exclude<ActivityEvent, { type: 'agent_text' | 'agent_usage' | 'presence' }>;
 
 export type EventRow = {
   readonly id: string;

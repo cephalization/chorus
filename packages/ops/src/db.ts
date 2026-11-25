@@ -65,6 +65,13 @@ export const batchStatements = (batch: Batch): Statement[] => {
   };
   for (const [table, rows] of Object.entries(batch.upsert)) add(table, rows, 'replace');
   for (const [table, rows] of Object.entries(batch.insert)) add(table, rows, 'ignore');
+  for (let i = 0; i < batch.remove.line.length; i += ROWS_PER_STATEMENT) {
+    const ids = batch.remove.line.slice(i, i + ROWS_PER_STATEMENT);
+    out.push({
+      text: `delete from line where id in (${ids.map((_, n) => `$${n + 1}`).join(', ')})`,
+      values: ids,
+    });
+  }
   add(
     'counter',
     Object.entries(batch.counters).map(([key, value]) => ({ key, value })),

@@ -119,6 +119,22 @@ export const SessionRecords = Context.Reference<{
   defaultValue: () => ({ find: () => Effect.succeed(undefined) }),
 });
 
+/**
+ * Opening a session without a person doing it: the agent opens one for a piece of work asked
+ * for somewhere else. A host that can hold such sessions provides it; without one, nothing is
+ * opened and `create` gives undefined.
+ */
+export const SessionMaker = Context.Reference<{
+  readonly create: (input: { readonly title: string }) => Effect.Effect<SessionRef | undefined>;
+  /** Open an earlier session again, when it is one of this host's and has ended. */
+  readonly reopen: (sessionId: string) => Effect.Effect<boolean>;
+}>('@chorus/core/SessionMaker', {
+  defaultValue: () => ({
+    create: () => Effect.succeed(undefined),
+    reopen: () => Effect.succeed(false),
+  }),
+});
+
 /** What the agent does with a host's events. Hosts depend on this; features provide it. */
 export class Hooks extends Context.Service<Hooks, Handlers>()('@chorus/core/Hooks') {
   static readonly noop: Handlers = {
@@ -283,6 +299,13 @@ export type ActivityEvent =
       readonly t: number;
       readonly speaker: string;
       readonly worker: string;
+    }
+  | {
+      /** Who is in a session's voice call now: participant id to display name. */
+      readonly type: 'presence';
+      readonly t: number;
+      readonly sessionId: string;
+      readonly callers: Readonly<Record<string, string>>;
     }
   | {
       /** Captured audio that was dropped before the inbox (not speech, filler, or echo). */

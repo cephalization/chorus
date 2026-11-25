@@ -1,4 +1,4 @@
-import { Mic, MicOff, Phone, PhoneOff } from 'lucide-react';
+import { ArrowRightLeft, Mic, MicOff, Phone, PhoneOff } from 'lucide-react';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
@@ -45,42 +45,45 @@ export const Callers = ({ sessionId }: { sessionId: string }) => {
   );
 };
 
-/** Join, mute and leave for one session's voice call. */
+/**
+ * Voice for one session. With no voice anywhere: start or join its call. With voice in another
+ * session: "Talk here", which moves it. With voice here: mute, and leave voice altogether.
+ */
 export const CallControls = ({ sessionId }: { sessionId: string }) => {
   const call = useCall();
   const { voice } = useRoomInfo(sessionId);
   const here = call.sessionId === sessionId;
+  const elsewhere = !here && call.status !== 'idle';
   if (!here || call.status === 'idle') {
     const unsupported = voiceSupport();
+    const label = elsewhere ? 'Talk here' : voice.length ? 'Join voice' : 'Start voice';
     const button = (
       <Button
         size="sm"
-        variant={voice.length ? 'default' : 'outline'}
+        variant={voice.length || elsewhere ? 'default' : 'outline'}
         disabled={unsupported !== undefined}
         onClick={() => {
-          // Audio may only start from a click; this is the click.
           unlockAudio();
           void joinCall(sessionId);
         }}
       >
-        <Phone />
+        {elsewhere ? <ArrowRightLeft /> : <Phone />}
         {/* The name stays for screen readers when a narrow pane shows only the icon. */}
-        <span className="sr-only @xl:not-sr-only">
-          {voice.length ? 'Join voice' : 'Start voice'}
-        </span>
+        <span className="sr-only @xl:not-sr-only">{label}</span>
       </Button>
     );
-    return unsupported ? (
+    return (
       <Tooltip>
         <TooltipTrigger asChild>
-          <span tabIndex={0}>{button}</span>
+          <span tabIndex={unsupported ? 0 : -1}>{button}</span>
         </TooltipTrigger>
         <TooltipContent side="bottom" className="max-w-64">
-          {unsupported}
+          {unsupported ??
+            (elsewhere
+              ? 'Move your voice to this session. Your microphone stays on.'
+              : 'Talk in this session. You stay connected until you leave voice.')}
         </TooltipContent>
       </Tooltip>
-    ) : (
-      button
     );
   }
   if (call.status === 'connecting') {
@@ -115,5 +118,26 @@ export const CallControls = ({ sessionId }: { sessionId: string }) => {
         <span className="sr-only @xl:not-sr-only">Leave voice</span>
       </Button>
     </>
+  );
+};
+
+/** Who is in a session's call, from the synced session row: shown where the room is not open. */
+export const CallerNames = ({ callers }: { callers: Readonly<Record<string, string>> }) => {
+  const names = Object.values(callers);
+  if (!names.length) return null;
+  return (
+    <span className="flex items-center -space-x-1" aria-label={`In voice: ${names.join(', ')}`}>
+      {names.slice(0, 3).map((name, i) => (
+        <Tooltip key={i}>
+          <TooltipTrigger asChild>
+            <Avatar className="ring-background size-5 ring-1">
+              <AvatarFallback className="text-[10px]">{initials(name)}</AvatarFallback>
+            </Avatar>
+          </TooltipTrigger>
+          <TooltipContent side="right">{name} is talking here</TooltipContent>
+        </Tooltip>
+      ))}
+      {names.length > 3 && <span className="pl-2 text-xs">+{names.length - 3}</span>}
+    </span>
   );
 };

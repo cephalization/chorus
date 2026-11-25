@@ -1,11 +1,15 @@
 /** The panel beside the activity bar: a list to pick from. Picking opens a tab. */
 import { useQuery } from '@rocicorp/zero/react';
-import { Bot, Info, MessagesSquare, PanelRight, type LucideIcon } from 'lucide-react';
+import { MAIN_SESSION_ID } from '@chorus/host-web/protocol';
+import type { SessionWork } from '@chorus/ops/rows';
+import { Bot, ChevronRight, Info, PanelRight, type LucideIcon } from 'lucide-react';
 import { Suspense, lazy, type ReactNode } from 'react';
 import { Blank } from '@/components/blank';
 import { Frame, PaneHeader } from '@/components/layout';
 import { NewSession } from '@/components/new-session';
-import { Dot } from '@/components/status';
+import { CallerNames } from '@/components/call';
+import { Dot, type Tone } from '@/components/status';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Button } from '@/components/ui/button';
 import {
   Item,
@@ -18,10 +22,11 @@ import {
 } from '@/components/ui/item';
 import { Spinner } from '@/components/ui/spinner';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { bytes, clock, compact, dateTime, ms, percent } from '@/lib/format';
-import { Ago, Elapsed } from '@/lib/time';
+import { bytes, clock, compact, ms, percent } from '@/lib/format';
+import { Ago } from '@/lib/time';
 import { cn } from '@/lib/utils';
-import { sessionTitle } from '@/panes/session';
+import { isMain, sessionTitle } from '@/panes/session';
+import type { Session } from '@/zero/schema';
 import { useMeasures, useRuntime } from '@/zero/hooks';
 import { queries } from '@/zero/queries';
 import { useFocus, useWorkspace, type Activity } from './store.ts';
@@ -98,9 +103,47 @@ const List = ({ children }: { children: ReactNode }) => (
   </div>
 );
 
+const WORK: Record<SessionWork['state'], [Tone, string]> = {
+  working: ['info', 'working'],
+  finished: ['live', 'finished'],
+  failed: ['stop', 'failed'],
+};
+
+const SessionRow = ({ session }: { session: Session }) => {
+  const talking = Object.keys(session.callers).length > 0;
+  const work = session.work ? WORK[session.work.state] : undefined;
+  return (
+    <Row
+      pane={{ kind: 'session', id: session.id }}
+      media={
+        <Dot
+          tone={talking ? 'live' : (work?.[0] ?? 'muted')}
+          pulse={talking || session.work?.state === 'working'}
+        />
+      }
+      title={sessionTitle(session)}
+      description={
+        isMain(session) ? (
+          'Always open'
+        ) : (
+          <>
+            {work ? `${work[1]} · ` : ''}
+            <Ago t={session.lastActivity} />
+            {session.repo ? ` · ${session.repo}` : ''}
+          </>
+        )
+      }
+      trailing={talking ? <CallerNames callers={session.callers} /> : undefined}
+    />
+  );
+};
+
 const SessionsSide = () => {
   const { open } = useWorkspace();
-  const [sessions, result] = useQuery(queries.sessions.recent());
+  const [main] = useQuery(queries.sessions.byId({ id: MAIN_SESSION_ID }));
+  const [sessions, result] = useQuery(queries.sessions.open());
+  const [archived] = useQuery(queries.sessions.archived());
+  const others = sessions.filter((session) => !isMain(session));
   return (
     <Frame>
       <PaneHeader title="Sessions">
@@ -111,34 +154,32 @@ const SessionsSide = () => {
         />
         <NewSession />
       </PaneHeader>
-      {sessions.length ? (
-        <List>
-          {sessions.map((session) => {
-            const live = session.endedAt == null;
-            return (
-              <Row
-                key={session.id}
-                pane={{ kind: 'session', id: session.id }}
-                media={<Dot tone={live ? 'live' : 'muted'} pulse={live} />}
-                title={sessionTitle(session)}
-                description={
-                  live ? <Elapsed since={session.startedAt} /> : dateTime(session.startedAt)
-                }
-                trailing={session.utterances}
-              />
-            );
-          })}
-        </List>
-      ) : (
-        <Blank
-          icon={MessagesSquare}
-          title={result.type === 'complete' ? 'No sessions yet' : 'Loading sessions…'}
-          className="flex-1"
-        >
-          {result.type === 'complete' &&
-            'Create a session to type or talk with the agent. With Discord set up, one also starts when the agent joins a voice channel.'}
-        </Blank>
-      )}
+      <List>
+        {main && <SessionRow session={main} />}
+        {others.map((session) => (
+          <SessionRow key={session.id} session={session} />
+        ))}
+        {others.length === 0 && (
+          <p className="text-muted-foreground px-3 py-2 text-xs">
+            {result.type === 'complete'
+              ? 'No sessions are open. Ask for work in the main room and the agent opens one, or create one.'
+              : 'Loading sessions…'}
+          </p>
+        )}
+        {archived.length > 0 && (
+          <Collapsible className="mt-2">
+            <CollapsibleTrigger className="text-muted-foreground hover:text-foreground flex w-full items-center gap-1 px-3 py-1.5 text-xs [&[data-state=open]>svg]:rotate-90">
+              <ChevronRight className="size-3.5 transition-transform" />
+              Archived ({archived.length})
+            </CollapsibleTrigger>
+            <CollapsibleContent className="flex flex-col gap-1 pt-1">
+              {archived.map((session) => (
+                <SessionRow key={session.id} session={session} />
+              ))}
+            </CollapsibleContent>
+          </Collapsible>
+        )}
+      </List>
     </Frame>
   );
 };

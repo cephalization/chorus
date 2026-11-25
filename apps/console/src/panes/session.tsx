@@ -1,9 +1,10 @@
 import { useQuery } from '@rocicorp/zero/react';
-import { Info, MessagesSquare, MonitorPlay, Pin, Power } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { Info, MessagesSquare, MonitorPlay, Pin } from 'lucide-react';
+import { MAIN_ROOM_NAME, MAIN_SESSION_ID } from '@chorus/host-web/protocol';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParentTabState } from 'react-resizable-panels';
 import { Blank } from '@/components/blank';
-import { CallControls, Callers } from '@/components/call';
+import { CallControls, CallerNames, Callers } from '@/components/call';
 import { Composer } from '@/components/composer';
 import { DecisionSplit } from '@/components/decisions';
 import { Facts, Frame, PaneHeader, Stack } from '@/components/layout';
@@ -16,17 +17,9 @@ import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { previewAddress, previewOf } from '@/lib/auth';
 import { dateTime, initials, shortId } from '@/lib/format';
-import {
-  endSession,
-  resumeSession,
-  unlockAudio,
-  useIdentity,
-  useRoom,
-  type Identity,
-} from '@/lib/room';
-import { leaveCall, useCall, useRoomInfo } from '@/lib/voice';
+import { unlockAudio, useIdentity, useRoom, type Identity } from '@/lib/room';
+import { useCall, useRoomInfo } from '@/lib/voice';
 import { Ago, Elapsed } from '@/lib/time';
-import { cn } from '@/lib/utils';
 import { useRuntime } from '@/zero/hooks';
 import { queries } from '@/zero/queries';
 import type { Session } from '@/zero/schema';
@@ -37,7 +30,9 @@ const LINES_AT_FIRST = 1500;
 const LINES_MORE = 5000;
 const LINES_AT_MOST = 50_000;
 
-export const sessionTitle = (session: Session) => session.roomId || shortId(session.id);
+export const isMain = (session: Pick<Session, 'id'>) => session.id === MAIN_SESSION_ID;
+export const sessionTitle = (session: Session) =>
+  isMain(session) ? MAIN_ROOM_NAME : session.roomId || shortId(session.id);
 const title = sessionTitle;
 
 const Details = ({ session, pinned }: { session: Session; pinned: boolean }) => {
@@ -152,8 +147,13 @@ const Conversation = ({ session }: { session: Session }) => {
   // was said.
   const synced = useMemo(() => rows.filter((row) => row.kind !== 'note').reverse(), [rows]);
   const live = session.endedAt == null;
+  const main = isMain(session);
   /** Only sessions made in a browser can be taken part in from one. */
-  const joinable = live && session.host === 'web';
+  const web = session.host === 'web';
+  // A session that ended (everyone left it) is opened again by connecting to it. Reading one
+  // does not do that: typing or talking in it does.
+  const [woke, setWoke] = useState(false);
+  const joinable = web && (live || woke);
   // Alone in the room and outside its call, replies are played here, and only while this tab
   // is the one shown in its tabset. In the call they are played by the call, wherever you look.
   const visible = useParentTabState()?.isVisible ?? true;
@@ -161,11 +161,12 @@ const Conversation = ({ session }: { session: Session }) => {
   const info = useRoomInfo(session.id);
   const call = useCall();
   const inCall = call.sessionId === session.id && call.status !== 'idle';
-  // A call does not outlast its session.
+  /** Lines typed before the room was connected: sent as soon as it is. */
+  const queued = useRef<string[]>([]);
   useEffect(() => {
-    if (!live && call.sessionId === session.id) leaveCall();
-  }, [live, call.sessionId, session.id]);
-  const [reopen, setReopen] = useState<{ busy: boolean; error?: string }>({ busy: false });
+    if (room.state !== 'joined') return;
+    for (const text of queued.current.splice(0)) room.send(text);
+  }, [room.state]);
   const [previews, setPreviews] = useState<string>();
   useEffect(() => {
     void previewAddress().then(setPreviews);
@@ -178,7 +179,9 @@ const Conversation = ({ session }: { session: Session }) => {
       <PaneHeader
         title={title(session)}
         description={
-          live ? (
+          main ? (
+            'Always open. Work asked for here gets a session of its own.'
+          ) : live || web ? (
             <>
               Started <Ago t={session.startedAt} />
             </>
@@ -187,10 +190,12 @@ const Conversation = ({ session }: { session: Session }) => {
           )
         }
       >
-        <ToneBadge tone={live ? 'live' : 'muted'} className="hidden gap-1.5 @sm:inline-flex">
-          <Dot tone={live ? 'live' : 'muted'} pulse={live} />
-          {live ? 'live' : 'ended'}
-        </ToneBadge>
+        {!web && (
+          <ToneBadge tone={live ? 'live' : 'muted'} className="hidden gap-1.5 @sm:inline-flex">
+            <Dot tone={live ? 'live' : 'muted'} pulse={live} />
+            {live ? 'live' : 'ended'}
+          </ToneBadge>
+        )}
         {session.previewPort != null && previews && (
           <Button variant="outline" size="sm" asChild>
             <a
@@ -204,19 +209,19 @@ const Conversation = ({ session }: { session: Session }) => {
             </a>
           </Button>
         )}
-        <RepoTag session={session} />
-        {joinable && (
+        {!main && <RepoTag session={session} />}
+        {web && (
           <>
-            <Callers sessionId={session.id} />
+            {joinable ? (
+              <Callers sessionId={session.id} />
+            ) : (
+              <CallerNames callers={session.callers} />
+            )}
             <CallControls sessionId={session.id} />
-            <Button variant="ghost" size="sm" onClick={() => void endSession(session.id)}>
-              <Power />
-              <span className="sr-only @xl:not-sr-only">End session</span>
-            </Button>
           </>
         )}
       </PaneHeader>
-      {call.error && call.sessionId === undefined && joinable && (
+      {call.error && call.sessionId === undefined && web && (
         <p className="text-stop shrink-0 border-b px-4 py-2 text-sm">{call.error}</p>
       )}
       {earlier && (
@@ -236,8 +241,10 @@ const Conversation = ({ session }: { session: Session }) => {
         <Transcript lines={lines} agent={runtime?.agent ?? 'Agent'} speaking={session.speaking} />
       ) : (
         <Blank icon={MessagesSquare} title="Nothing said yet" className="flex-1">
-          {joinable &&
-            'Type a message, or start a voice call and talk. Replies are spoken and shown as text.'}
+          {web &&
+            (main
+              ? 'This is where people land. Type or talk here; work you ask for is done in a session of its own, listed under Sessions.'
+              : 'Type a message, or talk here. Replies are spoken and shown as text.')}
         </Blank>
       )}
       {joinable && info.people > 1 && !inCall && (
@@ -247,52 +254,33 @@ const Conversation = ({ session }: { session: Session }) => {
           text.
         </p>
       )}
-      {joinable && (
+      {web && (
         <Composer
-          state={room.state}
+          state={joinable ? room.state : 'joined'}
           name={who.name}
           replying={session.speaking != null}
           onInterrupt={room.interrupt}
           onSend={(text) => {
-            const ok = room.send(text);
-            if (ok) add(text);
-            return ok;
+            if (room.state === 'joined' && room.send(text)) {
+              add(text);
+              return true;
+            }
+            // Not connected yet (the session had ended): it is sent once the room is open.
+            unlockAudio();
+            queued.current.push(text);
+            setWoke(true);
+            add(text);
+            return true;
           }}
         />
       )}
-      {!live &&
-        (session.host === 'web' ? (
-          <div className="flex shrink-0 items-center justify-between gap-4 border-t p-4">
-            <p className={cn('text-sm', reopen.error ? 'text-stop' : 'text-muted-foreground')}>
-              {reopen.error ??
-                'Everyone left, so this session ended. Open it again to continue where it stopped.'}
-            </p>
-            <Button
-              size="sm"
-              disabled={reopen.busy}
-              onClick={() => {
-                // Audio may only start from a click; this is the click.
-                unlockAudio();
-                setReopen({ busy: true });
-                resumeSession(session.id).then(
-                  // The room is entered once the synced session shows as live.
-                  () => setReopen({ busy: false }),
-                  (e: unknown) =>
-                    setReopen({ busy: false, error: e instanceof Error ? e.message : String(e) }),
-                );
-              }}
-            >
-              {reopen.busy && <Spinner />}
-              Open again
-            </Button>
-          </div>
-        ) : (
-          <div className="flex shrink-0 items-center border-t p-4">
-            <p className="text-muted-foreground text-sm">
-              This session ended when the call did. A new call starts a new session.
-            </p>
-          </div>
-        ))}
+      {!web && !live && (
+        <div className="flex shrink-0 items-center border-t p-4">
+          <p className="text-muted-foreground text-sm">
+            This session ended when the call did. A new call starts a new session.
+          </p>
+        </div>
+      )}
     </Frame>
   );
 };

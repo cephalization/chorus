@@ -156,7 +156,9 @@ describe('WebHost', () => {
         yield* Effect.sleep('30 millis');
       }).pipe(Effect.provide(stack), Effect.scoped),
     );
+    // The main room is opened with the host and ends only with it.
     expect(events).toEqual([
+      'start web Main room',
       'start web Lounge',
       'join Sam',
       'text Sam: hello there (oneOnOne=true)',
@@ -164,6 +166,7 @@ describe('WebHost', () => {
       'end left',
       'resume web Lounge',
       'join Sam',
+      'end shutdown',
       'end shutdown',
     ]);
   });

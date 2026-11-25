@@ -29,6 +29,10 @@ export type ConversationEvent =
       readonly typed?: true | undefined;
       /** The host verified this speaker owns the deployment. */
       readonly owner?: true | undefined;
+      /** The line was said in another conversation and moved here; `t` is when it was said. */
+      readonly movedFrom?: string | undefined;
+      /** A copy of a line said in another conversation, which keeps it too (a request for work). */
+      readonly copiedFrom?: string | undefined;
     }
   | {
       /** What the agent actually said aloud; `interrupted` when it was cut off part-way. */
@@ -36,6 +40,81 @@ export type ConversationEvent =
       readonly t: number;
       readonly text: string;
       readonly interrupted?: true;
+      readonly movedFrom?: string | undefined;
+    }
+  | {
+      /**
+       * Lines were moved out of this conversation into another. `ts` are the times of the moved
+       * lines, which is how they are told apart here; they no longer count as part of this one.
+       */
+      readonly type: 'moved';
+      readonly t: number;
+      readonly to: string;
+      readonly ts: ReadonlyArray<number>;
+      readonly by?: string | undefined;
+    }
+  | {
+      /** The agent opened a session for a piece of work asked for here (the main room). */
+      readonly type: 'session_opened';
+      readonly t: number;
+      readonly sessionId: string;
+      readonly title: string;
+    }
+  | {
+      /**
+       * A piece of work by a worker for this conversation, as it goes: `started` (with what
+       * was asked and by whom), `progress` (the worker's report), `told` (a line said here was
+       * given to the worker while it worked), and `finished` or `failed` (with the result in a
+       * sentence and the note's path). Events of one piece of work share its `id`.
+       */
+      readonly type: 'work';
+      readonly t: number;
+      readonly id: string;
+      readonly state: 'started' | 'progress' | 'told' | 'finished' | 'failed';
+      readonly worker?: string | undefined;
+      readonly ask?: string | undefined;
+      readonly by?: string | undefined;
+      readonly text?: string | undefined;
+      readonly note?: string | undefined;
+    }
+  | {
+      /** The session stopped being listed as open (its work is finished, or it was idle), or was opened again. */
+      readonly type: 'archived' | 'reopened';
+      readonly t: number;
+      readonly by?: string | undefined;
+      readonly reason?: string | undefined;
+    }
+  | {
+      /**
+       * The talk here has been about other work for a while: people are offered a move to
+       * the session it belongs to (`to`), or to a new one (`to` null, `title` suggested).
+       * `since` is when the off-topic talk began.
+       */
+      readonly type: 'move_prompt';
+      readonly t: number;
+      readonly id: string;
+      readonly to: string | null;
+      readonly title: string;
+      readonly since: number;
+    }
+  | {
+      /** Someone accepted a move prompt: they went to `to`, and the off-topic lines went there. */
+      readonly type: 'move_taken';
+      readonly t: number;
+      readonly id: string;
+      readonly to: string;
+      readonly title: string;
+      readonly by: string;
+      readonly byId: string;
+    }
+  | {
+      /** The agent opened something beside the conversation for one person, who asked to see it. */
+      readonly type: 'opened';
+      readonly t: number;
+      readonly what: 'preview' | 'session';
+      /** For a session, its id. */
+      readonly target?: string | undefined;
+      readonly openFor: string;
     }
   | {
       readonly type: 'participant_joined' | 'participant_left';
@@ -60,6 +139,9 @@ export type ConversationEvent =
       readonly t: number;
       readonly paths: ReadonlyArray<string>;
       readonly caption?: string | undefined;
+      /** The participant who asked to see them: for that person they open beside the conversation. */
+      readonly openFor?: string | undefined;
+      readonly movedFrom?: string | undefined;
     }
   | {
       /**

@@ -81,6 +81,33 @@ const describe = (row: TimelineEvent): [LucideIcon, Tone, ReactNode] => {
               {f.interrupted ? ' (interrupted)' : ''}
             </>,
           ];
+        case 'work':
+          return [
+            Bot,
+            f.state === 'failed' ? 'stop' : 'info',
+            <>
+              Work {f.state}
+              {f.text || f.ask ? <>: {quote(f.text ?? f.ask ?? '')}</> : null}
+            </>,
+          ];
+        case 'session_opened':
+          return [DoorOpen, 'info', <>The agent opened the session {quote(f.title)}</>];
+        case 'archived':
+          return [DoorOpen, 'muted', <>The session was archived</>];
+        case 'reopened':
+          return [DoorOpen, 'muted', <>The session was opened again</>];
+        case 'moved':
+          return [DoorOpen, 'muted', <>{f.ts.length} lines were moved to another session</>];
+        case 'move_prompt':
+          return [DoorOpen, 'muted', <>A move to {quote(f.title)} was offered</>];
+        case 'move_taken':
+          return [
+            DoorOpen,
+            'muted',
+            <>
+              {f.by} moved to {quote(f.title)}
+            </>,
+          ];
       }
       return [Ear, 'muted', null];
     }

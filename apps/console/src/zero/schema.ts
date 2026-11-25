@@ -15,6 +15,7 @@ import {
 } from '@rocicorp/zero';
 import type {
   AgentRow,
+  SessionWork,
   EntryRow,
   ClassificationRow,
   LineRow,
@@ -49,6 +50,9 @@ const session = table('session')
     spaceId: string().from('space_id').optional(),
     repo: string().optional(),
     previewPort: number().from('preview_port').optional(),
+    callers: json<Record<string, string>>(),
+    archivedAt: number().from('archived_at').optional(),
+    work: json<SessionWork>().optional(),
     startedAt: number().from('started_at'),
     endedAt: number().from('ended_at').optional(),
     endReason: string().from('end_reason').optional(),

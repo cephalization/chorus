@@ -63,8 +63,8 @@ const Call = () => {
       <button type="button" className={button} onClick={() => open({ kind: 'session', id })}>
         <Dot tone={call.status === 'joined' ? 'live' : 'warn'} pulse={call.selfSpeaking} />
         <span className="text-foreground max-w-40 truncate">
-          {call.status === 'joined' ? 'In voice' : 'Joining voice'}
-          {session ? `: ${sessionTitle(session)}` : ''}
+          {call.status === 'joined' ? 'Your voice is in' : 'Moving your voice to'}
+          {session ? ` ${sessionTitle(session)}` : ' a session'}
         </span>
       </button>
       <button
@@ -78,7 +78,7 @@ const Call = () => {
       <button
         type="button"
         className={`${button} [&_svg]:size-3.5`}
-        aria-label="Leave the voice call"
+        aria-label="Leave voice"
         onClick={leaveCall}
       >
         <PhoneOff />

@@ -40,6 +40,9 @@ create table if not exists session (
 );
 alter table session add column if not exists repo text;
 alter table session add column if not exists preview_port integer;
+alter table session add column if not exists callers jsonb not null default '{}';
+alter table session add column if not exists archived_at double precision;
+alter table session add column if not exists work jsonb;
 create index if not exists session_started on session (started_at);
 
 create table if not exists line (
@@ -56,6 +59,7 @@ create table if not exists line (
 );
 alter table line add column if not exists typed boolean not null default false;
 create index if not exists line_session on line (session_id, seq);
+create index if not exists line_session_t on line (session_id, t);
 
 create table if not exists classification (
   id text primary key,
@@ -152,7 +156,7 @@ create table if not exists counter (
 /** Columns stored as JSON, per table: the writer has to say so for each value. */
 export const jsonColumns: Readonly<Record<string, ReadonlyArray<string>>> = {
   runtime: ['counters'],
-  session: ['participants'],
+  session: ['participants', 'callers', 'work'],
   classification: ['verdict'],
   entry: ['params'],
   event: ['data'],

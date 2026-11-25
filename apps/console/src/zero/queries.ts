@@ -26,6 +26,13 @@ export const queries = defineQueries({
 
   sessions: {
     recent: defineQuery(() => zql.session.orderBy('startedAt', 'desc').limit(60)),
+    /** The sessions listed as open, the one used most recently first. */
+    open: defineQuery(() =>
+      zql.session.where('archivedAt', 'IS', null).orderBy('lastActivity', 'desc').limit(100),
+    ),
+    archived: defineQuery(() =>
+      zql.session.where('archivedAt', 'IS NOT', null).orderBy('archivedAt', 'desc').limit(100),
+    ),
     live: defineQuery(() => zql.session.where('endedAt', 'IS', null).orderBy('startedAt', 'desc')),
     byId: defineQuery(z.object({ id: z.string() }), ({ args: { id } }) =>
       zql.session.where('id', id).one(),
@@ -38,6 +45,7 @@ export const queries = defineQueries({
     ({ args: { sessionId, limit } }) =>
       zql.line
         .where('sessionId', sessionId)
+        .orderBy('t', 'desc')
         .orderBy('seq', 'desc')
         .limit(limit)
         .related('classifications', (q) => q.orderBy('t', 'asc')),

@@ -18,6 +18,7 @@ import type {
   SampleRow,
   SessionRow,
   TurnRow,
+  WorkLine,
 } from './rows.ts';
 
 export type OpsEvent =
@@ -41,15 +42,18 @@ export type Batch = {
     readonly agent: AgentRow[];
     readonly turn: TurnRow[];
     readonly entry: EntryRow[];
+    /** Most lines are written once; a piece of work's line is rewritten as the work goes on. */
+    readonly line: LineRow[];
   };
   /** Rows that are written once and never change. */
   readonly insert: {
-    readonly line: LineRow[];
     readonly classification: ClassificationRow[];
     readonly event: EventRow[];
     readonly measure: MeasureRow[];
     readonly sample: SampleRow[];
   };
+  /** Lines to delete, by id: they were moved to another session. */
+  readonly remove: { readonly line: string[] };
   /** Amounts to add to the running totals. */
   readonly counters: Record<string, number>;
 };
@@ -69,6 +73,10 @@ type LiveSession = {
   recent: Array<{ id: string; speaker: string; text: string }>;
   /** When the last human line landed, until the agent starts answering it. */
   pendingSince?: number | undefined;
+  /** The ids of the lines that can be moved out, by kind and time. */
+  readonly at: Map<string, string>;
+  /** The lines that are rewritten in place: pieces of work and move prompts, by their id. */
+  readonly kept: Map<string, LineRow>;
 };
 
 type LiveTurn = { readonly row: TurnRow; readonly entries: EntryRow[] };
@@ -88,6 +96,8 @@ export const makeProjector = (options: ProjectorOptions) => {
   const dirtyTurns = new Set<LiveTurn>();
   const dirtyEntries = new Set<EntryRow>();
   let lines: LineRow[] = [];
+  let removed: string[] = [];
+  const dirtyLines = new Set<LineRow>();
   let classifications: ClassificationRow[] = [];
   let events: EventRow[] = [];
   let measures: MeasureRow[] = [];
@@ -111,6 +121,9 @@ export const makeProjector = (options: ProjectorOptions) => {
           spaceId: null,
           repo: null,
           previewPort: null,
+          callers: {},
+          archivedAt: null,
+          work: null,
           startedAt: t,
           endedAt: null,
           endReason: null,
@@ -123,6 +136,8 @@ export const makeProjector = (options: ProjectorOptions) => {
         },
         lines: 0,
         recent: [],
+        at: new Map(),
+        kept: new Map(),
       };
       sessions.set(id, live);
     }
@@ -154,6 +169,23 @@ export const makeProjector = (options: ProjectorOptions) => {
     };
     lines.push(row);
     return row;
+  };
+  /** A line that is rewritten as things go on, found again by `key`. */
+  const keptLine = (live: LiveSession, key: string, t: number, kind: LineRow['kind']) => {
+    let row = live.kept.get(key);
+    if (!row) {
+      row = line(live, t, kind, '');
+      live.kept.set(key, row);
+    }
+    dirtyLines.add(row);
+    return row;
+  };
+  const workOf = (row: LineRow): WorkLine | undefined => {
+    try {
+      return JSON.parse(row.text) as WorkLine;
+    } catch {
+      return undefined;
+    }
   };
 
   const agent = (name: string, t: number): AgentRow => {
@@ -208,9 +240,126 @@ export const makeProjector = (options: ProjectorOptions) => {
             : 'The preview was taken away',
         );
         break;
-      case 'shown':
-        line(live, e.t, 'files', JSON.stringify({ paths: e.paths, caption: e.caption }));
+      case 'shown': {
+        const row = line(
+          live,
+          e.t,
+          'files',
+          JSON.stringify({ paths: e.paths, caption: e.caption, openFor: e.openFor }),
+        );
+        live.at.set(`shown:${e.t}`, row.id);
         break;
+      }
+      case 'opened':
+        line(
+          live,
+          e.t,
+          'opened',
+          JSON.stringify({ what: e.what, target: e.target, openFor: e.openFor }),
+        );
+        break;
+      case 'session_opened':
+        line(live, e.t, 'session', JSON.stringify({ sessionId: e.sessionId, title: e.title }));
+        break;
+      case 'archived':
+        s.archivedAt = e.t;
+        line(
+          live,
+          e.t,
+          'note',
+          `${e.by ?? 'The agent'} archived the session${e.reason ? ` (${e.reason})` : ''}`,
+        );
+        break;
+      case 'reopened':
+        s.archivedAt = null;
+        line(live, e.t, 'note', `${e.by ?? 'Someone'} opened the session again`);
+        break;
+      case 'moved': {
+        const gone = new Set(e.ts);
+        let count = 0;
+        let first = e.t;
+        for (const [key, id] of live.at) {
+          const t = Number(key.slice(key.indexOf(':') + 1));
+          if (!gone.has(t)) continue;
+          live.at.delete(key);
+          removed.push(id);
+          lines = lines.filter((l) => l.id !== id);
+          first = Math.min(first, t);
+          count++;
+        }
+        // The marker stays where the first of the moved lines was.
+        if (count) line(live, first, 'moved', JSON.stringify({ to: e.to, count, by: e.by }));
+        break;
+      }
+      case 'move_prompt': {
+        const row = keptLine(live, `prompt:${e.id}`, e.t, 'prompt');
+        row.text = JSON.stringify({
+          id: e.id,
+          to: e.to,
+          title: e.title,
+          since: e.since,
+          taken: [],
+        });
+        break;
+      }
+      case 'move_taken': {
+        const row = live.kept.get(`prompt:${e.id}`);
+        if (!row) break;
+        const prompt = JSON.parse(row.text) as {
+          taken: unknown[];
+          to: string | null;
+          title: string;
+        };
+        row.text = JSON.stringify({
+          ...prompt,
+          to: e.to,
+          title: e.title,
+          taken: [...prompt.taken, { by: e.by, byId: e.byId, to: e.to }],
+        });
+        dirtyLines.add(row);
+        break;
+      }
+      case 'work': {
+        const row = keptLine(live, `work:${e.id}`, e.t, 'work');
+        const before = workOf(row);
+        const work: WorkLine = {
+          id: e.id,
+          state: before?.state ?? 'working',
+          ask: before?.ask ?? e.ask ?? '',
+          by: before?.by ?? e.by ?? null,
+          worker: e.worker ?? before?.worker ?? null,
+          startedAt: before?.startedAt ?? e.t,
+          endedAt: before?.endedAt ?? null,
+          steps: before?.steps ?? [],
+          told: before?.told ?? 0,
+          tokens: before?.tokens ?? 0,
+          result: before?.result ?? null,
+          note: before?.note ?? null,
+        };
+        const next: WorkLine =
+          e.state === 'progress'
+            ? { ...work, steps: [...work.steps, { t: e.t, text: e.text ?? '' }].slice(-40) }
+            : e.state === 'told'
+              ? { ...work, told: work.told + 1 }
+              : e.state === 'finished' || e.state === 'failed'
+                ? {
+                    ...work,
+                    state: e.state,
+                    endedAt: e.t,
+                    result: e.text ?? work.result,
+                    note: e.note ?? work.note,
+                  }
+                : { ...work, state: 'working', endedAt: null };
+        row.text = JSON.stringify(next);
+        s.work = {
+          id: next.id,
+          state: next.state,
+          ask: next.ask,
+          text: next.result ?? next.steps.at(-1)?.text ?? '',
+          t: e.t,
+        };
+        break;
+      }
       case 'repo':
         s.repo = e.repo;
         line(
@@ -250,6 +399,9 @@ export const makeProjector = (options: ProjectorOptions) => {
           voicedMs: e.voicedMs,
           typed: e.typed === true,
         });
+        live.at.set(`utterance:${e.t}`, row.id);
+        // A line moved or copied in was said some time ago: nothing is waiting on it.
+        if (e.movedFrom || e.copiedFrom) live.pendingSince = undefined;
         live.recent.push({ id: row.id, speaker: e.speaker, text: e.text });
         if (live.recent.length > 24) live.recent.shift();
         break;
@@ -264,7 +416,10 @@ export const makeProjector = (options: ProjectorOptions) => {
         s.speaking = null;
         count('said');
         if (e.interrupted) count('interrupted');
-        line(live, e.t, 'said', e.text, { interrupted: e.interrupted === true });
+        live.at.set(
+          `said:${e.t}`,
+          line(live, e.t, 'said', e.text, { interrupted: e.interrupted === true }).id,
+        );
         break;
     }
   };
@@ -275,6 +430,7 @@ export const makeProjector = (options: ProjectorOptions) => {
     if (
       event.type !== 'agent_text' &&
       event.type !== 'agent_usage' &&
+      event.type !== 'presence' &&
       event.type !== 'stats' &&
       event.type !== 'fs'
     ) {
@@ -339,6 +495,13 @@ export const makeProjector = (options: ProjectorOptions) => {
         count(event.kind);
         if (!event.ok) count(`${event.kind}:failed`);
         break;
+      case 'presence': {
+        const live = sessions.get(event.sessionId);
+        if (!live) break;
+        live.row.callers = { ...event.callers };
+        dirtySessions.add(live);
+        break;
+      }
       case 'noise':
         count('noise');
         count(`noise:${event.reason}`);
@@ -410,6 +573,19 @@ export const makeProjector = (options: ProjectorOptions) => {
         a.outputTokens += event.outputTokens;
         count('tokens:in', event.inputTokens);
         count('tokens:out', event.outputTokens);
+        // A worker's tokens are shown on the piece of work it is doing.
+        for (const session of sessions.values()) {
+          for (const row of session.kept.values()) {
+            if (row.kind !== 'work') continue;
+            const work = workOf(row);
+            if (!work || work.state !== 'working' || work.worker !== event.agent) continue;
+            row.text = JSON.stringify({
+              ...work,
+              tokens: work.tokens + event.inputTokens + event.outputTokens,
+            });
+            dirtyLines.add(row);
+          }
+        }
         const live = turnOf(event.turn);
         if (live) {
           live.row.inputTokens += event.inputTokens;
@@ -485,9 +661,12 @@ export const makeProjector = (options: ProjectorOptions) => {
         agent: [...dirtyAgents].map((a) => ({ ...a })),
         turn: [...dirtyTurns].map((t) => ({ ...t.row })),
         entry: [...dirtyEntries].map((e) => ({ ...e })),
+        line: [...new Set([...lines, ...dirtyLines])]
+          .filter((l) => !removed.includes(l.id))
+          .map((l) => ({ ...l })),
       },
+      remove: { line: removed },
       insert: {
-        line: lines,
         classification: classifications,
         event: events,
         measure: measures,
@@ -503,6 +682,8 @@ export const makeProjector = (options: ProjectorOptions) => {
     dirtyAgents.clear();
     dirtyTurns.clear();
     dirtyEntries.clear();
+    dirtyLines.clear();
+    removed = [];
     lines = [];
     classifications = [];
     events = [];
@@ -512,6 +693,7 @@ export const makeProjector = (options: ProjectorOptions) => {
     const empty =
       Object.values(batch.upsert).every((rows) => rows.length === 0) &&
       Object.values(batch.insert).every((rows) => rows.length === 0) &&
+      batch.remove.line.length === 0 &&
       Object.keys(batch.counters).length === 0;
     return empty ? undefined : batch;
   };
@@ -523,12 +705,15 @@ export const makeProjector = (options: ProjectorOptions) => {
    */
   const restore = (id: string, earlier: ReadonlyArray<ConversationEvent>) => {
     if (sessions.has(id)) return;
-    const kept = { lines, measures, counters };
+    const kept = { lines, measures, counters, removed, dirty: [...dirtyLines] };
     lines = [];
     measures = [];
     counters = {};
+    removed = [];
     for (const event of earlier) feed(id, event);
-    ({ lines, measures, counters } = kept);
+    ({ lines, measures, counters, removed } = kept);
+    dirtyLines.clear();
+    for (const row of kept.dirty) dirtyLines.add(row);
   };
 
   return {

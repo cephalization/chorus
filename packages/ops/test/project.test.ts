@@ -59,12 +59,12 @@ describe('projector', () => {
       { id: 's1', host: 'discord', roomId: 'room', utterances: 1, speaking: 'Hi.', endedAt: null },
     ]);
     expect(live.upsert.session[0]!.participants).toEqual({ u1: 'Sam' });
-    expect(live.insert.line.map((l) => [l.seq, l.kind, l.text])).toEqual([
+    expect(live.upsert.line.map((l) => [l.seq, l.kind, l.text])).toEqual([
       [1, 'note', 'Sam joined'],
       [2, 'utterance', 'Hello?'],
     ]);
     expect(live.insert.classification).toMatchObject([
-      { lineId: live.insert.line[1]!.id, decision: 'reply' },
+      { lineId: live.upsert.line[1]!.id, decision: 'reply' },
     ]);
     // The reply started 7 ms after the line it answers.
     expect(live.insert.measure.map((m) => [m.metric, m.ms])).toEqual([
@@ -79,7 +79,7 @@ describe('projector', () => {
     expect(ended.upsert.session).toMatchObject([
       { said: 1, speaking: null, endedAt: 12, endReason: 'left' },
     ]);
-    expect(ended.insert.line).toMatchObject([{ seq: 3, kind: 'said', interrupted: true }]);
+    expect(ended.upsert.line).toMatchObject([{ seq: 3, kind: 'said', interrupted: true }]);
     expect(ended.counters).toEqual({ said: 1, interrupted: 1 });
     // A finished session leaves memory; nothing is pending.
     expect(p.openSessions()).toEqual([]);
@@ -218,7 +218,7 @@ describe('statements', () => {
       said: 1,
     });
     // Only what happened after it was opened again is written, numbered after the earlier lines.
-    expect(batch.insert.line.map((l) => [l.seq, l.kind, l.text])).toEqual([
+    expect(batch.upsert.line.map((l) => [l.seq, l.kind, l.text])).toEqual([
       [5, 'note', 'Session opened again'],
       [6, 'utterance', 'back'],
     ]);
@@ -235,7 +235,7 @@ describe('statements', () => {
     feed({ type: 'session_ended', t: 3, reason: 'left' });
     const first = p.take()!;
     expect(first.upsert.session[0]).toMatchObject({ id: 's1', repo: 'acme/widgets', endedAt: 3 });
-    expect(first.insert.line.map((l) => l.text)).toEqual([
+    expect(first.upsert.line.map((l) => l.text)).toEqual([
       'Sam set the repository to acme/widgets',
     ]);
 

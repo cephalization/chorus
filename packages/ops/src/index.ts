@@ -190,25 +190,15 @@ const store = Layer.effect(
         if (event.type === 'feed') {
           seen.add(event.conversationId);
           const start = event.event;
-          if (
-            start.type === 'session_started' &&
-            start.resumed &&
-            !projector.has(event.conversationId)
-          ) {
-            // An earlier session opened again: its transcript on disk says where it had got to.
+          const fresh = start.type === 'session_started' && !start.resumed;
+          if (!fresh && !projector.has(event.conversationId)) {
+            // Something happened in a session this process no longer holds (it ended, or was
+            // held before a restart): its transcript on disk says where it had got to, so that
+            // this event changes that row and continues its lines.
             const all = parseEvents(
               readText(join(home, 'conversations', `${event.conversationId}.jsonl`)),
             );
-            const at = all.findLastIndex((e) => e.type === 'session_started' && e.t === start.t);
-            projector.restore(event.conversationId, at < 0 ? all : all.slice(0, at));
-          }
-          if (start.type === 'repo' && !projector.has(event.conversationId)) {
-            // A repository set on a session that has ended: bring its row back first, so this
-            // event changes that row and does not start an empty one.
-            const all = parseEvents(
-              readText(join(home, 'conversations', `${event.conversationId}.jsonl`)),
-            );
-            const at = all.findLastIndex((e) => e.type === 'repo' && e.t === start.t);
+            const at = all.findLastIndex((e) => e.type === start.type && e.t === start.t);
             projector.restore(event.conversationId, at < 0 ? all : all.slice(0, at));
           }
         }
