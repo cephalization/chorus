@@ -254,7 +254,9 @@ transcript, voice call, workers and summary.
   was merged or closed, when its work finished and nobody has spoken in it for
   `AGENT_ARCHIVE_FINISHED_HOURS` (24), or when nothing has happened in it for
   `AGENT_ARCHIVE_IDLE_DAYS` (7). Archived sessions stay readable and open again when someone
-  talks or types in them; the owner can archive or reopen one by hand. Nothing is deleted.
+  talks or types in them. Anyone signed in can archive one by hand, from its row in the
+  sessions list or its header; archived sessions are listed at the bottom of that panel,
+  closed until opened. Nothing is deleted.
 
 ### Showing things
 

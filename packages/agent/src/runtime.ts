@@ -1717,11 +1717,11 @@ export const AgentRuntime = Layer.effectDiscard(
         name: decodeURIComponent(request.header('x-chorus-user-name') ?? '') || 'Someone',
         owner: request.header('x-chorus-user-owner') === '1',
       });
-      // PUT { sessionId, archived }: the owner archives a session or opens it again.
+      // PUT { sessionId, archived }: anyone signed in archives a session or opens it again.
+      // Nothing is deleted by it, and a new message in the session undoes it.
       routes.value.add('/api/session-archive', async (request) => {
         if (request.method !== 'PUT') return { status: 405, body: { error: 'method not allowed' } };
         const who = asker(request);
-        if (!who.owner) return { status: 403, body: { error: 'only the owner can do this' } };
         const body = (await request.json()) as { sessionId?: unknown; archived?: unknown };
         const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
         if (!known.has(sessionId) || sessionId === MAIN_SESSION_ID) {

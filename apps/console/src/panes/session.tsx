@@ -305,7 +305,7 @@ const Conversation = ({ session }: { session: Session }) => {
           </Tooltip>
         )}
         {!main && <RepoTag session={session} />}
-        {!main && user.owner && (
+        {!main && (
           <Tooltip>
             <TooltipTrigger asChild>
               <Button

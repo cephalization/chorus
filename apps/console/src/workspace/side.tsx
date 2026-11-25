@@ -2,8 +2,8 @@
 import { useQuery } from '@rocicorp/zero/react';
 import { MAIN_SESSION_ID } from '@chorus/host-web/protocol';
 import type { SessionWork } from '@chorus/ops/rows';
-import { Bot, ChevronRight, House, Info, PanelRight, type LucideIcon } from 'lucide-react';
-import { Suspense, lazy, type ReactNode } from 'react';
+import { Archive, Bot, ChevronRight, House, Info, PanelRight, type LucideIcon } from 'lucide-react';
+import { Suspense, lazy, useState, type ReactNode } from 'react';
 import { Blank } from '@/components/blank';
 import { Frame, PaneHeader } from '@/components/layout';
 import { NewSession } from '@/components/new-session';
@@ -24,6 +24,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { bytes, clock, compact, ms, percent } from '@/lib/format';
 import { useUnread } from '@/lib/seen';
+import { setArchived } from '@/lib/sessions';
 import { Ago } from '@/lib/time';
 import { cn } from '@/lib/utils';
 import { isMain, sessionTitle } from '@/panes/session';
@@ -114,39 +115,71 @@ const SessionRow = ({ session }: { session: Session }) => {
   const talking = Object.keys(session.callers).length > 0;
   const work = session.work ? WORK[session.work.state] : undefined;
   const unread = useUnread(session);
+  const archived = session.archivedAt != null;
+  const [error, setError] = useState(false);
   return (
-    <Row
-      pane={{ kind: 'session', id: session.id }}
-      media={
-        <Dot
-          tone={talking ? 'live' : (work?.[0] ?? 'muted')}
-          pulse={talking || session.work?.state === 'working'}
-        />
-      }
-      title={
-        <span className={cn('flex items-center gap-1.5', unread && 'font-semibold')}>
-          <span className="truncate">{sessionTitle(session)}</span>
-          {unread && (
-            <span
-              className="bg-primary size-1.5 shrink-0 rounded-full"
-              aria-label="New since you looked"
-            />
-          )}
-        </span>
-      }
-      description={
-        isMain(session) ? (
-          'Always open'
-        ) : (
-          <>
-            {work ? `${work[1]} · ` : ''}
-            <Ago t={session.lastActivity} />
-            {session.repo ? ` · ${session.repo}` : ''}
-          </>
-        )
-      }
-      trailing={talking ? <CallerNames callers={session.callers} /> : undefined}
-    />
+    // The row is a button, so the archive button sits beside it, not inside it. It shows
+    // when the row is pointed at or reached with the keyboard.
+    <div className="group/session relative">
+      <Row
+        pane={{ kind: 'session', id: session.id }}
+        media={
+          <Dot
+            tone={talking ? 'live' : (work?.[0] ?? 'muted')}
+            pulse={talking || session.work?.state === 'working'}
+          />
+        }
+        title={
+          <span className={cn('flex min-w-0 items-center gap-1.5', unread && 'font-semibold')}>
+            <span className="truncate">{sessionTitle(session)}</span>
+            {unread && (
+              <span
+                className="bg-primary size-1.5 shrink-0 rounded-full"
+                aria-label="New since you looked"
+              />
+            )}
+          </span>
+        }
+        description={
+          isMain(session) ? (
+            'Always open'
+          ) : (
+            <>
+              {work ? `${work[1]} · ` : ''}
+              <Ago t={session.lastActivity} />
+              {session.repo ? ` · ${session.repo}` : ''}
+            </>
+          )
+        }
+        trailing={talking ? <CallerNames callers={session.callers} /> : undefined}
+      />
+      {!archived && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              variant="outline"
+              size="icon"
+              className={cn(
+                'bg-background absolute top-1/2 right-2 size-7 -translate-y-1/2 opacity-0 transition-opacity group-hover/session:opacity-100 focus-visible:opacity-100',
+                error && 'text-stop opacity-100',
+              )}
+              aria-label={`Archive ${sessionTitle(session)}`}
+              onClick={() => {
+                setError(false);
+                setArchived(session.id, true).catch(() => setError(true));
+              }}
+            >
+              <Archive />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="right" className="max-w-56">
+            {error
+              ? 'It could not be archived. Try again.'
+              : 'Archive: take it off this list. Nothing is deleted, and a new message in it brings it back.'}
+          </TooltipContent>
+        </Tooltip>
+      )}
+    </div>
   );
 };
 
@@ -225,20 +258,29 @@ const SessionsSide = () => {
               : 'Loading sessions…'}
           </p>
         )}
-        {archived.length > 0 && (
-          <Collapsible className="mt-2">
-            <CollapsibleTrigger className="text-muted-foreground hover:text-foreground flex w-full items-center gap-1 px-3 py-1.5 text-xs [&[data-state=open]>svg]:rotate-90">
-              <ChevronRight className="size-3.5 transition-transform" />
-              Archived ({archived.length})
-            </CollapsibleTrigger>
-            <CollapsibleContent className="flex flex-col gap-1 pt-1">
+      </List>
+      {archived.length > 0 && (
+        // Fixed to the bottom of the panel and closed until asked for; open, it scrolls by
+        // itself and leaves the open sessions in view.
+        <Collapsible className="shrink-0 border-t">
+          <CollapsibleTrigger className="text-muted-foreground hover:text-foreground hover:bg-accent/40 flex w-full items-center gap-1.5 px-4 py-2 text-xs [&[data-state=open]>svg:first-child]:rotate-90">
+            <ChevronRight className="size-3.5 transition-transform" />
+            <Archive className="size-3.5" />
+            Archived
+            <span className="tabular-nums">({archived.length})</span>
+          </CollapsibleTrigger>
+          <CollapsibleContent className="max-h-[40vh] overflow-y-auto border-t">
+            <ItemGroup className="gap-1 p-2">
               {archived.map((session) => (
                 <SessionRow key={session.id} session={session} />
               ))}
-            </CollapsibleContent>
-          </Collapsible>
-        )}
-      </List>
+            </ItemGroup>
+            <p className="text-muted-foreground px-4 pb-2 text-xs">
+              A new message in an archived session brings it back.
+            </p>
+          </CollapsibleContent>
+        </Collapsible>
+      )}
     </Frame>
   );
 };

@@ -12,7 +12,7 @@ const call = async <A>(path: string, method: string, body: unknown, what: string
   return answer;
 };
 
-/** Stop listing a session as open, or list it again. Only the owner can. */
+/** Stop listing a session as open, or list it again. Nothing is deleted. */
 export const setArchived = (sessionId: string, archived: boolean) =>
   call<{ archived: boolean }>(
     '/api/session-archive',
