@@ -20,6 +20,7 @@ COPY --chown=vp:vp apps/console apps/console
 # Row and protocol types shared with the runtime.
 COPY --chown=vp:vp packages/ops/src packages/ops/src
 COPY --chown=vp:vp packages/host-web/src packages/host-web/src
+COPY --chown=vp:vp packages/core/src packages/core/src
 # The app, then the server with its dependencies bundled in (no node_modules at run time).
 RUN cd apps/console && vp build && vp build --ssr server/index.ts --outDir build/server
 RUN cp "$(vp env which node | head -1)" /tmp/node
