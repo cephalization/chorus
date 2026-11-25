@@ -11,7 +11,13 @@ import { mkdir, readdir, readFile, stat, statfs, writeFile } from 'node:fs/promi
 import { dirname, join, resolve } from 'node:path';
 import { realpath } from 'node:fs/promises';
 import { Cause, Config, Effect, FiberMap, Layer, Option, Scope, Semaphore, Stream } from 'effect';
-import { makeSpeakerAgent, makeWorkerAgent, type SpeakerAgent, type WorkerAgent } from './agent.ts';
+import {
+  makeSpeakerAgent,
+  makeWorkerAgent,
+  type PageMaker,
+  type SpeakerAgent,
+  type WorkerAgent,
+} from './agent.ts';
 import {
   Classifier,
   addresses,
@@ -73,6 +79,9 @@ export const agentConfig = Config.all({
   archiveFinishedHours: Config.Number('AGENT_ARCHIVE_FINISHED_HOURS').pipe(Config.withDefault(24)),
   /** A session with no lines and no work for this long is archived, whatever its state. */
   archiveIdleDays: Config.Number('AGENT_ARCHIVE_IDLE_DAYS').pipe(Config.withDefault(7)),
+  /** Talk off a session's subject for this many lines, and this long, brings an offer to move. */
+  driftLines: Config.Int('AGENT_DRIFT_LINES').pipe(Config.withDefault(8)),
+  driftMs: Config.Int('AGENT_DRIFT_MS').pipe(Config.withDefault(120_000)),
   home: Config.String('CHORUS_HOME').pipe(Config.withDefault('.chorus')),
 });
 
@@ -348,7 +357,10 @@ export const AgentRuntime = Layer.effectDiscard(
         system: (webSearch) => speakerPrompt(cfg.name, webSearch),
         maxSteps: cfg.maxSteps,
         maxHistory: cfg.maxHistory,
-        show: (sessionId, paths, caption) => show(sessionId, paths, caption),
+        show: (sessionId, paths, caption, open) => show(sessionId, paths, caption, open),
+        openView: (sessionId, what, target) => openView(sessionId, what, target),
+        moveLines: (sessionId, to, since, until) => moveBySpeaker(sessionId, to, since, until),
+        page: (request) => page(request),
       }).pipe(Scope.provide(scope), Effect.provide(speakerServices));
     const voices: Voice[] = [
       { agent: yield* makeSpeaker(0), session: undefined, last: undefined, turns: 0 },
@@ -607,7 +619,18 @@ export const AgentRuntime = Layer.effectDiscard(
       });
 
     /** Put files in a conversation's transcript, for the people in it to look at. */
-    const show = (sessionId: string, paths: ReadonlyArray<string>, caption: string | undefined) =>
+    /** The person a conversation's latest line came from: who "the person who asked" is. */
+    const askerOf = (events: ReadonlyArray<ConversationEvent>) => {
+      const last = events.findLast((e) => e.type === 'utterance');
+      return last?.type === 'utterance' ? last : undefined;
+    };
+
+    const show = (
+      sessionId: string,
+      paths: ReadonlyArray<string>,
+      caption: string | undefined,
+      open = false,
+    ): Effect.Effect<string> =>
       Effect.gen(function* () {
         const events = yield* inbox.read(sessionId).pipe(Effect.orElseSucceed(() => []));
         if (events.length === 0) return `No such conversation: ${sessionId}`;
@@ -630,19 +653,47 @@ export const AgentRuntime = Layer.effectDiscard(
           events.slice(-SHOWN_WITHIN_LINES).flatMap((e) => (e.type === 'shown' ? e.paths : [])),
         );
         const fresh = found.filter((path) => !recent.has(path));
-        if (fresh.length === 0) {
+        const openFor = open ? askerOf(events)?.speakerId : undefined;
+        // Asked for: it is put in front of the person even when its card is a line or two up.
+        if (fresh.length === 0 && !openFor) {
           return 'These are already among the latest lines of the conversation, where people can open them; nothing was added.';
         }
-        found.splice(0, found.length, ...fresh);
+        if (fresh.length > 0) found.splice(0, found.length, ...fresh);
         yield* inbox
           .append(sessionId, {
             type: 'shown',
             t: Date.now(),
             paths: found,
             ...(caption?.trim() ? { caption: caption.trim().slice(0, 300) } : {}),
+            ...(openFor ? { openFor } : {}),
           })
           .pipe(Effect.orElseSucceed(() => undefined));
-        return `Shown in the conversation: ${found.join(', ')}`;
+        return `Shown in the conversation: ${found.join(', ')}${
+          openFor ? '. The first one opens beside the conversation for the person who asked.' : ''
+        }`;
+      });
+
+    /** Open a conversation's preview, or another session, beside it for the person who asked. */
+    const openView = (sessionId: string, what: 'preview' | 'session', target: string | undefined) =>
+      Effect.gen(function* () {
+        const events = yield* inbox.read(sessionId).pipe(Effect.orElseSucceed(() => []));
+        const asker = askerOf(events);
+        if (!asker) return 'Nobody has asked for anything in that conversation.';
+        if (what === 'session') {
+          if (!target || !known.has(target)) return `No such session: ${target ?? '(none given)'}`;
+        } else if (!events.some((e) => e.type === 'preview' && e.port !== null)) {
+          return 'This conversation has no preview: a worker has to start a server and call preview first.';
+        }
+        yield* inbox
+          .append(sessionId, {
+            type: 'opened',
+            t: Date.now(),
+            what,
+            ...(what === 'session' ? { target } : {}),
+            openFor: asker.speakerId,
+          })
+          .pipe(Effect.orElseSucceed(() => undefined));
+        return `Opened beside the conversation for ${asker.speaker}.`;
       });
     /** Record a conversation's preview, so the console shows a button for it. */
     const preview = (sessionId: string, port: number | undefined) =>
@@ -670,6 +721,7 @@ export const AgentRuntime = Layer.effectDiscard(
         progress,
         show,
         preview,
+        page: (request) => page(request),
       }).pipe(Scope.provide(scope), Effect.provide(services));
 
     /**
@@ -1033,7 +1085,10 @@ export const AgentRuntime = Layer.effectDiscard(
         }
 
         const began = Date.now();
-        const verdict = yield* classifier.turn({ agent: cfg.name, transcript });
+        const [verdict, offTopic] = yield* Effect.all(
+          [classifier.turn({ agent: cfg.name, transcript }), drift(sessionId, said, transcript)],
+          { concurrency: 2 },
+        );
         const decision = decideReply(verdict, {
           named: addresses(cfg.name, said.text),
           engaged: Date.now() - (lastSpoke.get(sessionId) ?? 0) < cfg.engagedWindowMs,
@@ -1064,7 +1119,8 @@ export const AgentRuntime = Layer.effectDiscard(
         // A worker already at work in this conversation reads every line said in it, at its
         // next tool call: a correction or a hint reaches the task while it can still use it.
         const busy = jobs.get(workIn);
-        if (busy) {
+        // Talk about other work is not given to this session's worker.
+        if (busy && !(offTopic && !researching)) {
           busy.slot.agent.tell(
             `${who(said)} ${said.typed ? 'typed' : 'said'}: ${JSON.stringify(said.text)}`,
             researching,
@@ -1155,6 +1211,224 @@ export const AgentRuntime = Layer.effectDiscard(
         Effect.flatMap((events) => summarize(sessionId, events, atLeast)),
         Effect.catchCause(() => Effect.void),
       );
+
+    type Movable = Extract<ConversationEvent, { type: 'utterance' | 'said' | 'shown' }>;
+    const movable = (e: ConversationEvent): e is Movable =>
+      e.type === 'utterance' || e.type === 'said' || e.type === 'shown';
+
+    /**
+     * Move lines out of one conversation into another. `ts` are the times of the lines. They
+     * are added to the other conversation as they were said, and a `moved` event here says
+     * they no longer belong to this one. A worker busy there is given them. Answers with how
+     * many were moved.
+     */
+    const moveLines = (from: string, to: string, ts: ReadonlyArray<number>, by?: string) =>
+      Effect.gen(function* () {
+        if (from === to) return 0;
+        const events = yield* inbox.read(from).pipe(Effect.orElseSucceed(() => []));
+        const gone = new Set(events.flatMap((e) => (e.type === 'moved' ? e.ts : [])));
+        const wanted = new Set(ts);
+        const lines = events.filter(
+          (e): e is Movable => movable(e) && wanted.has(e.t) && !gone.has(e.t),
+        );
+        if (lines.length === 0) return 0;
+        for (const line of lines) {
+          yield* inbox
+            .append(to, { ...line, movedFrom: from } as Movable)
+            .pipe(Effect.orElseSucceed(() => undefined));
+        }
+        yield* inbox
+          .append(from, {
+            type: 'moved',
+            t: Date.now(),
+            to,
+            ts: lines.map((l) => l.t),
+            ...(by ? { by } : {}),
+          })
+          .pipe(Effect.orElseSucceed(() => undefined));
+        const spoken = lines.flatMap((l) =>
+          l.type === 'utterance' ? [`${l.speaker} said: ${JSON.stringify(l.text)}`] : [],
+        );
+        if (spoken.length) {
+          jobs
+            .get(to)
+            ?.slot.agent.tell(
+              `These lines were said in another conversation and have been moved into this one, where they belong:\n${spoken.join('\n')}`,
+              false,
+            );
+        }
+        return lines.length;
+      });
+
+    /** Whether this person may move these lines: the owner, or the one who said every one. */
+    const mayMove = (
+      events: ReadonlyArray<ConversationEvent>,
+      ts: ReadonlyArray<number>,
+      who: { readonly id: string; readonly owner: boolean },
+    ) => {
+      if (who.owner) return true;
+      const wanted = new Set(ts);
+      return events
+        .filter((e) => movable(e) && wanted.has(e.t))
+        .every((e) => e.type === 'utterance' && e.speakerId === who.id);
+    };
+
+    /** The speaker's `move_lines`: the lines from `since` on, for whoever spoke last. */
+    const moveBySpeaker = (from: string, to: string, since: number, until: number | undefined) =>
+      Effect.gen(function* () {
+        if (!known.has(to) || to === from) return `No such session to move to: ${to}`;
+        const events = yield* inbox.read(from).pipe(Effect.orElseSucceed(() => []));
+        const asker = askerOf(events);
+        if (!asker) return 'Nobody has asked for anything in that conversation.';
+        const ts = events
+          .filter((e) => movable(e) && e.t >= since && e.t <= (until ?? Infinity))
+          // The request to move the lines stays where it was made.
+          .filter((e) => e !== asker)
+          .map((e) => e.t);
+        if (!mayMove(events, ts, { id: asker.speakerId, owner: asker.owner === true })) {
+          return `Not moved: ${asker.speaker} is not the owner, and some of those lines are not ${asker.speaker}'s own.`;
+        }
+        const moved = yield* moveLines(from, to, ts, asker.speaker);
+        return moved
+          ? `Moved ${moved} lines to "${known.get(to)?.title ?? to}". A marker shows where they were.`
+          : 'There were no lines to move in that range.';
+      });
+
+    /**
+     * Talk in a session that has left the session's subject. `ts` are the off-topic lines of
+     * the current stretch; one on-topic line starts the count again.
+     */
+    type Drift = { since: number; ts: number[]; prompted: boolean };
+    const drifting = new Map<string, Drift>();
+    /** Offers to move that were made, until someone takes them: which lines they cover. */
+    const offers = new Map<
+      string,
+      { from: string; to: string | null; title: string; ts: number[] }
+    >();
+
+    /**
+     * One more line in a session: is it about the session's work? Off-topic talk that has
+     * lasted long enough brings one offer to move, shown and never spoken. Answers whether the
+     * line is off the subject, so that it is not given to the session's worker.
+     */
+    const drift = (
+      sessionId: string,
+      said: Extract<ConversationEvent, { type: 'utterance' }>,
+      transcript: ReadonlyArray<TranscriptLine>,
+    ) =>
+      Effect.gen(function* () {
+        const k = known.get(sessionId);
+        // The main room has no subject, and neither has a session nothing was asked of yet.
+        if (sessionId === MAIN_SESSION_ID || !k || k.host !== 'web' || (!k.work && !k.repo)) {
+          return false;
+        }
+        const p = yield* classifier.about({ work: yield* describe(sessionId, k), transcript });
+        if (p >= 0.5) {
+          drifting.delete(sessionId);
+          return false;
+        }
+        // In between: a reaction or a fragment, which says nothing either way.
+        if (p >= 0.3) return false;
+        const d = drifting.get(sessionId) ?? { since: said.t, ts: [], prompted: false };
+        d.ts.push(said.t);
+        drifting.set(sessionId, d);
+        if (d.prompted || d.ts.length < cfg.driftLines || said.t - d.since < cfg.driftMs) {
+          return true;
+        }
+        d.prompted = true;
+        // Where the talk belongs: an open session it is about, or a new one.
+        let best: { id: string; title: string; p: number } | undefined;
+        for (const [id, other] of openSessions().slice(0, 8)) {
+          if (id === sessionId) continue;
+          const about = yield* classifier.about({ work: yield* describe(id, other), transcript });
+          if (!best || about > best.p) best = { id, title: other.title, p: about };
+        }
+        const to = best && best.p >= SAME_WORK ? best : undefined;
+        const events = yield* inbox.read(sessionId).pipe(Effect.orElseSucceed(() => []));
+        const longest = events
+          .filter((e) => e.type === 'utterance' && d.ts.includes(e.t))
+          .map((e) => (e.type === 'utterance' ? e.text : ''))
+          .sort((a, b) => b.length - a.length)[0];
+        const title = to?.title ?? titleFor(cfg.name, longest ?? said.text);
+        const id = said.t.toString(36);
+        offers.set(id, { from: sessionId, to: to?.id ?? null, title, ts: d.ts });
+        yield* inbox
+          .append(sessionId, {
+            type: 'move_prompt',
+            t: Date.now(),
+            id,
+            to: to?.id ?? null,
+            title,
+            since: d.since,
+          })
+          .pipe(Effect.orElseSucceed(() => undefined));
+        return true;
+      });
+
+    /**
+     * Someone accepted an offer to move. The first to accept settles where (a new session is
+     * opened when the talk belonged to none) and takes the off-topic lines there; everyone who
+     * accepts is recorded, so that the others are offered the same move.
+     */
+    const acceptMove = (sessionId: string, promptId: string, who: { id: string; name: string }) =>
+      Effect.gen(function* () {
+        const events = yield* inbox.read(sessionId).pipe(Effect.orElseSucceed(() => []));
+        const prompt = events.find((e) => e.type === 'move_prompt' && e.id === promptId);
+        if (prompt?.type !== 'move_prompt') return undefined;
+        const taken = events.find((e) => e.type === 'move_taken' && e.id === promptId);
+        let to = taken?.type === 'move_taken' ? taken.to : prompt.to;
+        let title = taken?.type === 'move_taken' ? taken.title : prompt.title;
+        if (!taken) {
+          if (!to) {
+            const ref = yield* maker.create({ title });
+            if (!ref) return undefined;
+            to = ref.sessionId;
+            known.set(to, {
+              title,
+              host: ref.host,
+              repo: undefined,
+              archived: false,
+              refs: new Set(),
+              lastT: Date.now(),
+              spokeT: Date.now(),
+            });
+            for (let i = 0; i < 40; i++) {
+              const there = yield* inbox.read(to).pipe(Effect.orElseSucceed(() => []));
+              if (there.length) break;
+              yield* Effect.sleep('25 millis');
+            }
+          } else {
+            title = known.get(to)?.title ?? title;
+            yield* setArchived(to, false, who.name);
+          }
+          // The lines the offer was about; after a restart, everything said since it began.
+          const ts =
+            offers.get(promptId)?.ts ??
+            events.filter((e) => e.type === 'utterance' && e.t >= prompt.since).map((e) => e.t);
+          // Lines said since the offer was made belong with them.
+          const since = events
+            .filter((e) => e.type === 'utterance' && e.t > prompt.t)
+            .map((e) => e.t);
+          yield* moveLines(sessionId, to, [...ts, ...since], who.name);
+          offers.delete(promptId);
+          drifting.delete(sessionId);
+        }
+        yield* inbox
+          .append(sessionId, {
+            type: 'move_taken',
+            t: Date.now(),
+            id: promptId,
+            to: to!,
+            title,
+            by: who.name,
+            byId: who.id,
+          })
+          .pipe(Effect.orElseSucceed(() => undefined));
+        return to!;
+      });
+
+    /** Have a page made and shown. Filled in where the page writer is set up. */
+    const page: PageMaker = () => Effect.succeed('Pages cannot be made in this deployment.');
 
     /** Stop listing a session as open, or list it again. Nothing in the workspace changes. */
     const setArchived = (sessionId: string, archived: boolean, by?: string, reason?: string) =>
@@ -1310,6 +1584,70 @@ export const AgentRuntime = Layer.effectDiscard(
         }
         await Effect.runPromise(setArchived(sessionId, body.archived === true, who.name));
         return { status: 200, body: { archived: body.archived === true } };
+      });
+      // POST { from, sessionId | title, ts }: move lines into another session, or a new one.
+      routes.value.add('/api/lines-move', async (request) => {
+        if (request.method !== 'POST')
+          return { status: 405, body: { error: 'method not allowed' } };
+        const who = asker(request);
+        const body = (await request.json()) as {
+          from?: unknown;
+          sessionId?: unknown;
+          title?: unknown;
+          ts?: unknown;
+        };
+        const from = typeof body.from === 'string' ? body.from : '';
+        const ts = Array.isArray(body.ts)
+          ? body.ts.filter((t): t is number => typeof t === 'number').slice(0, 2000)
+          : [];
+        if (!known.has(from) || ts.length === 0) {
+          return { status: 400, body: { error: 'say which lines of which session' } };
+        }
+        return Effect.runPromise(
+          Effect.gen(function* () {
+            const events = yield* inbox.read(from).pipe(Effect.orElseSucceed(() => []));
+            if (!mayMove(events, ts, who)) {
+              return {
+                status: 403,
+                body: { error: 'only the owner, or the person who said the lines, can move them' },
+              };
+            }
+            let to = typeof body.sessionId === 'string' ? body.sessionId : '';
+            if (!to) {
+              const title = typeof body.title === 'string' ? body.title.trim().slice(0, 60) : '';
+              const ref = title ? yield* maker.create({ title }) : undefined;
+              if (!ref)
+                return { status: 400, body: { error: 'say which session to move them to' } };
+              to = ref.sessionId;
+              for (let i = 0; i < 40; i++) {
+                const there = yield* inbox.read(to).pipe(Effect.orElseSucceed(() => []));
+                if (there.length) break;
+                yield* Effect.sleep('25 millis');
+              }
+            } else if (!known.has(to) || to === from) {
+              return { status: 404, body: { error: 'no such session to move them to' } };
+            }
+            const moved = yield* moveLines(from, to, ts, who.name);
+            return { status: 200, body: { to, moved } };
+          }),
+        );
+      });
+      // POST { sessionId, promptId }: accept an offer to move; answers with where to go.
+      routes.value.add('/api/move-accept', async (request) => {
+        if (request.method !== 'POST')
+          return { status: 405, body: { error: 'method not allowed' } };
+        const who = asker(request);
+        const body = (await request.json()) as { sessionId?: unknown; promptId?: unknown };
+        const to = await Effect.runPromise(
+          acceptMove(
+            typeof body.sessionId === 'string' ? body.sessionId : '',
+            typeof body.promptId === 'string' ? body.promptId : '',
+            who,
+          ),
+        );
+        return to
+          ? { status: 200, body: { to } }
+          : { status: 404, body: { error: 'that offer is no longer there' } };
       });
       routes.value.add('/api/models', async (request) => {
         if (request.method === 'GET') {

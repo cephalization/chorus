@@ -2,13 +2,16 @@
 import type { WorkLine } from '@chorus/ops/rows';
 import { useQuery } from '@rocicorp/zero/react';
 import { ArrowRightLeft, ChevronRight, Hammer, MessagesSquare, PanelRightOpen } from 'lucide-react';
-import { useMemo } from 'react';
+import { useMemo, useState, useSyncExternalStore } from 'react';
 import { CallerNames } from '@/components/call';
 import { Dot, ToneBadge, type Tone } from '@/components/status';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import { useUser } from '@/lib/auth';
 import { clock, compact } from '@/lib/format';
+import { acceptMove } from '@/lib/sessions';
+import { joinCall, useCall } from '@/lib/voice';
 import { Elapsed } from '@/lib/time';
 import { useWorkspace } from '@/workspace/store';
 import { tabId } from '@/workspace/tabs';
@@ -206,6 +209,132 @@ export const MovedMarker = ({ line }: { line: Line }) => {
       >
         {session?.roomId || 'another session'}
       </button>
+    </div>
+  );
+};
+
+/** Offers to move that this browser said no to. Kept for the page: an offer is short-lived. */
+const declined = new Set<string>();
+const declinedListeners = new Set<() => void>();
+const decline = (key: string) => {
+  declined.add(key);
+  for (const listener of declinedListeners) listener();
+};
+const useDeclined = (key: string) =>
+  useSyncExternalStore(
+    (listener) => {
+      declinedListeners.add(listener);
+      return () => void declinedListeners.delete(listener);
+    },
+    () => declined.has(key),
+  );
+
+type Prompt = {
+  readonly id: string;
+  readonly to: string | null;
+  readonly title: string;
+  readonly taken: ReadonlyArray<{
+    readonly by: string;
+    readonly byId: string;
+    readonly to: string;
+  }>;
+};
+
+/**
+ * An offer to move, shown when the talk in a session has been about other work for a while.
+ * Moving takes this person (and their voice, when it is here) to the session the talk belongs
+ * to; the off-topic lines go there when the first person accepts. Once someone has moved, the
+ * others are offered the same move.
+ */
+export const MovePrompt = ({ line }: { line: Line }) => {
+  const { open } = useWorkspace();
+  const user = useUser();
+  const call = useCall();
+  const prompt = useMemo(() => parse<Prompt>(line.text), [line.text]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const first = prompt?.taken[0];
+  const mine = prompt?.taken.some((t) => t.byId === user.id) ?? false;
+  // Saying no to the first offer does not hide the later one that someone has moved.
+  const said = useDeclined(`${prompt?.id}:${first ? 'join' : 'move'}`);
+  if (!prompt) return null;
+  const go = () => {
+    setBusy(true);
+    setError(undefined);
+    acceptMove(line.sessionId, prompt.id).then(
+      ({ to }) => {
+        setBusy(false);
+        // Their voice goes with them when it was in this session.
+        if (call.sessionId === line.sessionId && call.status !== 'idle') void joinCall(to);
+        open({ kind: 'session', id: to });
+      },
+      (e: unknown) => {
+        setBusy(false);
+        setError(e instanceof Error ? e.message : String(e));
+      },
+    );
+  };
+  const where = first?.to ?? prompt.to;
+  if (mine || said) {
+    return (
+      <div className="text-muted-foreground flex items-center gap-2 px-4 py-1.5 pl-14 text-xs">
+        <ArrowRightLeft className="size-3.5 shrink-0" />
+        {mine ? (
+          <span>
+            You moved to{' '}
+            <button
+              type="button"
+              className="text-foreground hover:underline"
+              onClick={() => where && open({ kind: 'session', id: where })}
+            >
+              {prompt.title}
+            </button>
+            .
+          </span>
+        ) : (
+          <span>A move to “{prompt.title}” was offered here.</span>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div className="flex gap-3 px-4 py-2">
+      <Avatar className="size-7">
+        <AvatarFallback className="bg-muted text-muted-foreground text-xs">
+          <ArrowRightLeft className="size-3.5" />
+        </AvatarFallback>
+      </Avatar>
+      <div className="bg-muted/40 flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-2 rounded-md border px-3 py-2">
+        <p className="min-w-0 flex-1 basis-64 text-sm leading-relaxed wrap-anywhere">
+          {first ? (
+            <>
+              {first.by} moved to <span className="font-medium">“{prompt.title}”</span>. Join?
+            </>
+          ) : prompt.to ? (
+            <>
+              This sounds like <span className="font-medium">“{prompt.title}”</span>. Move there?
+            </>
+          ) : (
+            <>
+              This sounds like other work: <span className="font-medium">“{prompt.title}”</span>.
+              Move to a new session for it?
+            </>
+          )}
+          {error && <span className="text-stop block text-xs">{error}</span>}
+        </p>
+        <span className="flex shrink-0 gap-2">
+          <Button size="sm" disabled={busy} onClick={go}>
+            {first ? 'Join' : 'Move'}
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => decline(`${prompt.id}:${first ? 'join' : 'move'}`)}
+          >
+            Stay
+          </Button>
+        </span>
+      </div>
     </div>
   );
 };

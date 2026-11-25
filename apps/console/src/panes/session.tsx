@@ -1,5 +1,13 @@
 import { useQuery } from '@rocicorp/zero/react';
-import { Archive, ArchiveRestore, Info, MessagesSquare, MonitorPlay, Pin } from 'lucide-react';
+import {
+  Archive,
+  ArchiveRestore,
+  Info,
+  ListChecks,
+  MessagesSquare,
+  MonitorPlay,
+  Pin,
+} from 'lucide-react';
 import { MAIN_ROOM_NAME, MAIN_SESSION_ID } from '@chorus/host-web/protocol';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParentTabState } from 'react-resizable-panels';
@@ -11,7 +19,8 @@ import { Facts, Frame, PaneHeader, Stack } from '@/components/layout';
 import { RepoTag } from '@/components/repo-tag';
 import { Panel } from '@/components/stat';
 import { Dot, ToneBadge } from '@/components/status';
-import { Transcript, type TranscriptLine } from '@/components/transcript';
+import { MoveBar } from '@/components/move-lines';
+import { Transcript, type Selecting, type TranscriptLine } from '@/components/transcript';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
@@ -27,6 +36,7 @@ import { useRuntime } from '@/zero/hooks';
 import { queries } from '@/zero/queries';
 import type { Session } from '@/zero/schema';
 import { useFocus, useWorkspace } from '@/workspace/store';
+import { tabId } from '@/workspace/tabs';
 
 /** How many of a session's lines are loaded: at first, per request for more, and at most. */
 const LINES_AT_FIRST = 1500;
@@ -184,6 +194,59 @@ const Conversation = ({ session }: { session: Session }) => {
   }, []);
   const { pending, add } = usePending(session.id, who, synced);
   const lines = useMemo(() => [...synced, ...pending], [synced, pending]);
+
+  // Choosing lines to move to another session: the owner any line, others their own.
+  const [choosing, setChoosing] = useState(false);
+  const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
+  const selecting = useMemo<Selecting | undefined>(
+    () =>
+      choosing
+        ? {
+            selected: chosen,
+            toggle: (line) =>
+              setChosen((before) => {
+                const next = new Set(before);
+                if (!next.delete(line.id)) next.add(line.id);
+                return next;
+              }),
+            allowed: (line) =>
+              !line.id.startsWith('pending-') &&
+              (user.owner || (line.kind === 'utterance' && line.speakerId === who.id)),
+          }
+        : undefined,
+    [choosing, chosen, user.owner, who.id],
+  );
+  const chosenTimes = useMemo(
+    () => synced.filter((line) => chosen.has(line.id)).map((line) => line.t),
+    [synced, chosen],
+  );
+
+  // What the agent opened for this person, because they asked to see it, opens beside the
+  // conversation: a file it showed, the preview, or another session. Only what arrives while
+  // the session is on screen, and each thing once.
+  const { open } = useWorkspace();
+  const since = useRef(Date.now() - 5000);
+  const handled = useRef(new Set<string>());
+  useEffect(() => {
+    for (const row of rows) {
+      if (row.t < since.current || handled.current.has(row.id)) continue;
+      if (row.kind !== 'files' && row.kind !== 'opened') continue;
+      handled.current.add(row.id);
+      let what: { paths?: string[]; openFor?: string; what?: string; target?: string };
+      try {
+        what = JSON.parse(row.text) as typeof what;
+      } catch {
+        continue;
+      }
+      if (what.openFor !== who.id) continue;
+      const beside = { beside: tabId({ kind: 'session', id: session.id }) };
+      if (row.kind === 'files' && what.paths?.[0])
+        open({ kind: 'file', path: what.paths[0] }, beside);
+      else if (what.what === 'session' && what.target) {
+        open({ kind: 'session', id: what.target }, beside);
+      } else if (what.what === 'preview') open({ kind: 'preview', id: session.id }, beside);
+    }
+  }, [rows, who.id, session.id]);
   return (
     // The header's buttons drop their labels when this pane is narrow.
     <Frame className="@container">
@@ -220,6 +283,28 @@ const Conversation = ({ session }: { session: Session }) => {
             </a>
           </Button>
         )}
+        {web && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant={choosing ? 'secondary' : 'ghost'}
+                size="icon"
+                className="size-8"
+                aria-label="Choose lines to move to another session"
+                aria-pressed={choosing}
+                onClick={() => {
+                  setChoosing((on) => !on);
+                  setChosen(new Set());
+                }}
+              >
+                <ListChecks />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom" className="max-w-64">
+              Choose lines that belong in another session and move them there.
+            </TooltipContent>
+          </Tooltip>
+        )}
         {!main && <RepoTag session={session} />}
         {!main && user.owner && (
           <Tooltip>
@@ -255,6 +340,21 @@ const Conversation = ({ session }: { session: Session }) => {
       {call.error && call.sessionId === undefined && web && (
         <p className="text-stop shrink-0 border-b px-4 py-2 text-sm">{call.error}</p>
       )}
+      {choosing && (
+        <MoveBar
+          from={session.id}
+          ts={chosenTimes}
+          onDone={(to) => {
+            setChoosing(false);
+            setChosen(new Set());
+            if (to)
+              open(
+                { kind: 'session', id: to },
+                { beside: tabId({ kind: 'session', id: session.id }) },
+              );
+          }}
+        />
+      )}
       {earlier && (
         <div className="text-muted-foreground flex shrink-0 items-center justify-between gap-3 border-b px-4 py-1.5 text-xs">
           <span>Showing the latest {limit.toLocaleString()} lines of this session.</span>
@@ -269,7 +369,12 @@ const Conversation = ({ session }: { session: Session }) => {
         </div>
       )}
       {lines.length ? (
-        <Transcript lines={lines} agent={runtime?.agent ?? 'Agent'} speaking={session.speaking} />
+        <Transcript
+          lines={lines}
+          agent={runtime?.agent ?? 'Agent'}
+          speaking={session.speaking}
+          selecting={selecting}
+        />
       ) : (
         <Blank icon={MessagesSquare} title="Nothing said yet" className="flex-1">
           {web &&

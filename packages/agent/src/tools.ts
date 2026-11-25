@@ -82,6 +82,70 @@ export const Show = Tool.make('show', {
     caption: Schema.optional(
       Schema.String.annotate({ description: 'One line saying what these files are.' }),
     ),
+    open: Schema.optional(
+      Schema.Boolean.annotate({
+        description:
+          'True when a person asked to see these ("bring up the write-up", "show me the diagram"): the first file then opens beside the conversation for the person who asked. Leave it out for files you show as part of your work.',
+      }),
+    ),
+  }),
+  success: Schema.String,
+});
+
+export const OpenView = Tool.make('open_view', {
+  description:
+    'Open something beside the conversation for the person who just asked to see it: the preview of the server a worker is showing in this conversation, or another session. It opens only for that person, and nothing they had open is closed or moved. For a file, use show with open set.',
+  parameters: Schema.Struct({
+    sessionId: Schema.String.annotate({ description: 'The conversation the person is in.' }),
+    what: Schema.Literals(['preview', 'session']),
+    target: Schema.optional(
+      Schema.String.annotate({ description: 'For a session: the id of the session to open.' }),
+    ),
+  }),
+  success: Schema.String,
+});
+
+export const MoveLines = Tool.make('move_lines', {
+  description:
+    'Move lines that were said in one conversation into the session they belong to, when a person says they were about other work ("that was about the preview work"). The lines leave this transcript, with a marker where they were, and appear in the other session at the times they were said. Only the owner, or the person who said every one of the lines, can ask for this.',
+  parameters: Schema.Struct({
+    sessionId: Schema.String.annotate({ description: 'The conversation the lines are in now.' }),
+    toSessionId: Schema.String.annotate({
+      description: 'The id of the session they belong to (your turn lists the open sessions).',
+    }),
+    since: Schema.Number.annotate({
+      description: 'The `t` of the first line to move, as in /conversations/<id>.jsonl.',
+    }),
+    until: Schema.optional(
+      Schema.Number.annotate({
+        description: 'The `t` of the last line to move. Default: the latest.',
+      }),
+    ),
+  }),
+  success: Schema.String,
+});
+
+export const MakePage = Tool.make('page', {
+  description:
+    'Have a page made and put in front of the people in a conversation: a table, a comparison, a chart, a status board, a diagram of what you are talking about. A page writer turns what you give it into one HTML page in the shared style, and the page opens beside the conversation for the person who asked. Use it when something is easier to look at than to listen to. Give it the facts: it has no tools and knows only what you pass. To change a page it made, call this again with the same name and say what to change.',
+  parameters: Schema.Struct({
+    sessionId: Schema.String,
+    name: Schema.String.annotate({
+      description:
+        'A short file name for the page, letters, digits and dashes, e.g. open-pull-requests.',
+    }),
+    description: Schema.String.annotate({
+      description: 'What the page should show and how, in a sentence or two.',
+    }),
+    content: Schema.String.annotate({
+      description: 'The text and data to show, complete: rows, numbers, names, links.',
+    }),
+    paths: Schema.optional(
+      Schema.Array(Schema.String).annotate({
+        description:
+          'Text files under /notes, /work or /files whose contents the page should draw on. At most 6.',
+      }),
+    ),
   }),
   success: Schema.String,
 });
@@ -107,7 +171,7 @@ export const ViewImage = Tool.make('view_image', {
   success: Schema.String,
 });
 
-export const SpeakerTools = Toolkit.make(Respond, Shell, Show);
+export const SpeakerTools = Toolkit.make(Respond, Shell, Show, OpenView, MoveLines, MakePage);
 /** What every worker has. A provider's built-in tools (web search, …) are added per deployment. */
 export const WorkerTools = Toolkit.make(
   WorkerShell,
@@ -116,5 +180,6 @@ export const WorkerTools = Toolkit.make(
   Show,
   Preview,
   ViewImage,
+  MakePage,
   Handoff,
 );

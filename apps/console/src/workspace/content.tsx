@@ -12,6 +12,7 @@ import { ActivityPane } from '@/panes/activity';
 import { AgentPane } from '@/panes/agent';
 import { Classifier } from '@/panes/classifier';
 import { Overview } from '@/panes/overview';
+import { PreviewPane } from '@/panes/preview';
 import { DetailsPane, SessionPane, sessionTitle } from '@/panes/session';
 import { Settings } from '@/panes/settings';
 import { System } from '@/panes/system';
@@ -129,6 +130,8 @@ const Content = ({ tab }: { tab: TabNode<Pane> }) => {
       return <AgentPane name={pane.name} />;
     case 'file':
       return <FileViewer path={pane.path} onDeleted={() => close(tab.id)} />;
+    case 'preview':
+      return <PreviewPane id={pane.id} />;
     case 'terminal':
       return <TerminalPane id={pane.id} cwd={pane.cwd} />;
     case 'overview':

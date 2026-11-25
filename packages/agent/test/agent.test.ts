@@ -929,6 +929,74 @@ describe('AgentRuntime', () => {
     expect(spoken.some((p) => p.includes('This is the main room'))).toBe(true);
   });
 
+  it('offers a move once the talk in a session has left its subject, and not for one aside', async () => {
+    const model = Layer.effect(
+      LanguageModel.LanguageModel,
+      LanguageModel.make({
+        generateText: () => Effect.succeed([]),
+        streamText: () => Stream.fromIterable([finish('stop')]),
+      }),
+    );
+    // People talking to each other: nothing is for the agent. Lines about lunch are off the
+    // session's subject; lines about the login page are on it.
+    const classifier = Layer.succeed(
+      Classifier,
+      Classifier.of({
+        turn: () =>
+          Effect.succeed({
+            complete: 1,
+            namesAgent: 0,
+            toAgent: 0,
+            toSomeoneElse: 1,
+            expectsResponse: 0,
+            answersAgent: 0,
+            onAgentTopic: 0,
+            needsResearch: 0,
+          }),
+        overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
+        about: ({ transcript }) =>
+          Effect.succeed(transcript.at(-1)!.text.includes('lunch') ? 0.05 : 0.95),
+      }),
+    );
+    const events = await Effect.runPromise(
+      Effect.gen(function* () {
+        const inbox = yield* Inbox;
+        yield* Effect.sleep('20 millis');
+        yield* inbox.append('s', {
+          type: 'session_started',
+          t: 1,
+          host: 'web',
+          roomId: 'Login page',
+        });
+        yield* inbox.append('s', { type: 'repo', t: 2, repo: 'acme/site' });
+        const line = (t: number, text: string) =>
+          inbox
+            .append('s', { ...say('Sam', text), t })
+            .pipe(Effect.andThen(Effect.sleep('15 millis')));
+        // One aside, then back on the subject: the count starts again.
+        yield* line(1000, 'what is for lunch');
+        yield* line(2000, 'the login page redirect is wrong');
+        yield* line(3000, 'lunch at noon?');
+        yield* line(4000, 'lunch could be tacos');
+        yield* line(5000, 'or lunch at the new place');
+        yield* line(6000, 'lunch it is then');
+        yield* Effect.sleep('80 millis');
+        return yield* inbox.read('s');
+      }).pipe(
+        Effect.provide(
+          stack(model, mkdtempSync(join(tmpdir(), 'chorus-')), [], 0, {
+            classifier,
+            env: { AGENT_DRIFT_LINES: '3', AGENT_DRIFT_MS: '1500' },
+          }),
+        ),
+      ),
+    );
+    const prompts = events.flatMap((e) => (e.type === 'move_prompt' ? [e] : []));
+    // One offer, for a new session, covering the talk since the last on-topic line.
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toMatchObject({ to: null, since: 3000 });
+  });
+
   it('titles a session from the request and reads what a line refers to', () => {
     expect(titleFor('Coral', 'Hey Coral, can you please fix the login redirect?')).toBe(
       'Fix the login redirect',
@@ -1142,7 +1210,14 @@ describe('AgentRuntime', () => {
     // Nothing is opened until an agent has a turn: Codex starts a process per turn.
     expect(opened).toHaveLength(1);
     expect(opened[0]!.home).toBe('/nowhere');
-    expect(opened[0]!.tools.map((t) => t.name)).toEqual(['respond', 'bash', 'show']);
+    expect(opened[0]!.tools.map((t) => t.name)).toEqual([
+      'respond',
+      'bash',
+      'show',
+      'open_view',
+      'move_lines',
+      'page',
+    ]);
     expect(opened[0]!.system).toContain('You are Coral');
     expect(heard).toEqual(['It is noon.']);
     expect(results).toEqual(['Spoken: "It is noon."']);
@@ -1222,10 +1297,11 @@ describe('AgentRuntime', () => {
       'show',
       'preview',
       'view_image',
+      'page',
       'handoff',
     ];
     expect(opened.map((o) => o.tools.map((t) => t.name))).toEqual([
-      ['respond', 'bash', 'show'],
+      ['respond', 'bash', 'show', 'open_view', 'move_lines', 'page'],
       workerTools,
       workerTools,
     ]);

@@ -25,7 +25,8 @@ import {
 } from '@/components/ui/dialog';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { VerdictBars } from '@/components/verdict';
-import { MovedMarker, SessionCard, WorkRow } from '@/components/work';
+import { Checkbox } from '@/components/ui/checkbox';
+import { MovedMarker, MovePrompt, SessionCard, WorkRow } from '@/components/work';
 import { clock, initials, ms } from '@/lib/format';
 import { isImage, mediaKind, rawUrl } from '@/lib/files';
 import { cn } from '@/lib/utils';
@@ -244,11 +245,49 @@ const Shown = ({ line, agent }: { line: TranscriptLine; agent: string }) => {
   );
 };
 
-const Row = ({ line, agent }: { line: TranscriptLine; agent: string }) => {
+/** Choosing lines to move to another session. */
+export type Selecting = {
+  readonly selected: ReadonlySet<string>;
+  readonly toggle: (line: TranscriptLine) => void;
+  /** Whether this person may move the line: the owner any, others only their own. */
+  readonly allowed: (line: TranscriptLine) => boolean;
+};
+
+const MOVABLE = new Set(['utterance', 'said', 'files']);
+
+const Row = ({
+  line,
+  agent,
+  selecting,
+}: {
+  line: TranscriptLine;
+  agent: string;
+  selecting?: Selecting | undefined;
+}) => {
+  if (!selecting || !MOVABLE.has(line.kind)) return <Line line={line} agent={agent} />;
+  const allowed = selecting.allowed(line);
+  return (
+    <label className={cn('flex items-start', allowed && 'cursor-pointer')}>
+      <Checkbox
+        className="mt-3.5 ml-3"
+        checked={selecting.selected.has(line.id)}
+        disabled={!allowed}
+        onCheckedChange={() => selecting.toggle(line)}
+        aria-label="Select this line"
+      />
+      <div className="min-w-0 flex-1">
+        <Line line={line} agent={agent} />
+      </div>
+    </label>
+  );
+};
+
+const Line = ({ line, agent }: { line: TranscriptLine; agent: string }) => {
   if (line.kind === 'files') return <Shown line={line} agent={agent} />;
   if (line.kind === 'work') return <WorkRow line={line} />;
   if (line.kind === 'session') return <SessionCard line={line} />;
   if (line.kind === 'moved') return <MovedMarker line={line} />;
+  if (line.kind === 'prompt') return <MovePrompt line={line} />;
   const said = line.kind === 'said';
   const turn = line.classifications.find((g) => g.classifier === 'turn') ?? line.classifications[0];
   return (
@@ -307,10 +346,12 @@ export const Transcript = ({
   lines,
   agent,
   speaking,
+  selecting,
 }: {
   lines: ReadonlyArray<TranscriptLine>;
   agent: string;
   speaking?: string | null | undefined;
+  selecting?: Selecting | undefined;
 }) => {
   const scroller = useRef<HTMLDivElement>(null);
   const [following, setFollowing] = useState(true);
@@ -351,7 +392,7 @@ export const Transcript = ({
             className="absolute top-0 left-0 w-full"
             style={{ transform: `translateY(${item.start}px)` }}
           >
-            <Row line={lines[item.index]!} agent={agent} />
+            <Row line={lines[item.index]!} agent={agent} selecting={selecting} />
           </div>
         ))}
       </div>

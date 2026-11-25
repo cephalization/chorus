@@ -10,6 +10,7 @@ import {
   LayoutDashboard,
   ListFilter,
   MessagesSquare,
+  MonitorPlay,
   Server,
   Settings,
   SquareTerminal,
@@ -25,6 +26,8 @@ export type Pane =
   | { readonly kind: 'agents' }
   | { readonly kind: 'agent'; readonly name: string }
   | { readonly kind: 'file'; readonly path: string }
+  /** The server a worker is showing for a session, drawn in a frame. */
+  | { readonly kind: 'preview'; readonly id: string }
   /** A shell in the sandbox. `cwd` is where it starts, the first time it is opened. */
   | { readonly kind: 'terminal'; readonly id: string; readonly cwd?: string | undefined }
   | { readonly kind: 'overview' | 'activity' | 'classifier' | 'system' | 'settings' };
@@ -37,6 +40,7 @@ export const ICONS: Record<Kind, LucideIcon> = {
   agents: Bot,
   agent: Bot,
   file: FileText,
+  preview: MonitorPlay,
   terminal: SquareTerminal,
   overview: LayoutDashboard,
   activity: Activity,
@@ -51,6 +55,7 @@ const TITLES: Record<Kind, string> = {
   agents: 'Agents',
   agent: 'Agent',
   file: 'File',
+  preview: 'Preview',
   terminal: 'Terminal',
   overview: 'Overview',
   activity: 'Activity',
@@ -69,6 +74,8 @@ export const tabId = (pane: Pane): string => {
       return `agent:${pane.name}`;
     case 'file':
       return `file:${pane.path}`;
+    case 'preview':
+      return `preview:${pane.id}`;
     case 'terminal':
       return `terminal:${pane.id}`;
     default:
@@ -108,6 +115,8 @@ export const pathOf = (pane: Pane): string => {
       return `/files/${pane.path.split('/').map(encodeURIComponent).join('/')}`;
     case 'terminal':
       return `/terminals/${encodeURIComponent(pane.id)}`;
+    case 'preview':
+      return `/sessions/${encodeURIComponent(pane.id)}/preview`;
     case 'overview':
       return '/';
     case 'details':
@@ -130,7 +139,9 @@ export const paneOfPath = (pathname: string): Pane | undefined => {
       if (!first) return undefined;
       return rest[1] === 'details'
         ? { kind: 'details', id: first }
-        : { kind: 'session', id: first };
+        : rest[1] === 'preview'
+          ? { kind: 'preview', id: first }
+          : { kind: 'session', id: first };
     case 'agents':
       return first ? { kind: 'agent', name: first } : { kind: 'agents' };
     case 'files':
