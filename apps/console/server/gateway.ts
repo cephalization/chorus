@@ -59,6 +59,8 @@ const identity = (req: IncomingMessage, user: User) => {
   delete headers.cookie;
   headers['x-chorus-user-id'] = user.id;
   headers['x-chorus-user-name'] = encodeURIComponent(user.name);
+  delete headers['x-chorus-user-owner'];
+  if (user.role === 'owner') headers['x-chorus-user-owner'] = '1';
   return headers;
 };
 

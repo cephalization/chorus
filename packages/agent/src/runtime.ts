@@ -69,6 +69,10 @@ export const agentConfig = Config.all({
   diskLowGb: Config.Number('AGENT_DISK_LOW_GB').pipe(Config.withDefault(10)),
   /** Characters of the worker's note given to the speaker with a handoff. */
   noteMaxChars: Config.Int('AGENT_NOTE_MAX_CHARS').pipe(Config.withDefault(8_000)),
+  /** A session whose work is finished is archived when nobody has spoken in it for this long. */
+  archiveFinishedHours: Config.Number('AGENT_ARCHIVE_FINISHED_HOURS').pipe(Config.withDefault(24)),
+  /** A session with no lines and no work for this long is archived, whatever its state. */
+  archiveIdleDays: Config.Number('AGENT_ARCHIVE_IDLE_DAYS').pipe(Config.withDefault(7)),
   home: Config.String('CHORUS_HOME').pipe(Config.withDefault('.chorus')),
 });
 
@@ -257,15 +261,36 @@ export const AgentRuntime = Layer.effectDiscard(
       lastT: number;
       /** Its latest piece of work: what was asked, and where it stands. */
       work?: { ask: string; state: 'working' | 'finished' | 'failed'; text: string };
+      /** When someone last spoke or typed in it, or the agent spoke. */
+      spokeT: number;
+      /** The pull request its work produced or is about: the latest one named with its address. */
+      pull?: { readonly repo: string; readonly number: string };
     };
     const known = new Map<string, Known>();
     const note = (id: string, event: ConversationEvent) => {
       let k = known.get(id);
       if (!k) {
-        k = { title: id, host: '', repo: undefined, archived: false, refs: new Set(), lastT: 0 };
+        k = {
+          title: id,
+          host: '',
+          repo: undefined,
+          archived: false,
+          refs: new Set(),
+          lastT: 0,
+          spokeT: 0,
+        };
         known.set(id, k);
       }
       k.lastT = Math.max(k.lastT, event.t);
+      const text =
+        event.type === 'utterance' || event.type === 'said'
+          ? event.text
+          : event.type === 'work'
+            ? `${event.ask ?? ''} ${event.text ?? ''}`
+            : '';
+      const pull = /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/i.exec(text);
+      if (pull) k.pull = { repo: pull[1]!, number: pull[2]! };
+      if (event.type === 'utterance' || event.type === 'said') k.spokeT = event.t;
       if (event.type === 'session_started') {
         k.title = event.roomId;
         k.host = event.host;
@@ -511,6 +536,7 @@ export const AgentRuntime = Layer.effectDiscard(
     const jobs = new Map<string, Job>();
     // A worker made later needs what this layer was built with.
     const services = yield* Effect.context<AgentModels | WebFetch | WorkerSandbox>();
+    const workerSandbox = yield* WorkerSandbox;
 
     /** One more event of a piece of work, for the row people watch it on. Never fails. */
     const workEvent = (
@@ -925,7 +951,15 @@ export const AgentRuntime = Layer.effectDiscard(
         const ref = yield* maker.create({ title });
         if (!ref) return undefined;
         const id = ref.sessionId;
-        known.set(id, { title, host: ref.host, repo, archived: false, refs, lastT: Date.now() });
+        known.set(id, {
+          title,
+          host: ref.host,
+          repo,
+          archived: false,
+          refs,
+          lastT: Date.now(),
+          spokeT: Date.now(),
+        });
         // The host records the session's start itself; what follows is written after it.
         for (let i = 0; i < 40; i++) {
           const events = yield* inbox.read(id).pipe(Effect.orElseSucceed(() => []));
@@ -1122,6 +1156,71 @@ export const AgentRuntime = Layer.effectDiscard(
         Effect.catchCause(() => Effect.void),
       );
 
+    /** Stop listing a session as open, or list it again. Nothing in the workspace changes. */
+    const setArchived = (sessionId: string, archived: boolean, by?: string, reason?: string) =>
+      Effect.suspend(() => {
+        const k = known.get(sessionId);
+        if (!k || sessionId === MAIN_SESSION_ID || k.archived === archived) return Effect.void;
+        k.archived = archived;
+        return inbox
+          .append(sessionId, {
+            type: archived ? 'archived' : 'reopened',
+            t: Date.now(),
+            ...(by ? { by } : {}),
+            ...(reason ? { reason } : {}),
+          })
+          .pipe(Effect.orElseSucceed(() => undefined));
+      });
+
+    /** Whether a session's pull request has been merged or closed, asked of GitHub with gh. */
+    const pullDone = (pull: NonNullable<Known['pull']>) =>
+      workerSandbox
+        .exec(`gh pr view ${pull.number} --repo ${pull.repo} --json state -q .state`, {
+          timeoutMs: 20_000,
+        })
+        .pipe(
+          Effect.map((result) => /^(MERGED|CLOSED)\b/.exec(result.stdout.trim())?.[1]),
+          Effect.catchCause(() => Effect.succeed(undefined)),
+        );
+
+    /**
+     * Sessions that are done stop being listed without anyone tidying them: one whose pull
+     * request was merged or closed, one whose work finished and where nobody has spoken for a
+     * day, and one with nothing at all for a week. Looked at every ten minutes.
+     */
+    const archiveDone = Effect.gen(function* () {
+      const now = Date.now();
+      for (const [id, k] of openSessions()) {
+        if (jobs.has(id) || present.get(id)?.size) continue;
+        if (now - k.lastT > cfg.archiveIdleDays * 86_400_000) {
+          yield* setArchived(id, true, undefined, 'idle');
+          continue;
+        }
+        if (k.work?.state !== 'finished') continue;
+        if (now - Math.max(k.spokeT, k.lastT) > cfg.archiveFinishedHours * 3_600_000) {
+          yield* setArchived(id, true, undefined, 'its work is finished');
+          continue;
+        }
+        if (!k.pull) continue;
+        const state = yield* pullDone(k.pull);
+        if (state) {
+          yield* setArchived(
+            id,
+            true,
+            undefined,
+            `pull request ${k.pull.number} was ${state === 'MERGED' ? 'merged' : 'closed'}`,
+          );
+        }
+      }
+    });
+    yield* Effect.forkScoped(
+      Effect.sleep('10 minutes').pipe(
+        Effect.andThen(archiveDone),
+        Effect.catchCause(() => Effect.void),
+        Effect.forever,
+      ),
+    );
+
     yield* Effect.forkScoped(
       Stream.fromPubSub(feed).pipe(
         Stream.runForEach(({ conversationId, event }) =>
@@ -1162,6 +1261,10 @@ export const AgentRuntime = Layer.effectDiscard(
             // A line copied or moved in from another session was said there, some time ago:
             // nobody is waiting for an answer to it here.
             if (event.copiedFrom || event.movedFrom) return Effect.void;
+            // Talking or typing in an archived session opens it again.
+            const reopen = known.get(conversationId)?.archived
+              ? setArchived(conversationId, false, event.speaker)
+              : Effect.void;
             // Whoever speaks is there, including people a host never announced as joining.
             present.set(
               conversationId,
@@ -1170,7 +1273,8 @@ export const AgentRuntime = Layer.effectDiscard(
             // Classify each line in its own fiber so a slow call never delays the next line.
             return Effect.asVoid(
               Effect.forkScoped(
-                tellHeld(conversationId).pipe(
+                reopen.pipe(
+                  Effect.andThen(tellHeld(conversationId)),
                   Effect.andThen(onUtterance(conversationId, event)),
                   Effect.catchCause((cause) =>
                     Cause.hasInterruptsOnly(cause)
@@ -1188,6 +1292,25 @@ export const AgentRuntime = Layer.effectDiscard(
     const models = yield* AgentModels;
     const routes = yield* Effect.serviceOption(ApiRoutes);
     if (Option.isSome(routes)) {
+      /** Who the console says is asking. The console sets these from the signed-in account. */
+      const asker = (request: { readonly header: (name: string) => string | undefined }) => ({
+        id: request.header('x-chorus-user-id') ?? '',
+        name: decodeURIComponent(request.header('x-chorus-user-name') ?? '') || 'Someone',
+        owner: request.header('x-chorus-user-owner') === '1',
+      });
+      // PUT { sessionId, archived }: the owner archives a session or opens it again.
+      routes.value.add('/api/session-archive', async (request) => {
+        if (request.method !== 'PUT') return { status: 405, body: { error: 'method not allowed' } };
+        const who = asker(request);
+        if (!who.owner) return { status: 403, body: { error: 'only the owner can do this' } };
+        const body = (await request.json()) as { sessionId?: unknown; archived?: unknown };
+        const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
+        if (!known.has(sessionId) || sessionId === MAIN_SESSION_ID) {
+          return { status: 404, body: { error: 'no such session' } };
+        }
+        await Effect.runPromise(setArchived(sessionId, body.archived === true, who.name));
+        return { status: 200, body: { archived: body.archived === true } };
+      });
       routes.value.add('/api/models', async (request) => {
         if (request.method === 'GET') {
           return { status: 200, body: await Effect.runPromise(models.catalog) };

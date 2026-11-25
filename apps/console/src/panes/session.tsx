@@ -1,5 +1,5 @@
 import { useQuery } from '@rocicorp/zero/react';
-import { Info, MessagesSquare, MonitorPlay, Pin } from 'lucide-react';
+import { Archive, ArchiveRestore, Info, MessagesSquare, MonitorPlay, Pin } from 'lucide-react';
 import { MAIN_ROOM_NAME, MAIN_SESSION_ID } from '@chorus/host-web/protocol';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParentTabState } from 'react-resizable-panels';
@@ -15,7 +15,9 @@ import { Transcript, type TranscriptLine } from '@/components/transcript';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
-import { previewAddress, previewOf } from '@/lib/auth';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { previewAddress, previewOf, useUser } from '@/lib/auth';
+import { setArchived } from '@/lib/sessions';
 import { dateTime, initials, shortId } from '@/lib/format';
 import { unlockAudio, useIdentity, useRoom, type Identity } from '@/lib/room';
 import { markSeen } from '@/lib/seen';
@@ -140,6 +142,7 @@ const usePending = (sessionId: string, who: Identity, lines: ReadonlyArray<Trans
 const Conversation = ({ session }: { session: Session }) => {
   const runtime = useRuntime();
   const who = useIdentity();
+  const user = useUser();
   // The latest lines to start with; a session that has run for days has more, loaded on request.
   const [limit, setLimit] = useState(LINES_AT_FIRST);
   const [rows] = useQuery(queries.lines({ sessionId: session.id, limit }));
@@ -218,6 +221,26 @@ const Conversation = ({ session }: { session: Session }) => {
           </Button>
         )}
         {!main && <RepoTag session={session} />}
+        {!main && user.owner && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-8"
+                aria-label={session.archivedAt ? 'Open this session again' : 'Archive this session'}
+                onClick={() => void setArchived(session.id, !session.archivedAt).catch(() => {})}
+              >
+                {session.archivedAt ? <ArchiveRestore /> : <Archive />}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom" className="max-w-64">
+              {session.archivedAt
+                ? 'List this session as open again.'
+                : 'Stop listing this session as open. Nothing is deleted, and talking in it opens it again.'}
+            </TooltipContent>
+          </Tooltip>
+        )}
         {web && (
           <>
             {joinable ? (
