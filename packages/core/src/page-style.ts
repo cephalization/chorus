@@ -89,6 +89,8 @@ th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--bor
 th { font-weight: 500; color: var(--muted-fg); font-size: 12px; white-space: nowrap; }
 tbody tr:hover { background: var(--muted); }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+/* Words in a cell break between words, not inside them: a narrow column stays readable. */
+th, td { overflow-wrap: break-word; word-break: normal; }
 .scroll { overflow-x: auto; }
 
 /* Cards and grids. */
@@ -180,6 +182,19 @@ button { cursor: pointer; }
 button:hover { background: var(--muted); }
 button.primary { background: var(--primary); color: var(--primary-fg); border-color: transparent; }
 
+/* On a phone: less margin, and a table that is wider than the screen scrolls sideways by
+   itself instead of squeezing its columns to a letter each. */
+@media (max-width: 640px) {
+  body { padding: 14px; }
+  h1 { font-size: 18px; }
+  table { display: block; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  th, td { min-width: 6.5em; }
+  td.num, th.num { min-width: 0; }
+  .grid { grid-template-columns: 1fr; }
+  .stat .value { font-size: 20px; }
+}
+
+svg { max-width: 100%; height: auto; }
 svg text { fill: var(--fg); font: 12px var(--sans); }
 svg .axis, svg .grid-line { stroke: var(--border); }
 `;
@@ -189,5 +204,6 @@ export const PAGE_STYLE_GUIDE = [
   `Link the shared style sheet and nothing else for looks: <link rel="stylesheet" href="${PAGE_STYLESHEET}">. Do not set fonts, page colours or a page background yourself, and do not load a CSS framework. The sheet follows the reader's light or dark theme; a colour you hard-code will be wrong in one of them.`,
   'It styles plain HTML: h1 (one, the title), h2, h3, p, ul, ol, table, pre, code, a, hr, button, select, input. Put the content in <main>.',
   'Classes: .lede (one sentence under the title); .muted; .card; .grid (cards side by side); .row and .spread (items on a line); .stat with .label and .value (a number with its label); .badge with .good .warn .bad or .info (a state in a word); .note with .good .warn or .bad (a remark set apart); .bar with a <span style="width:NN%"> inside (comparing a few values); ol.steps with li.done, li.now, li.failed (steps or a checklist); td.num and th.num (numbers, right-aligned); .scroll (around a wide table); .mono.',
+  'Pages are read on phones as well as desks: from about 380 pixels wide to over 1000. Do not set widths in pixels on tables, cards or the page; a table wider than the screen scrolls sideways by itself, and .grid becomes one column. Give an SVG a viewBox and no fixed width, so that it shrinks to fit. Controls must work with a finger: nothing that needs hover.',
   'Colours for anything you draw yourself (SVG, canvas): the variables --fg, --muted-fg, --border, --card, --muted, --primary, --good, --warn, --bad, --info, and --chart-1 to --chart-5 for series. In SVG use them through CSS: style="fill: var(--chart-1)". SVG text is styled by the sheet.',
 ].join('\n');

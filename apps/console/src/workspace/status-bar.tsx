@@ -102,7 +102,9 @@ export const StatusBar = () => {
       ))
     : [];
   return (
-    <footer className="bg-muted/40 text-muted-foreground flex h-6 shrink-0 items-stretch overflow-hidden border-t text-xs whitespace-nowrap">
+    // On a very short window (a phone on its side) this line is left out: what is being read
+    // needs the height more.
+    <footer className="bg-muted/40 text-muted-foreground flex h-6 shrink-0 items-stretch overflow-hidden border-t text-xs whitespace-nowrap [@media(max-height:420px)]:hidden">
       <Health />
       <Call />
       {facts}

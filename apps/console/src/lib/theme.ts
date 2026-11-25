@@ -6,6 +6,10 @@ const isDark = () => document.documentElement.classList.contains('dark');
 export const toggleTheme = () => {
   const dark = !isDark();
   document.documentElement.classList.toggle('dark', dark);
+  // The browser's own bars follow: the same two colours as in index.html.
+  document
+    .querySelector('meta[name="theme-color"]')
+    ?.setAttribute('content', dark ? '#0c0e12' : '#f9fafb');
   try {
     localStorage.setItem('chorus-theme', dark ? 'dark' : 'light');
   } catch {

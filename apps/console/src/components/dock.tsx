@@ -89,6 +89,7 @@ export const Dock = <T,>({
   empty,
   keepMounted,
   onChanged,
+  single = false,
   children,
 }: {
   /** Where the arrangement is saved in this browser. */
@@ -106,16 +107,35 @@ export const Dock = <T,>({
   keepMounted: (tab: TabNode<T>) => boolean;
   /** The arrangement changed: a tab was added, moved, selected or closed. */
   onChanged: () => void;
+  /**
+   * There is one set of tabs and no room for more: its strip scrolls sideways instead of
+   * squeezing the names, and the buttons that collapse or maximise a set are left out.
+   */
+  single?: boolean;
   /** The content of one tab. Memoize it: a new function renders every tab again. */
   children: (tab: TabNode<T>) => ReactNode;
 }) => {
   const initial = useMemo(() => load<T>(storageKey) ?? defaultModel, [storageKey]);
+  const names = useMemo(
+    () =>
+      single
+        ? {
+            ...classNames,
+            // A finger scrolls the strip; the scrollbar itself is not drawn.
+            tabList:
+              'flex min-w-0 flex-1 items-stretch overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
+            tab: cn(classNames.tab, 'max-w-[62vw] shrink-0'),
+            toolbar: 'hidden',
+          }
+        : classNames,
+    [single],
+  );
   return (
     <Workspace<T>
       className="h-full w-full"
       workspaceRef={handle}
       defaultModel={initial}
-      classNames={classNames}
+      classNames={names}
       tabsetMinWidth="200px"
       tabsetMinHeight="120px"
       tabRemovalSelectionBehavior="recent"
@@ -124,6 +144,14 @@ export const Dock = <T,>({
       renderEmptyTabset={() => empty}
       onModelChanged={(model) => {
         onChanged();
+        // A tab picked from a side panel may be off the end of a strip that scrolls.
+        if (single) {
+          requestAnimationFrame(() =>
+            document
+              .querySelector('[data-tab-selected]')
+              ?.scrollIntoView({ block: 'nearest', inline: 'nearest' }),
+          );
+        }
         try {
           localStorage.setItem(storageKey, JSON.stringify(model));
         } catch {
@@ -158,7 +186,7 @@ export const Dock = <T,>({
             }}
           >
             {label(tab)}
-            <TabCloseButton className="hover:bg-accent -mr-1 inline-flex size-4 shrink-0 items-center justify-center rounded-sm">
+            <TabCloseButton className="hover:bg-accent -mr-1 inline-flex size-4 shrink-0 items-center justify-center rounded-sm pointer-coarse:size-7 pointer-coarse:-mr-2">
               <X className="size-3" />
             </TabCloseButton>
           </div>

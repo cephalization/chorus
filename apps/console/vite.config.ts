@@ -56,10 +56,25 @@ export default defineConfig(({ command, isSsrBuild }) => ({
           groups: isSsrBuild
             ? []
             : [
+                // React first, in a file of its own: left to the groups below, a part of it ends
+                // up in whichever one needed it first, and then every page loads that group.
+                {
+                  name: 'react',
+                  test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+                  priority: 20,
+                },
+                // The same for the class-name helpers, which the charts library also uses.
+                {
+                  name: 'classes',
+                  test: /node_modules[\\/](clsx|tailwind-merge|class-variance-authority)[\\/]/,
+                  priority: 15,
+                },
                 { name: 'sync', test: /node_modules[\\/]@rocicorp/ },
                 {
                   name: 'charts',
-                  test: /node_modules[\\/](recharts|d3-|victory-|decimal\.js|es-toolkit)/,
+                  // Only what the charts alone use. A helper library that other code uses too
+                  // would make every page load this file.
+                  test: /node_modules[\\/](recharts|d3-|victory-|decimal\.js)/,
                 },
                 { name: 'markdown', test: /node_modules[\\/]@pierre[\\/]words/ },
               ],

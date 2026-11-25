@@ -12,7 +12,7 @@ import { Button } from '@/components/ui/button';
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable';
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet';
 import { TooltipProvider } from '@/components/ui/tooltip';
-import { useWide } from '@/hooks/use-wide';
+import { useLayout, useVisibleHeight } from '@/hooks/use-layout';
 import { appPath, at } from '@/lib/base';
 import { ActivityBar } from './activity-bar.tsx';
 import { TabContent, TabLabel } from './content.tsx';
@@ -56,9 +56,16 @@ const Empty = ({ onOverview }: { onOverview: () => void }) => (
 );
 
 export const Shell = () => {
-  const wide = useWide();
+  const layout = useLayout();
+  /** Tabs can be split and arranged: only where there is room for more than one set. */
+  const wide = layout === 'wide';
+  /** The side panel sits beside the tabs; otherwise it is a sheet over them. */
+  const docked = layout !== 'narrow';
   const isWide = useRef(wide);
   isWide.current = wide;
+  const isDocked = useRef(docked);
+  isDocked.current = docked;
+  useVisibleHeight();
   const dock = useRef<DockHandle<Pane>>(null);
   const [activity, setActivity] = useState<Activity | null>(() => {
     const stored = saved(ACTIVITY_KEY);
@@ -148,7 +155,7 @@ export const Shell = () => {
           handle.addTab(tabOf(pane), tabsetId ? { tabsetId } : undefined);
           if (tabsetId) handle.expandTabset(tabsetId);
         }
-        if (!isWide.current) setNarrowOpen(false);
+        if (!isDocked.current) setNarrowOpen(false);
         sync(id);
       },
       close: (id) => {
@@ -160,7 +167,7 @@ export const Shell = () => {
         sync();
       },
       show: (next) => {
-        if (!isWide.current) {
+        if (!isDocked.current) {
           setActivity(next);
           setNarrowOpen(true);
           return;
@@ -187,7 +194,7 @@ export const Shell = () => {
       : true;
     if (!sessions) actions.open({ kind: 'session', id: MAIN_SESSION_ID });
     else sync();
-  }, [wide]);
+  }, [layout]);
 
   const label = useCallback((tab: TabNode<Pane>) => <TabLabel tab={tab} />, []);
   const content = useCallback((tab: TabNode<Pane>) => <TabContent tab={tab} />, []);
@@ -202,9 +209,11 @@ export const Shell = () => {
   const workspace = (
     <div className="h-full w-full" onPointerDownCapture={later} onFocusCapture={later}>
       <Dock<Pane>
-        key={wide ? 'wide' : 'narrow'}
-        storageKey={wide ? 'chorus-workspace-wide' : 'chorus-workspace-narrow'}
+        // One set of tabs below the wide layout; its arrangement is kept per layout.
+        key={layout}
+        storageKey={`chorus-workspace-${layout}`}
         defaultModel={wide ? WIDE : NARROW}
+        single={!wide}
         handle={dock}
         label={label}
         empty={<Empty onOverview={() => actions.open({ kind: 'overview' })} />}
@@ -219,19 +228,33 @@ export const Shell = () => {
   return (
     <TooltipProvider delayDuration={150}>
       <WorkspaceContext.Provider value={actions}>
-        <div className="flex h-svh flex-col overflow-hidden">
+        {/* As tall as what is visible (the on-screen keyboard takes its share), and inside
+            the parts of the screen a notch, a rounded corner or the browser's own controls
+            cover. The left and right insets differ on a folding phone. */}
+        <div
+          className="flex flex-col overflow-hidden"
+          style={{
+            height: 'var(--app-height, 100svh)',
+            paddingTop: 'env(safe-area-inset-top)',
+            paddingRight: 'env(safe-area-inset-right)',
+            paddingBottom: 'env(safe-area-inset-bottom)',
+            paddingLeft: 'env(safe-area-inset-left)',
+          }}
+        >
           <div className="flex min-h-0 flex-1">
-            {wide && <ActivityBar activity={shown} />}
-            {wide ? (
+            {docked && <ActivityBar activity={shown} />}
+            {docked ? (
               <ResizablePanelGroup orientation="horizontal" className="min-w-0 flex-1">
                 {shown && (
                   <>
                     <ResizablePanel
                       id="side"
-                      defaultSize={`${sideWidth}px`}
+                      defaultSize={`${wide ? sideWidth : Math.min(sideWidth, 260)}px`}
                       minSize="200px"
-                      maxSize="560px"
-                      onResize={(size) => save(WIDTH_KEY, String(Math.round(size.inPixels)))}
+                      maxSize={wide ? '560px' : '360px'}
+                      onResize={(size) => {
+                        if (wide) save(WIDTH_KEY, String(Math.round(size.inPixels)));
+                      }}
                     >
                       <Side activity={shown} />
                     </ResizablePanel>
@@ -246,11 +269,17 @@ export const Shell = () => {
               <div className="min-w-0 flex-1">{workspace}</div>
             )}
           </div>
-          {!wide && <ActivityBar activity={narrowOpen ? activity : null} horizontal />}
+          {!docked && <ActivityBar activity={narrowOpen ? activity : null} horizontal />}
           <StatusBar />
         </div>
-        {!wide && (
-          <Sheet open={narrowOpen && activity !== null} onOpenChange={setNarrowOpen}>
+        {!docked && (
+          // Not modal: the modal sheet cancels touch scrolling it cannot attribute to a scrolling
+          // element inside the sheet, and the file tree scrolls inside a shadow root, where the
+          // touch is reported against the tree's host element instead.
+          <Sheet open={narrowOpen && activity !== null} onOpenChange={setNarrowOpen} modal={false}>
+            {narrowOpen && activity !== null && (
+              <div className="fade-in-0 fixed inset-0 z-40 animate-in bg-black/50" aria-hidden />
+            )}
             <SheetContent
               side="left"
               showCloseButton={false}

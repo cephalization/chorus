@@ -160,7 +160,8 @@ const SessionRow = ({ session }: { session: Session }) => {
               variant="outline"
               size="icon"
               className={cn(
-                'bg-background absolute top-1/2 right-2 size-7 -translate-y-1/2 opacity-0 transition-opacity group-hover/session:opacity-100 focus-visible:opacity-100',
+                // Where there is no hover (a finger), it is always there, and a finger wide.
+                'bg-background absolute top-1/2 right-2 size-7 -translate-y-1/2 opacity-0 transition-opacity group-hover/session:opacity-100 focus-visible:opacity-100 pointer-coarse:size-9 pointer-coarse:opacity-100',
                 error && 'text-stop opacity-100',
               )}
               aria-label={`Archive ${sessionTitle(session)}`}

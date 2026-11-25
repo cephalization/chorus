@@ -2,8 +2,21 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- The page is drawn to the edges of the screen and keeps its own content inside the
+         safe areas (see the shell), so a notch, rounded corners and Safari's side controls
+         on a folded phone sit over the page's background and not over a white margin. -->
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
+    />
     <meta name="color-scheme" content="dark light" />
+    <!-- The browser's own bars take the page's background colour; kept current with the theme. -->
+    <meta name="theme-color" content="#0c0e12" />
+    <!-- Added to the home screen, it opens without the browser's bars. -->
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Chorus" />
     <!-- The server replaces this when the console is served under a path (CONSOLE_BASE). -->
     <base href="/" />
     <title>Chorus Console</title>
@@ -19,6 +32,9 @@
           ? saved === 'dark'
           : !matchMedia('(prefers-color-scheme: light)').matches;
         document.documentElement.classList.toggle('dark', dark);
+        document
+          .querySelector('meta[name="theme-color"]')
+          .setAttribute('content', dark ? '#0c0e12' : '#f9fafb');
       } catch {
         document.documentElement.classList.add('dark');
       }

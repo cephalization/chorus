@@ -133,6 +133,32 @@
   html.dark {
     color-scheme: dark;
   }
+  html {
+    /* No grey flash on a tapped control, and no text made larger when a phone is turned. */
+    -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+  /* A second tap is a second tap, not a zoom; pinching still zooms. */
+  a,
+  button,
+  input,
+  select,
+  textarea,
+  label,
+  [role='button'],
+  [role='tab'] {
+    touch-action: manipulation;
+  }
+  /* Safari on a phone zooms the page into any field whose text is under 16px, and does not
+     zoom back out. Fields are 16px wherever the input is a finger. */
+  @media (pointer: coarse) {
+    input,
+    textarea,
+    select {
+      font-size: 16px;
+    }
+  }
   body {
     @apply bg-background text-foreground font-sans antialiased;
     font-feature-settings: 'cv11', 'ss01';

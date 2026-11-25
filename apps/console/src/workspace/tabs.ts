@@ -203,19 +203,15 @@ export const WIDE: WorkspaceModelInput<Pane> = {
   },
 };
 
-/** One tab at a time, for a window too narrow to split. */
+/** One set of tabs, for a window too narrow to split: a phone, or a folding phone open. */
 export const NARROW: WorkspaceModelInput<Pane> = {
   version: 1,
   root: {
     type: 'tabset',
     id: MAIN,
     keepWhenEmpty: true,
-    tabs: [
-      tabOf({ kind: 'session', id: MAIN_SESSION_ID }),
-      tabOf({ kind: 'overview' }),
-      tabOf({ kind: 'agents' }),
-      tabOf({ kind: 'details' }),
-      tabOf({ kind: 'activity' }),
-    ],
+    // Only the main room: the rest is one tap away in the panels, and a strip of tabs nobody
+    // asked for is the first thing in the way on a phone.
+    tabs: [tabOf({ kind: 'session', id: MAIN_SESSION_ID })],
   },
 };

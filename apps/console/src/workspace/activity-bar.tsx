@@ -2,6 +2,7 @@
 import { useQuery } from '@rocicorp/zero/react';
 import {
   Bot,
+  Ellipsis,
   FolderTree,
   Gauge,
   LogOut,
@@ -62,6 +63,8 @@ const BarButton = ({
         onClick={onClick}
         className={cn(
           'text-muted-foreground hover:text-foreground relative flex size-10 shrink-0 items-center justify-center rounded-md outline-none [&_svg]:size-5',
+          // Along the bottom of a phone the buttons share the width, and are a finger tall.
+          horizontal && 'h-11 w-auto min-w-11 flex-1',
           'focus-visible:ring-ring focus-visible:ring-1',
           active && 'bg-accent text-foreground',
         )}
@@ -140,6 +143,13 @@ export const ActivityBar = ({
   const dark = useDark();
   const [live] = useQuery(queries.sessions.live());
   const [agents] = useQuery(queries.agents());
+  const newTerminal = () =>
+    open({
+      kind: 'terminal',
+      id: crypto.randomUUID().slice(0, 8),
+      // Where the workers keep this session's repository, when it has one.
+      ...(repo ? { cwd: `/work/repos/${repo.split('/')[1]}` } : {}),
+    });
   const counts: Partial<Record<Activity, number>> = {
     sessions: live.length,
     agents: agents.filter((a) => a.status !== 'idle').length,
@@ -149,7 +159,7 @@ export const ActivityBar = ({
       aria-label="Panels"
       className={cn(
         'bg-muted/40 flex shrink-0 items-center gap-1 p-1',
-        horizontal ? 'border-t' : 'w-12 flex-col border-r',
+        horizontal ? 'border-t px-2' : 'w-12 flex-col border-r',
       )}
     >
       {ACTIVITIES.map(({ id, label, icon: Icon }) => (
@@ -160,49 +170,92 @@ export const ActivityBar = ({
           horizontal={horizontal}
           onClick={() => show(id)}
         >
-          <Icon />
-          <Count n={counts[id] ?? 0} />
+          {/* The count sits on the icon, however wide the button is. */}
+          <span className="relative flex size-10 items-center justify-center">
+            <Icon />
+            <Count n={counts[id] ?? 0} />
+          </span>
         </BarButton>
       ))}
-      <div className="flex-1" />
-      {user.owner && (
-        <BarButton
-          label={
-            repo
-              ? `New terminal in the sandbox, in ${repo.split('/')[1]}`
-              : 'New terminal in the sandbox'
-          }
-          horizontal={horizontal}
-          onClick={() =>
-            open({
-              kind: 'terminal',
-              id: crypto.randomUUID().slice(0, 8),
-              // Where the workers keep this session's repository, when it has one.
-              ...(repo ? { cwd: `/work/repos/${repo.split('/')[1]}` } : {}),
-            })
-          }
-        >
-          <SquareTerminal />
-        </BarButton>
+      {horizontal ? (
+        // On a phone the less-used buttons are behind one menu, so the panels keep the width.
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              aria-label="More: terminal, theme, settings, account"
+              className="text-muted-foreground hover:text-foreground focus-visible:ring-ring flex h-11 min-w-11 flex-1 items-center justify-center rounded-md outline-none focus-visible:ring-1 [&_svg]:size-5"
+            >
+              <Ellipsis />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent side="top" align="end" className="w-60">
+            <DropdownMenuLabel>
+              <div className="truncate">{user.name}</div>
+              <div className="text-muted-foreground truncate text-xs font-normal">{user.email}</div>
+            </DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            {user.owner && (
+              <DropdownMenuItem onSelect={newTerminal}>
+                <SquareTerminal />
+                New terminal{repo ? ` in ${repo.split('/')[1]}` : ''}
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem onSelect={() => open({ kind: 'settings' })}>
+              <Settings />
+              Settings
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={toggleTheme}>
+              {dark ? <Sun /> : <Moon />}
+              {dark ? 'Light theme' : 'Dark theme'}
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={reset}>
+              <RotateCcw />
+              Reset the tabs
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => void signOut()}>
+              <LogOut />
+              Sign out
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : (
+        <>
+          <div className="flex-1" />
+          {user.owner && (
+            <BarButton
+              label={
+                repo
+                  ? `New terminal in the sandbox, in ${repo.split('/')[1]}`
+                  : 'New terminal in the sandbox'
+              }
+              horizontal={horizontal}
+              onClick={newTerminal}
+            >
+              <SquareTerminal />
+            </BarButton>
+          )}
+          <BarButton label="Reset the tab layout" horizontal={horizontal} onClick={reset}>
+            <RotateCcw />
+          </BarButton>
+          <BarButton
+            label={dark ? 'Switch to the light theme' : 'Switch to the dark theme'}
+            horizontal={horizontal}
+            onClick={toggleTheme}
+          >
+            {dark ? <Sun /> : <Moon />}
+          </BarButton>
+          <BarButton
+            label="Settings: models, your account, people"
+            horizontal={horizontal}
+            onClick={() => open({ kind: 'settings' })}
+          >
+            <Settings />
+          </BarButton>
+          <Account horizontal={horizontal} />
+        </>
       )}
-      <BarButton label="Reset the tab layout" horizontal={horizontal} onClick={reset}>
-        <RotateCcw />
-      </BarButton>
-      <BarButton
-        label={dark ? 'Switch to the light theme' : 'Switch to the dark theme'}
-        horizontal={horizontal}
-        onClick={toggleTheme}
-      >
-        {dark ? <Sun /> : <Moon />}
-      </BarButton>
-      <BarButton
-        label="Settings: models, your account, people"
-        horizontal={horizontal}
-        onClick={() => open({ kind: 'settings' })}
-      >
-        <Settings />
-      </BarButton>
-      <Account horizontal={horizontal} />
     </nav>
   );
 };

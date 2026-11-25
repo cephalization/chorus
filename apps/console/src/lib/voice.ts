@@ -152,6 +152,36 @@ const undoAll = (undo: Array<() => void>) => {
   }
 };
 
+/**
+ * While this browser is in voice, the screen is kept on: a phone that dims and locks stops the
+ * microphone and the call with it. The lock is given up by the browser whenever the page is
+ * hidden, so it is asked for again when the page is back.
+ */
+type Lock = { release: () => Promise<void> };
+let screenLock: Lock | undefined;
+const holdScreen = async () => {
+  const wakeLock = (navigator as { wakeLock?: { request: (type: 'screen') => Promise<Lock> } })
+    .wakeLock;
+  if (!wakeLock || screenLock || document.visibilityState !== 'visible') return;
+  try {
+    screenLock = await wakeLock.request('screen');
+  } catch {
+    // Refused (low battery, or the page is not in front): the call carries on without it.
+  }
+};
+const releaseScreen = () => {
+  void screenLock?.release().catch(() => {});
+  screenLock = undefined;
+};
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    // The browser dropped the lock while the page was hidden.
+    screenLock = undefined;
+    if (state.status !== 'idle') void holdScreen();
+  });
+}
+
 /** Leave voice altogether: the call ends and the microphone is released. */
 export const leaveCall = () => {
   attempt++;
@@ -159,6 +189,7 @@ export const leaveCall = () => {
   link = undefined;
   media?.close();
   media = undefined;
+  releaseScreen();
   set({ ...IDLE, error: state.error });
 };
 
@@ -173,6 +204,7 @@ const fail = (mine: number, error: string) => {
   link = undefined;
   media?.close();
   media = undefined;
+  releaseScreen();
   set({ ...IDLE, error });
 };
 
@@ -410,6 +442,7 @@ export const joinCall = async (sessionId: string): Promise<void> => {
     link = next;
     if (muted) next.post({ type: 'mute', muted: true });
     set({ status: 'joined' });
+    void holdScreen();
   } catch (error) {
     const denied = error instanceof DOMException && error.name === 'NotAllowedError';
     fail(

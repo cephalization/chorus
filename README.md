@@ -596,6 +596,32 @@ browser ◀── one WebSocket, rows for its open queries ───────
 To run without the console, remove the `console`, `postgres` and `zero` services and
 `OPS_DATABASE_URL`; the runtime does not need them.
 
+### On a phone
+
+The console lays itself out by the width of the window:
+
+| Window         | Layout                                                                       |
+| -------------- | ---------------------------------------------------------------------------- |
+| 1100 px and up | The icon strip, a side panel, and tabs that can be split and arranged        |
+| 820 to 1099 px | The icon strip and a side panel beside one set of tabs                       |
+| under 820 px   | One set of tabs, the panel icons along the bottom, the side panel as a sheet |
+
+It is checked against a folding iPhone in Safari, using the sizes Safari gives a page as
+measured in the simulator: 382 × 580 closed, 669 × 825 open in portrait, 951 × 543 open in
+landscape, and 678 × 340 closed and turned. Below the wide layout a new browser starts with
+only the main room open, and the tab strip scrolls sideways. On a phone-width or short window
+the message box is one row, headers are tighter, and under 420 px of height the status line
+is left out.
+
+For touch: fields are 16 px so that Safari does not zoom into them, controls that otherwise
+appear on hover are always shown, and the less-used buttons of the icon strip are behind one
+menu. The console is as tall as what is visible, so the message box sits above the on-screen
+keyboard; it keeps its content inside the screen's safe areas; and the screen is kept on
+while your voice is in a call. Added to the home screen, it opens without the browser's bars.
+
+The first load is the session view only. Charts, the file viewer, the terminal, settings and
+the monitoring tabs load the first time one is opened.
+
 ### Signing in
 
 The console shows every transcript and everything the agents say and write, so nothing in it

@@ -48,7 +48,13 @@ export const PaneHeader = ({
   children?: ReactNode;
   className?: string;
 }) => (
-  <div className={cn('flex min-h-12 shrink-0 items-center gap-3 border-b px-4 py-2', className)}>
+  // Tighter on a phone-width or short window: the header is not what people came to read.
+  <div
+    className={cn(
+      'flex min-h-12 shrink-0 items-center gap-3 border-b px-4 py-2 max-[480px]:gap-2 max-[480px]:px-3 [@media(max-height:600px)]:min-h-10 [@media(max-height:600px)]:py-1',
+      className,
+    )}
+  >
     <div className="min-w-0 flex-1">
       <div className="truncate text-sm font-medium">{title}</div>
       {description && <div className="text-muted-foreground truncate text-xs">{description}</div>}

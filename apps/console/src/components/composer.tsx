@@ -12,7 +12,9 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Slider } from '@/components/ui/slider';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { useCompact } from '@/hooks/use-layout';
 import { SPEEDS, setListening, useListening, type RoomState } from '@/lib/room';
+import { cn } from '@/lib/utils';
 
 /** Volume and speed for this listener only. */
 const Listening = () => {
@@ -95,6 +97,9 @@ export const Composer = ({
 }) => {
   const [text, setText] = useState('');
   const ready = state === 'joined';
+  // With little room (a phone, or a short window) the box is one row with its buttons at the
+  // end, and the name under it is left out: the transcript keeps the height.
+  const compact = useCompact();
   const submit = () => {
     const line = text.trim();
     if (line && onSend(line)) setText('');
@@ -106,7 +111,7 @@ export const Composer = ({
     submit();
   };
   return (
-    <div className="shrink-0 border-t p-4">
+    <div className={cn('shrink-0 border-t', compact ? 'p-2' : 'p-4')}>
       <InputGroup>
         <InputGroupTextarea
           value={text}
@@ -122,26 +127,30 @@ export const Composer = ({
           disabled={!ready}
           maxLength={2000}
           rows={1}
-          className="max-h-40 min-h-10"
+          className={cn('min-h-10', compact ? 'max-h-24' : 'max-h-40')}
           aria-label="Message"
+          // The phone keyboard's return key reads "send".
+          enterKeyHint="send"
         />
-        <InputGroupAddon align="block-end">
-          <InputGroupText className="min-w-0 truncate">{name}</InputGroupText>
-          <InputGroupButton
-            variant="destructive"
-            size="xs"
-            className="ml-auto"
-            onClick={onInterrupt}
-            disabled={!ready || !replying}
-            aria-label="Stop the reply"
-          >
-            <Square />
-            Stop
-          </InputGroupButton>
+        <InputGroupAddon align={compact ? 'inline-end' : 'block-end'}>
+          {!compact && <InputGroupText className="min-w-0 truncate">{name}</InputGroupText>}
+          {(!compact || replying) && (
+            <InputGroupButton
+              variant="destructive"
+              size="xs"
+              className="ml-auto"
+              onClick={onInterrupt}
+              disabled={!ready || !replying}
+              aria-label="Stop the reply"
+            >
+              <Square />
+              Stop
+            </InputGroupButton>
+          )}
           <Listening />
           <InputGroupButton
             variant="default"
-            size="icon-xs"
+            size={compact ? 'icon-sm' : 'icon-xs'}
             className="rounded-full"
             onClick={submit}
             disabled={!ready || !text.trim()}

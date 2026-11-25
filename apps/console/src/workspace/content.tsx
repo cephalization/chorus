@@ -4,22 +4,31 @@ import { useQuery } from '@rocicorp/zero/react';
 import { House, TriangleAlert } from 'lucide-react';
 import { Component, Suspense, lazy, type ReactNode } from 'react';
 import type { TabNode } from 'react-resizable-panels';
-import { AgentsPane } from '@/components/agents-pane';
 import { Blank } from '@/components/blank';
 import { Dot } from '@/components/status';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
-import { ActivityPane } from '@/panes/activity';
-import { AgentPane } from '@/panes/agent';
-import { Classifier } from '@/panes/classifier';
-import { Overview } from '@/panes/overview';
-import { PreviewPane } from '@/panes/preview';
 import { DetailsPane, SessionPane, sessionTitle } from '@/panes/session';
-import { Settings } from '@/panes/settings';
-import { System } from '@/panes/system';
 import { queries } from '@/zero/queries';
 import { useWorkspace } from './store.ts';
 import { ICONS, type Pane } from './tabs.ts';
+
+// A session is what people land in, so it is part of the first load. Every other kind of tab
+// loads the first time one is shown: on a phone that is most of the code, and the charts.
+const AgentsPane = lazy(() =>
+  import('@/components/agents-pane').then((m) => ({ default: m.AgentsPane })),
+);
+const ActivityPane = lazy(() =>
+  import('@/panes/activity').then((m) => ({ default: m.ActivityPane })),
+);
+const AgentPane = lazy(() => import('@/panes/agent').then((m) => ({ default: m.AgentPane })));
+const Classifier = lazy(() =>
+  import('@/panes/classifier').then((m) => ({ default: m.Classifier })),
+);
+const Overview = lazy(() => import('@/panes/overview').then((m) => ({ default: m.Overview })));
+const PreviewPane = lazy(() => import('@/panes/preview').then((m) => ({ default: m.PreviewPane })));
+const Settings = lazy(() => import('@/panes/settings').then((m) => ({ default: m.Settings })));
+const System = lazy(() => import('@/panes/system').then((m) => ({ default: m.System })));
 
 // The viewer brings a syntax highlighter; it loads when a file is first opened.
 const FileViewer = lazy(() =>
