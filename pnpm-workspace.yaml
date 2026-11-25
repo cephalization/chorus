@@ -13,6 +13,7 @@ catalog:
   '@effect/platform-node': 4.1.4
   '@openai/codex-sdk': ^0.171.0
   '@pierre/highlights': 0.5.2
+  '@radix-ui/react-use-controllable-state': ^1.3.0
   '@rocicorp/zero': 1.12.0
   '@tanstack/react-virtual': ^3.14.26
   '@types/node': 26.6.6

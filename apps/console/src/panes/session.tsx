@@ -23,7 +23,6 @@ import { MoveBar } from '@/components/move-lines';
 import { Transcript, type Selecting, type TranscriptLine } from '@/components/transcript';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
-import { Spinner } from '@/components/ui/spinner';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { previewAddress, previewOf, useUser } from '@/lib/auth';
 import { setArchived } from '@/lib/sessions';

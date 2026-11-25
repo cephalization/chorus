@@ -14,6 +14,7 @@
     "@pierre/highlights": "catalog:",
     "@pierre/trees": "1.0.0",
     "@pierre/words": "0.2.2",
+    "@radix-ui/react-use-controllable-state": "catalog:",
     "@rocicorp/zero": "catalog:",
     "@tanstack/react-virtual": "catalog:",
     "better-auth": "1.7.27",

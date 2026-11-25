@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { Blank } from '@/components/blank';
 import { Frame, Stack } from '@/components/layout';
 import { Dot } from '@/components/status';
-import { TurnCard } from '@/components/turn';
+import { Run } from '@/components/run';
 import { Button } from '@/components/ui/button';
 import {
   Item,
@@ -40,11 +40,16 @@ const Turns = ({ agent }: { agent: string }) => {
     );
   }
   return (
-    <Stack>
+    <Stack className="gap-0">
       {turns.map((turn) => (
-        <TurnCard key={turn.id} turn={turn} />
+        <Run key={turn.id} turn={turn} />
       ))}
-      <Button variant="ghost" size="sm" onClick={() => open({ kind: 'agent', name: agent })}>
+      <Button
+        variant="ghost"
+        size="sm"
+        className="m-2"
+        onClick={() => open({ kind: 'agent', name: agent })}
+      >
         All turns
       </Button>
     </Stack>
@@ -99,7 +104,7 @@ export const AgentsPane = () => {
           </Item>
         ))}
       </ItemGroup>
-      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+      <div className="min-h-0 flex-1 overflow-y-auto">
         <Turns key={agent.name} agent={agent.name} />
       </div>
     </Frame>
