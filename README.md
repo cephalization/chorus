@@ -215,6 +215,64 @@ different shells, because they need different things:
   `grep` and `git` work on local disk. Without `SANDBOX_URL` the worker shares the speaker's
   shell.
 
+### The main room and sessions
+
+There is one **main room**. It is opened when the runtime starts, never ends, and is where
+the console lands. Everything else is a **session**: one piece of work, with its own
+transcript, voice call, workers and summary.
+
+- **Work asked for in the main room gets a session.** The same pull request, issue or branch
+  in the same repository means the session that already has it; otherwise the classifier
+  compares the request with each open session and picks one only when it is sure
+  (probability at least 0.75), and a new session is opened when it is not. The main room
+  gets a card that follows the session. Nobody is moved, and the worker's lines stay out of
+  the main room.
+- **Voice stays connected and moves.** Joining voice opens the microphone once. Opening
+  another session only shows it; **Talk here** on a session moves your voice there without
+  a new prompt, and the status bar always says where your voice is. A person counts as being
+  in a session when their voice is there, or when they have it open and their voice is
+  nowhere else, so the agent does not speak to someone who is only reading.
+- **Updates are spoken only where they belong.** A worker's progress and result are said in
+  the session the work belongs to, to the people there. Everywhere else the session's card
+  changes and the session is marked in the list. In the main room the speaker says where
+  work stands when someone asks.
+- **Work is a row in the transcript.** Each piece of work shows what was asked and by whom,
+  the worker's latest report, the time taken and the tokens used, changing in place, and
+  stays as the record. A line given to a busy worker is counted on that row.
+- **A move is offered when the talk changes subject.** In a session with a subject, each line
+  is checked against it. After `AGENT_DRIFT_LINES` (8) lines and `AGENT_DRIFT_MS` (two
+  minutes) off the subject, with no line on it in between, the session shows an offer to
+  move to the session the talk belongs to, or to a new one. It is never spoken. The first
+  person to accept takes the off-topic lines along; the others are then offered the same
+  move. Off-topic lines are not given to the session's worker.
+- **Lines can be moved afterwards.** Choose lines in a session and move them to another one,
+  or tell the agent that they were about other work. They keep the times they were said, and
+  a marker stays where they were. The owner can move any line; other people only their own.
+- **Sessions archive themselves.** A session stops being listed as open when its pull request
+  was merged or closed, when its work finished and nobody has spoken in it for
+  `AGENT_ARCHIVE_FINISHED_HOURS` (24), or when nothing has happened in it for
+  `AGENT_ARCHIVE_IDLE_DAYS` (7). Archived sessions stay readable and open again when someone
+  talks or types in them; the owner can archive or reopen one by hand. Nothing is deleted.
+
+### Showing things
+
+- **Asked for means opened.** When a person asks to see something, it opens beside the
+  conversation for that person: a file (`show` with `open`), the preview or another session
+  (`open_view`). Files shown as part of work stay as cards.
+- **Generated pages.** The speaker and the workers can have a page made (`page`): they pass
+  the facts and a description, and a third agent, the page writer, answers with one HTML page.
+  It has no tools, and its model is chosen in Settings (the speaker's unless another is
+  chosen; `PAGES_MODEL` before anyone has). The page is a file under
+  `/notes/<session>-pages/`, shown like any file, and calling `page` again with the same name
+  changes it. Every page links one style sheet (`packages/core/src/page-style.ts`) that the
+  console puts in place and that follows the console's theme.
+- **Where pages run.** The console draws a page in a frame without the console's origin: its
+  scripts run, but it cannot read the console's cookies or storage or call its API as the
+  person signed in. A page may load from and send to public addresses, so a page built from
+  untrusted content could send out what it displays.
+- **The activity tab** reads a turn as steps in the agent's own words, with its commands
+  under each step; a switch shows the raw log.
+
 ### Long sessions
 
 Sessions are expected to run for hours, and sometimes days. The transcript is never cut, but
@@ -599,8 +657,9 @@ sign-in still applies.
 
 ## Web host
 
-`WebHost` makes the browser a host next to Discord. In the console, **New session** creates a
-room. Opening a session is being in its room: you can type straight away, and what you type is
+`WebHost` makes the browser a host next to Discord. It holds the main room, and in the
+console **New session** creates another. A session that ended because everyone left it is
+opened again by whoever next connects to it. Opening a session is having its room open: you can type straight away, and what you type is
 recorded as an `utterance` marked `typed` and goes through the same classifier and agents as
 speech, with no transcription. Replies are synthesised as usual, one Ogg Opus clip per
 sentence, and each sentence's text is added to the transcript as its clip starts.
