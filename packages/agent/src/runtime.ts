@@ -7,14 +7,17 @@ import {
   type ConversationEvent,
 } from '@chorus/conversations';
 import { Activity, ApiRoutes, MAIN_SESSION_ID, SessionMaker } from '@chorus/core';
+import { PAGE_STYLE_GUIDE } from '@chorus/core/page-style';
 import { mkdir, readdir, readFile, stat, statfs, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { realpath } from 'node:fs/promises';
 import { Cause, Config, Effect, FiberMap, Layer, Option, Scope, Semaphore, Stream } from 'effect';
 import {
+  makePageWriter,
   makeSpeakerAgent,
   makeWorkerAgent,
   type PageMaker,
+  type PageWriter,
   type SpeakerAgent,
   type WorkerAgent,
 } from './agent.ts';
@@ -26,7 +29,7 @@ import {
   isStopPhrase,
   type TranscriptLine,
 } from './classifier.ts';
-import { speakerPrompt, workerPrompt } from './prompts.ts';
+import { pagePrompt, speakerPrompt, workerPrompt } from './prompts.ts';
 import { Sandbox, WorkerSandbox, readNote, workspaceFile } from './sandbox.ts';
 import { WebFetch } from './web.ts';
 import { AgentModels, type AgentRole } from './models.ts';
@@ -106,6 +109,8 @@ export const lastAnswered = (events: ReadonlyArray<ConversationEvent>): string |
 /** A file shown within this many of a conversation's latest lines is not shown again. */
 const SHOWN_WITHIN_LINES = 12;
 
+/** A generated page larger than this is not written: it would be slow to open. */
+const MAX_PAGE_BYTES = 5_000_000;
 /** A request is taken to continue a session's work when the classifier is at least this sure. */
 const SAME_WORK = 0.75;
 
@@ -1427,8 +1432,97 @@ export const AgentRuntime = Layer.effectDiscard(
         return to!;
       });
 
-    /** Have a page made and shown. Filled in where the page writer is set up. */
-    const page: PageMaker = () => Effect.succeed('Pages cannot be made in this deployment.');
+    /** The page writer, made the first time a page is asked for. */
+    let pageWriter: PageWriter | undefined;
+    const writerOf = picking.withPermit(
+      Effect.gen(function* () {
+        return (pageWriter ??= yield* makePageWriter({
+          name: 'pages',
+          role: 'pages',
+          system: () => pagePrompt(PAGE_STYLE_GUIDE),
+          maxSteps: 1,
+          maxHistory: 12,
+        }).pipe(Scope.provide(scope), Effect.provide(services)));
+      }),
+    );
+
+    /** The HTML document in what the page writer answered, or undefined when there is none. */
+    const htmlOf = (text: string) => {
+      const fenced = /```(?:html)?\s*\n([\s\S]*?)\n```/i.exec(text)?.[1] ?? text;
+      const from = fenced.search(/<!doctype html|<html[\s>]/i);
+      if (from < 0) return undefined;
+      const end = fenced.toLowerCase().lastIndexOf('</html>');
+      return fenced.slice(from, end < 0 ? undefined : end + '</html>'.length).trim();
+    };
+
+    /**
+     * Have a page made from what an agent gives, write it under the session's pages, and open
+     * it beside the conversation for the person who asked. An existing page of that name is
+     * given to the writer to change.
+     */
+    const page: PageMaker = (request) =>
+      Effect.gen(function* () {
+        const sessionId = request.sessionId;
+        if (!/^[A-Za-z0-9_-]{1,80}$/.test(sessionId)) return 'Not a conversation id.';
+        const events = yield* inbox.read(sessionId).pipe(Effect.orElseSucceed(() => []));
+        if (events.length === 0) return `No such conversation: ${sessionId}`;
+        const slug =
+          request.name
+            .toLowerCase()
+            .replace(/\.html?$/, '')
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 60) || 'page';
+        const path = `notes/${sessionId}-pages/${slug}.html`;
+        const home = resolve(cfg.home);
+        const file = join(home, path);
+        const read = (full: string, max: number) =>
+          Effect.promise(() =>
+            readFile(full, 'utf8').then(
+              (text) => (text.length > max ? `${text.slice(0, max)}\n… (cut off)` : text),
+              () => undefined,
+            ),
+          );
+        const before = yield* read(file, 200_000);
+        const attached: string[] = [];
+        for (const given of (request.paths ?? []).slice(0, 6)) {
+          const full = yield* Effect.promise(() => workspaceFile(home, given));
+          const text = full ? yield* read(full, 60_000) : undefined;
+          if (text === undefined) {
+            return `Not a readable file under /notes, /work or /files: ${given}`;
+          }
+          attached.push(`File ${given}:\n${text}`);
+        }
+        const writer = yield* writerOf;
+        const answer = yield* writer.write(
+          [
+            before
+              ? `Change the page "${slug}". What to change: ${request.description}`
+              : `Make a page called "${slug}". What it should show: ${request.description}`,
+            `What you are given:\n${request.content}`,
+            ...attached,
+            before ? `The page as it is now:\n${before}` : '',
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
+        );
+        const html = htmlOf(answer);
+        if (!html) {
+          return 'The page writer did not produce a page. Say so, and give the facts aloud instead.';
+        }
+        if (html.length > MAX_PAGE_BYTES) {
+          return `The page came out at ${Math.round(html.length / 1e6)} MB, over the 5 MB limit. Ask for less on it.`;
+        }
+        yield* Effect.promise(() =>
+          mkdir(dirname(file), { recursive: true }).then(() => writeFile(file, html)),
+        );
+        const shown = yield* show(sessionId, [`/${path}`], request.description.slice(0, 200), true);
+        return `The page is written to /${path}. ${shown}`;
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.succeed(`The page could not be made: ${String(Cause.squash(cause))}`),
+        ),
+      );
 
     /** Stop listing a session as open, or list it again. Nothing in the workspace changes. */
     const setArchived = (sessionId: string, archived: boolean, by?: string, reason?: string) =>

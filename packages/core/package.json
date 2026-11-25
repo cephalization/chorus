@@ -5,7 +5,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./models": "./src/models.ts"
+    "./models": "./src/models.ts",
+    "./page-style": "./src/page-style.ts"
   },
   "dependencies": {
     "effect": "catalog:"

@@ -10,6 +10,7 @@ import { AddFile } from '@/components/add-file';
 import { Blank } from '@/components/blank';
 import { Frame, PaneHeader } from '@/components/layout';
 import { AgentMarkdown } from '@/components/markdown';
+import { PageFrame, isPage } from '@/components/page-frame';
 import { ToneBadge } from '@/components/status';
 import {
   AlertDialog,
@@ -286,7 +287,9 @@ export const FileViewer = ({
   const [missing, setMissing] = useState(false);
   /** What the file held when it was opened, to show what changed since. */
   const opened = useRef<string | undefined>(undefined);
-  const [view, setView] = useState<View>(path.endsWith('.md') ? 'rendered' : 'file');
+  // Markdown and generated pages open drawn; their source is one click away.
+  const drawn = path.endsWith('.md') || isPage(path);
+  const [view, setView] = useState<View>(drawn ? 'rendered' : 'file');
 
   useEffect(() => {
     let stale = false;
@@ -338,7 +341,9 @@ export const FileViewer = ({
         {!file.binary && (
           <Tabs value={shown} onValueChange={(next) => setView(next as View)}>
             <TabsList>
-              {path.endsWith('.md') && <TabsTrigger value="rendered">Rendered</TabsTrigger>}
+              {drawn && (
+                <TabsTrigger value="rendered">{isPage(path) ? 'Page' : 'Rendered'}</TabsTrigger>
+              )}
               <TabsTrigger value="file">Source</TabsTrigger>
               <TabsTrigger value="changes" disabled={!changed}>
                 Changes
@@ -350,7 +355,12 @@ export const FileViewer = ({
           <Delete path={file.path} onDeleted={onDeleted} />
         )}
       </PaneHeader>
-      <div className="min-h-0 flex-1 overflow-auto">
+      <div
+        className={cn(
+          'min-h-0 flex-1',
+          shown === 'rendered' && isPage(file.path) ? 'overflow-hidden' : 'overflow-auto',
+        )}
+      >
         {file.binary && media ? (
           <div className="flex min-h-full items-center justify-center p-6">
             {media === 'image' ? (
@@ -375,6 +385,8 @@ export const FileViewer = ({
               </a>
             </Button>
           </Blank>
+        ) : shown === 'rendered' && isPage(file.path) ? (
+          <PageFrame path={file.path} version={Math.round(file.mtime)} />
         ) : shown === 'rendered' ? (
           <div className="mx-auto max-w-3xl p-6">
             <AgentMarkdown text={file.content} />

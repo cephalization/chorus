@@ -116,6 +116,11 @@ const ROLE: Record<AgentRole, { title: string; description: string }> = {
     description:
       'Researches and writes code in the sandbox. It can take minutes, so use a strong model.',
   },
+  pages: {
+    title: 'Page writer',
+    description:
+      'Turns what the speaker or a worker gives it into a page to look at. People are waiting for the page, so a fast model fits.',
+  },
 };
 const CUSTOM = '(custom)';
 const DEFAULT_EFFORT = 'default';
@@ -267,7 +272,8 @@ const Models = () => {
     }
   };
   const changed = JSON.stringify(draft) !== JSON.stringify(catalog?.settings);
-  const complete = draft?.speaker.model.trim() && draft.worker.model.trim();
+  const complete =
+    draft?.speaker.model.trim() && draft.worker.model.trim() && draft.pages.model.trim();
   return (
     <>
       {state.error && (
@@ -284,7 +290,7 @@ const Models = () => {
         providers need their key in <code>.env</code>.
       </p>
       <div className="grid items-start gap-4 @4xl:grid-cols-2">
-        {(['speaker', 'worker'] as const).map((role) => (
+        {(['speaker', 'worker', 'pages'] as const).map((role) => (
           <Panel key={role} title={ROLE[role].title} description={ROLE[role].description}>
             {catalog && draft ? (
               <RoleForm

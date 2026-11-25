@@ -997,6 +997,68 @@ describe('AgentRuntime', () => {
     expect(prompts[0]).toMatchObject({ to: null, since: 3000 });
   });
 
+  it('has a page made by the page writer, writes it under the session, and opens it for the asker', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'chorus-'));
+    mkdirSync(join(home, 'notes'));
+    const asked: string[] = [];
+    let spoke = 0;
+    // One model for every agent: the page writer is told apart by what it is asked.
+    const model = Layer.effect(
+      LanguageModel.LanguageModel,
+      LanguageModel.make({
+        generateText: () => Effect.succeed([]),
+        streamText: ({ prompt }) => {
+          const last = JSON.stringify(prompt.content.at(-1));
+          if (last.includes('Make a page called')) {
+            asked.push(last);
+            return Stream.fromIterable([
+              { type: 'text-start', id: 't' },
+              {
+                type: 'text-delta',
+                id: 't',
+                delta:
+                  'Here it is:\n```html\n<!doctype html><html><head><link rel="stylesheet" href="chorus-page.css"></head><body><main><h1>Pulls</h1></main></body></html>\n```',
+              },
+              { type: 'text-end', id: 't' },
+              finish('stop'),
+            ] as Response.StreamPartEncoded[]);
+          }
+          if (last.includes('show me the pull requests') && spoke++ === 0) {
+            return Stream.fromIterable(
+              call('p1', 'page', {
+                sessionId: 's',
+                name: 'Open Pulls',
+                description: 'A table of the open pull requests',
+                content: '#1 Fix login (open)\n#2 Add cache (draft)',
+              }),
+            );
+          }
+          return Stream.fromIterable([finish('stop')]);
+        },
+      }),
+    );
+    const events = await Effect.runPromise(
+      Effect.gen(function* () {
+        const inbox = yield* Inbox;
+        yield* Effect.sleep('20 millis');
+        yield* inbox.append('s', {
+          ...say('Sam', 'Coral, show me the pull requests'),
+          speakerId: 'sam-id',
+        });
+        yield* Effect.sleep('400 millis');
+        return yield* inbox.read('s');
+      }).pipe(Effect.provide(stack(model, home, []))),
+    );
+    // The writer was given the facts; what it wrote is a file, without the fence around it.
+    expect(asked[0]).toContain('#2 Add cache (draft)');
+    const written = readFileSync(join(home, 'notes/s-pages/open-pulls.html'), 'utf8');
+    expect(written.startsWith('<!doctype html>')).toBe(true);
+    expect(written.endsWith('</html>')).toBe(true);
+    expect(events.filter((e) => e.type === 'shown')).toMatchObject([
+      { paths: ['notes/s-pages/open-pulls.html'], openFor: 'sam-id' },
+    ]);
+  });
+
   it('titles a session from the request and reads what a line refers to', () => {
     expect(titleFor('Coral', 'Hey Coral, can you please fix the login redirect?')).toBe(
       'Fix the login redirect',
@@ -1168,7 +1230,7 @@ describe('AgentRuntime', () => {
           }),
         settings: () => {
           const choice = { provider: 'chatgpt', model: 'test', webSearch: true } as const;
-          return { speaker: choice, worker: choice };
+          return { speaker: choice, worker: choice, pages: choice };
         },
         catalog: Effect.die('unused'),
         set: () => Effect.die('unused'),
@@ -1242,7 +1304,7 @@ describe('AgentRuntime', () => {
           }),
         settings: () => {
           const choice = { provider: 'claude', model: 'test', webSearch: true } as const;
-          return { speaker: choice, worker: choice };
+          return { speaker: choice, worker: choice, pages: choice };
         },
         catalog: Effect.die('unused'),
         set: () => Effect.die('unused'),

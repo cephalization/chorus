@@ -13,8 +13,11 @@ export const PROVIDER_IDS = [
 ] as const;
 export type ProviderId = (typeof PROVIDER_IDS)[number];
 
-export const ROLES = ['speaker', 'worker'] as const;
-/** The speaker talks in the room; the worker is the background agent. */
+export const ROLES = ['speaker', 'worker', 'pages'] as const;
+/**
+ * The speaker talks in the room; the worker is the background agent; the page writer turns
+ * what either of them gives it into a page to look at.
+ */
 export type AgentRole = (typeof ROLES)[number];
 
 export const EFFORTS = ['low', 'medium', 'high'] as const;

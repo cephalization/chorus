@@ -24,6 +24,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import { isPage } from '@/components/page-frame';
 import { VerdictBars } from '@/components/verdict';
 import { Checkbox } from '@/components/ui/checkbox';
 import { MovedMarker, MovePrompt, SessionCard, WorkRow } from '@/components/work';
@@ -126,6 +127,7 @@ const fileKind = (path: string) => {
   const media = mediaKind(path);
   if (media === 'audio') return 'Audio';
   if (media === 'video') return 'Video';
+  if (isPage(path)) return 'Page';
   if (/\.(md|markdown)$/i.test(path)) return path.startsWith('notes/') ? 'Note' : 'Document';
   if (/\.(log|txt)$/i.test(path)) return 'Text';
   if (/\.(diff|patch)$/i.test(path)) return 'Diff';

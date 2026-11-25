@@ -144,6 +144,7 @@ const environment = Config.all({
   compatibleReasoning: Config.String('LLM_REASONING_EFFORT').pipe(Config.withDefault('none')),
   speaker: Config.String('SPEAKER_MODEL').pipe(Config.option),
   worker: Config.String('WORKER_MODEL').pipe(Config.option),
+  pages: Config.String('PAGES_MODEL').pipe(Config.option),
   home: Config.String('CHORUS_HOME').pipe(Config.withDefault('.chorus')),
 });
 
@@ -238,7 +239,7 @@ export class AgentModels extends Context.Service<
     Effect.gen(function* () {
       const model = yield* LanguageModel.LanguageModel;
       const choice: ModelChoice = { provider: 'compatible', model: 'fixed', webSearch: false };
-      const settings = { speaker: choice, worker: choice };
+      const settings = { speaker: choice, worker: choice, pages: choice };
       const engine: Engine = {
         kind: 'model',
         key: 'fixed',
@@ -288,16 +289,14 @@ export class AgentModels extends Context.Service<
           case 'anthropic':
           case 'claude':
             // The speaker's first word is what people wait for; the worker can take longer.
-            return role === 'speaker' ? 'claude-haiku-5-5' : 'claude-sonnet-5-5';
+            return role !== 'worker' ? 'claude-haiku-5-5' : 'claude-sonnet-5-5';
           case 'chatgpt':
             // Terra is described as the fast one, Sol as the everyday one.
-            return role === 'speaker' ? 'gpt-6.1-terra' : 'gpt-6.2-sol';
+            return role !== 'worker' ? 'gpt-6.1-terra' : 'gpt-6.2-sol';
           case 'openai':
-            return role === 'speaker' ? 'gpt-6-mini' : 'gpt-6';
+            return role !== 'worker' ? 'gpt-6-mini' : 'gpt-6';
           case 'openrouter':
-            return role === 'speaker'
-              ? 'anthropic/claude-haiku-5.5'
-              : 'anthropic/claude-sonnet-5.5';
+            return role !== 'worker' ? 'anthropic/claude-haiku-5.5' : 'anthropic/claude-sonnet-5.5';
           case 'google':
             return 'gemini-4-hydrogen';
           case 'compatible':
@@ -308,7 +307,8 @@ export class AgentModels extends Context.Service<
       const choiceFor = (provider: ProviderId, model: string, role: AgentRole): ModelChoice => ({
         provider,
         model,
-        webSearch: DESCRIPTIONS[provider].webSearch,
+        // The page writer is given everything it needs: it looks nothing up.
+        webSearch: role !== 'pages' && DESCRIPTIONS[provider].webSearch,
         // OpenAI's models reason before answering unless told otherwise.
         ...((provider === 'openai' || provider === 'chatgpt') && role === 'speaker'
           ? { effort: 'low' as const }
@@ -356,6 +356,9 @@ export class AgentModels extends Context.Service<
       let settings: ModelSettings = {
         speaker: initial('speaker', stored.speaker),
         worker: initial('worker', stored.worker),
+        // A page is wanted quickly: unless one is chosen, the page writer runs on what the
+        // speaker runs on.
+        pages: initial('pages', stored.pages ?? stored.speaker),
       };
 
       const announce = () =>

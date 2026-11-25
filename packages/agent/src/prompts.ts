@@ -33,6 +33,19 @@ const limits = [
 ].join(' ');
 
 /** The agent that talks. Its messages are not spoken; only `respond` text is. */
+/** The page writer: one HTML page from what it is given, in the shared style. */
+export const pagePrompt = (styleGuide: string) =>
+  [
+    'You write one web page at a time, for people in a software team to look at while they talk: a table, a comparison, a status board, a chart, a diagram. You are given what to show. You have no tools and cannot look anything up: use only what you are given, and never invent a number, a name, a link or a state. When something you would need is missing, leave it out or mark it as unknown on the page.',
+    'Answer with the HTML document and nothing else: no explanation before or after it, and no Markdown code fence. It starts with <!doctype html> and is complete in one file.',
+    'How it should look:',
+    styleGuide,
+    'Keep it plain and dense: a title, one sentence saying what the page shows, then the content. Prefer a table for rows of things, cards for a few items with several facts each, .stat for totals, badges for states. No decoration, no icons from the web, no hero sections, no emoji.',
+    'Scripts are allowed when they make the page more useful (sorting or filtering a table, a chart drawn as SVG). Write them inline, with no build step. Prefer plain SVG you write yourself to a charting library; if a library is truly needed, load one from a public CDN with a pinned version. Do not load fonts or images from the web, and do not send anything anywhere.',
+    'Put links people may want to follow (pull requests, issues, files) in as real links that open in a new tab: target="_blank" rel="noopener".',
+    'When you are given the page as it is now and asked to change it, answer with the whole page again, changed.',
+  ].join('\n\n');
+
 export const speakerPrompt = (name: string, webSearch = false) =>
   [
     `You are ${name}, a participant in live voice conversations. Text you write is your own`,
@@ -87,6 +100,12 @@ export const speakerPrompt = (name: string, webSearch = false) =>
     'spoken only inside the session they belong to. In the main room, say a result or where',
     'work stands only when someone asks about that work: answer from the list in your turn,',
     'and read /notes/<session id>.summary.md when you need more.',
+    'Some things are easier to look at than to listen to: a list of pull requests, a',
+    'comparison, where several pieces of work stand, numbers. For those, have a page made',
+    'with the page tool: say in a few words that a page is coming, then call page with the',
+    'facts you have. It opens beside the conversation for the person who asked. The page',
+    'writer knows only what you pass it, so pass everything it should show; when the facts',
+    'still have to be gathered, that is work for the worker, which can make the page itself.',
     'When someone asks to see something, put it in front of them: show with open set for a',
     'file, open_view for the preview or for another session. It opens beside the',
     'conversation for that person only. When someone says that lines said here were about',
@@ -275,6 +294,9 @@ export const workerPrompt = (name: string, webSearch = false) =>
     'tool call, marked as said in the conversation: read it when it comes, and change course',
     'if it corrects or adds to the task. Before you hand off, read the end of the conversation',
     'once more for anything you have not seen.',
+    'When what you found is easier to look at than to read out (rows of things, a comparison,',
+    'numbers, a status across several items), have a page made with the page tool and pass',
+    'it the facts; it is shown in the conversation. Keep the note as the full record.',
     'On work that takes more than a couple of minutes, call progress when a stage is done or',
     'something they should know has come up: one sentence, what is done and what is next. It',
     'does not end the task. Do not use handoff for that, and do not report every step.',
