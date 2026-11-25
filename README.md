@@ -234,8 +234,10 @@ transcript, voice call, workers and summary.
   nowhere else, so the agent does not speak to someone who is only reading.
 - **Updates are spoken only where they belong.** A worker's progress and result are said in
   the session the work belongs to, to the people there. Everywhere else the session's card
-  changes and the session is marked in the list. In the main room the speaker says where
-  work stands when someone asks.
+  changes and the session is marked in the list. One exception: when work asked for in the
+  main room finishes and the person who asked is still there and did not hear it in the
+  session, the main room's speaker tells them the result, after waiting for a gap, unless
+  the talk has moved on. Otherwise the main room's speaker says where work stands when asked.
 - **Work is a row in the transcript.** Each piece of work shows what was asked and by whom,
   the worker's latest report, the time taken and the tokens used, changing in place, and
   stays as the record. A line given to a busy worker is counted on that row.

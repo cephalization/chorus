@@ -1,6 +1,7 @@
 /** What each kind of tab draws: its label in the tab strip and its content. */
+import { MAIN_ROOM_NAME, MAIN_SESSION_ID } from '@chorus/host-web/protocol';
 import { useQuery } from '@rocicorp/zero/react';
-import { TriangleAlert } from 'lucide-react';
+import { House, TriangleAlert } from 'lucide-react';
 import { Component, Suspense, lazy, type ReactNode } from 'react';
 import type { TabNode } from 'react-resizable-panels';
 import { AgentsPane } from '@/components/agents-pane';
@@ -34,6 +35,15 @@ const name = 'truncate';
 const SessionLabel = ({ id, fallback }: { id: string; fallback: string }) => {
   const [session] = useQuery(queries.sessions.byId({ id }));
   const Icon = ICONS.session;
+  // The main room has its own mark, the same one as in the sessions list.
+  if (id === MAIN_SESSION_ID) {
+    return (
+      <>
+        <House className="text-primary size-3.5 shrink-0" />
+        <span className={name}>{MAIN_ROOM_NAME}</span>
+      </>
+    );
+  }
   return (
     <>
       {session && session.endedAt == null ? (

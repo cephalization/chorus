@@ -927,6 +927,8 @@ describe('AgentRuntime', () => {
     // The main room's speaker is told where the work is being done, and what is open.
     expect(spoken.some((p) => p.includes('a session opened for it'))).toBe(true);
     expect(spoken.some((p) => p.includes('This is the main room'))).toBe(true);
+    // The person who asked is still in the main room: its speaker is given the result to say.
+    expect(spoken.some((p) => p.includes('has finished in its session'))).toBe(true);
   });
 
   it('offers a move once the talk in a session has left its subject, and not for one aside', async () => {

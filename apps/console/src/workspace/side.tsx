@@ -2,7 +2,7 @@
 import { useQuery } from '@rocicorp/zero/react';
 import { MAIN_SESSION_ID } from '@chorus/host-web/protocol';
 import type { SessionWork } from '@chorus/ops/rows';
-import { Bot, ChevronRight, Info, PanelRight, type LucideIcon } from 'lucide-react';
+import { Bot, ChevronRight, House, Info, PanelRight, type LucideIcon } from 'lucide-react';
 import { Suspense, lazy, type ReactNode } from 'react';
 import { Blank } from '@/components/blank';
 import { Frame, PaneHeader } from '@/components/layout';
@@ -150,6 +150,53 @@ const SessionRow = ({ session }: { session: Session }) => {
   );
 };
 
+/**
+ * The main room, set apart above the list: it is where people gather, not one more piece of
+ * work. It shows who has it open and who is talking in it.
+ */
+const MainRoom = ({ session }: { session: Session }) => {
+  const { open } = useWorkspace();
+  const focus = useFocus();
+  const unread = useUnread(session);
+  const current = focus.sessionId === session.id;
+  const here = Object.values(session.participants);
+  const talking = Object.keys(session.callers).length;
+  return (
+    <div className="shrink-0 border-b p-2">
+      <button
+        type="button"
+        onClick={() => open({ kind: 'session', id: session.id })}
+        className={cn(
+          'hover:bg-accent/60 focus-visible:ring-ring/50 flex w-full items-center gap-3 rounded-md border px-3 py-2.5 text-left outline-none focus-visible:ring-[3px]',
+          current ? 'border-primary/40 bg-accent' : 'bg-muted/40',
+        )}
+      >
+        <span className="bg-primary/15 text-primary flex size-8 shrink-0 items-center justify-center rounded-md">
+          <House className="size-4" />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className={cn('flex items-center gap-1.5 text-sm font-medium')}>
+            Main room
+            {unread && (
+              <span
+                className="bg-primary size-1.5 shrink-0 rounded-full"
+                aria-label="New since you looked"
+              />
+            )}
+          </span>
+          <span className="text-muted-foreground block truncate text-xs">
+            {here.length === 0
+              ? 'Nobody is here'
+              : `${here.slice(0, 3).join(', ')}${here.length > 3 ? ` and ${here.length - 3} more` : ''} ${here.length === 1 ? 'is' : 'are'} here`}
+            {talking > 0 && ` · ${talking} talking`}
+          </span>
+        </span>
+        <CallerNames callers={session.callers} />
+      </button>
+    </div>
+  );
+};
+
 const SessionsSide = () => {
   const { open } = useWorkspace();
   const [main] = useQuery(queries.sessions.byId({ id: MAIN_SESSION_ID }));
@@ -166,8 +213,8 @@ const SessionsSide = () => {
         />
         <NewSession />
       </PaneHeader>
+      {main && <MainRoom session={main} />}
       <List>
-        {main && <SessionRow session={main} />}
         {others.map((session) => (
           <SessionRow key={session.id} session={session} />
         ))}
