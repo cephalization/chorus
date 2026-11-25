@@ -138,6 +138,53 @@ export const OverlapDecision = Decision.make({
   },
 });
 
+/**
+ * Is a line about one piece of work? Asked to find the session a request continues, and to
+ * notice that the talk in a session has left its subject.
+ */
+export const AboutDecision = Decision.make({
+  input: Schema.Struct({
+    /** What the work is: its title, what was asked, and where it stands. */
+    work: Schema.String,
+    transcript: Schema.Array(Line),
+    last: Line,
+  }),
+  decisions: {
+    about: Decision.probability({
+      instructions:
+        '`work` describes one piece of work a team is doing. Is `last` (the latest line of `transcript`) about that work?',
+      criteria: {
+        true: '`last` asks for, discusses, corrects or continues the work in `work`: the same repository, change, pull request, bug, document or question. A short reaction or acknowledgement in the middle of talk about that work counts.',
+        false:
+          '`last` is about a different task, repository, project or subject: other work to do later, another tool, plans, or talk that has nothing to do with `work`.',
+      },
+    }),
+  },
+});
+
+const STOP_WORDS = new Set(
+  'the a an and or but to of in on for with is are was be it this that we you i can could would should please do does did have has what how why when where which about at as from by not so if then there here just'.split(
+    ' ',
+  ),
+);
+const contentWords = (text: string) =>
+  new Set(
+    text
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .split(' ')
+      .filter((w) => w.length > 2 && !STOP_WORDS.has(w)),
+  );
+/** Without a model: the share of the line's content words that the work's description has. */
+const heuristicAbout = (work: string, last: string) => {
+  const line = contentWords(last);
+  if (line.size === 0) return 0.5;
+  const known = contentWords(work);
+  let shared = 0;
+  for (const w of line) if (known.has(w)) shared++;
+  return Math.min(1, (shared / line.size) * 2);
+};
+
 /** Words that may surround a stop phrase without changing what it means. */
 const FILLER = new Set([
   'please',
@@ -217,6 +264,11 @@ export class Classifier extends Context.Service<
       readonly agentSaying: string;
       readonly said: TranscriptLine;
     }) => Effect.Effect<OverlapVerdict>;
+    /** P(the last line of `transcript` is about the piece of work described in `work`). */
+    readonly about: (input: {
+      readonly work: string;
+      readonly transcript: ReadonlyArray<TranscriptLine>;
+    }) => Effect.Effect<number>;
   }
 >()('@chorus/agent/Classifier') {
   /**
@@ -268,6 +320,16 @@ export class Classifier extends Context.Service<
             ),
             () => heuristicOverlap(input.agent, input.said.text),
           ),
+        about: ({ work, transcript }) =>
+          guarded(
+            'about',
+            model
+              .decide(AboutDecision, {
+                input: { work, transcript, last: transcript.at(-1) ?? { speaker: '', text: '' } },
+              })
+              .pipe(Effect.map(({ answers }) => answers.about.probability)),
+            () => heuristicAbout(work, transcript.at(-1)?.text ?? ''),
+          ),
       });
     }),
   );
@@ -278,6 +340,8 @@ export class Classifier extends Context.Service<
     Classifier.of({
       turn: ({ agent, transcript }) => Effect.succeed(heuristicTurn(agent, transcript)),
       overlap: (input) => Effect.succeed(heuristicOverlap(input.agent, input.said.text)),
+      about: ({ work, transcript }) =>
+        Effect.succeed(heuristicAbout(work, transcript.at(-1)?.text ?? '')),
     }),
   );
 }

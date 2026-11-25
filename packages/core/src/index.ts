@@ -120,6 +120,12 @@ export const SessionRecords = Context.Reference<{
 });
 
 /**
+ * The id of the main room: the one session that is always open, where people land. Work asked
+ * for in it is done in a session of its own. (`@chorus/host-web/protocol` has the same value.)
+ */
+export const MAIN_SESSION_ID = 'main';
+
+/**
  * Opening a session without a person doing it: the agent opens one for a piece of work asked
  * for somewhere else. A host that can hold such sessions provides it; without one, nothing is
  * opened and `create` gives undefined.

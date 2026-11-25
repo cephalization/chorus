@@ -1,6 +1,13 @@
-import { Inbox, InboxFeed, Speaker, repoOf, type ConversationEvent } from '@chorus/conversations';
-import { Activity, ApiRoutes } from '@chorus/core';
-import { mkdir, readFile, stat, statfs, writeFile } from 'node:fs/promises';
+import {
+  Inbox,
+  InboxFeed,
+  Speaker,
+  parseRepo,
+  repoOf,
+  type ConversationEvent,
+} from '@chorus/conversations';
+import { Activity, ApiRoutes, MAIN_SESSION_ID, SessionMaker } from '@chorus/core';
+import { mkdir, readdir, readFile, stat, statfs, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { realpath } from 'node:fs/promises';
 import { Cause, Config, Effect, FiberMap, Layer, Option, Scope, Semaphore, Stream } from 'effect';
@@ -85,8 +92,50 @@ export const lastAnswered = (events: ReadonlyArray<ConversationEvent>): string |
 /** The session's repository, as a sentence for the start of an agent's turn. */
 /** A file shown within this many of a conversation's latest lines is not shown again. */
 const SHOWN_WITHIN_LINES = 12;
-/** The shortest time between two spoken "passed on to the worker" acknowledgements. */
-const PASSED_ON_GAP_MS = 90_000;
+
+/** A request is taken to continue a session's work when the classifier is at least this sure. */
+const SAME_WORK = 0.75;
+
+/**
+ * A title for a session opened for a request: the request without the words that address the
+ * agent or ask politely, cut to a line.
+ */
+export const titleFor = (agent: string, text: string) => {
+  const name = agent.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const cleaned = text
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(new RegExp(`^(?:(?:hey|hi|ok|okay|so|and|um|uh)[ ,]+)*${name}[ ,.:!]*`, 'i'), '')
+    .replace(
+      /^(?:(?:can|could|would|will) you(?: please)?|please|i need you to|i want you to|go ahead and|let'?s)[ ,]+/i,
+      '',
+    )
+    .replace(/[.?!]+$/, '');
+  const title = cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+  if (title.length <= 60) return title || 'Work';
+  const cut = title.slice(0, 60);
+  return `${cut.slice(0, Math.max(30, cut.lastIndexOf(' ')))}…`;
+};
+
+/**
+ * What a line refers to that identifies a piece of work: the repository of a GitHub address in
+ * it, and the pull request, issue and branch names it gives.
+ */
+export const refsOf = (text: string) => {
+  const refs = new Set<string>();
+  let repo: string | undefined;
+  for (const m of text.matchAll(
+    /github\.com[/:]([\w.-]+\/[\w.-]+?)(?:\.git)?(?:\/(?:pull|issues)\/(\d+))?(?=[\s/)#?]|$)/gi,
+  )) {
+    repo ??= parseRepo(m[1]!);
+    if (m[2]) refs.add(`#${m[2]}`);
+  }
+  for (const m of text.matchAll(/(?:#|\b(?:pr|pull request|pull|issue)\s+#?)(\d{1,7})\b/gi)) {
+    refs.add(`#${m[1]}`);
+  }
+  for (const m of text.matchAll(/\bbranch\s+([\w./-]{3,80})/gi)) refs.add(`branch:${m[1]}`);
+  return { repo, refs };
+};
 
 const repoLine = (events: ReadonlyArray<ConversationEvent>) => {
   const repo = repoOf(events);
@@ -187,12 +236,70 @@ export const AgentRuntime = Layer.effectDiscard(
     /** Per conversation: who is known to be in the room (joined or spoke, and has not left). */
     const present = new Map<string, Set<string>>();
     /** Per conversation: finished work nobody was there to hear, kept until someone is. */
-    /** Per conversation: when the speaker last said that a line was passed on to the worker. */
-    const acknowledged = new Map<string, number>();
     const held = new Map<string, Array<{ summary: string; notePath: string }>>();
 
     const scope = yield* Effect.scope;
     const picking = yield* Semaphore.make(1);
+    const maker = yield* SessionMaker;
+
+    /**
+     * What is known of each session, for finding the one a request belongs to and for telling
+     * the main room's speaker what is open. Read from the transcripts once, then kept current
+     * from the feed.
+     */
+    type Known = {
+      title: string;
+      host: string;
+      repo: string | undefined;
+      archived: boolean;
+      /** Pull requests, issues and branches named in it. */
+      readonly refs: Set<string>;
+      lastT: number;
+      /** Its latest piece of work: what was asked, and where it stands. */
+      work?: { ask: string; state: 'working' | 'finished' | 'failed'; text: string };
+    };
+    const known = new Map<string, Known>();
+    const note = (id: string, event: ConversationEvent) => {
+      let k = known.get(id);
+      if (!k) {
+        k = { title: id, host: '', repo: undefined, archived: false, refs: new Set(), lastT: 0 };
+        known.set(id, k);
+      }
+      k.lastT = Math.max(k.lastT, event.t);
+      if (event.type === 'session_started') {
+        k.title = event.roomId;
+        k.host = event.host;
+      } else if (event.type === 'repo') k.repo = event.repo ?? undefined;
+      else if (event.type === 'archived') k.archived = true;
+      else if (event.type === 'reopened') k.archived = false;
+      else if (event.type === 'utterance' || event.type === 'said') {
+        for (const ref of refsOf(event.text).refs) k.refs.add(ref);
+      } else if (event.type === 'work') {
+        for (const ref of refsOf(`${event.ask ?? ''} ${event.text ?? ''}`).refs) k.refs.add(ref);
+        if (event.state === 'told') return;
+        k.work = {
+          ask: event.ask ?? k.work?.ask ?? '',
+          state: event.state === 'finished' || event.state === 'failed' ? event.state : 'working',
+          text: event.text ?? (event.state === 'started' ? '' : (k.work?.text ?? '')),
+        };
+      }
+    };
+    yield* Effect.gen(function* () {
+      const names = yield* Effect.promise(() =>
+        readdir(join(resolve(cfg.home), 'conversations')).catch(() => [] as string[]),
+      );
+      for (const name of names) {
+        if (!name.endsWith('.jsonl')) continue;
+        const id = name.slice(0, -'.jsonl'.length);
+        const events = yield* inbox.read(id).pipe(Effect.orElseSucceed(() => []));
+        for (const event of events) note(id, event);
+      }
+    });
+    /** The sessions listed as open, apart from the main room, the latest used first. */
+    const openSessions = () =>
+      [...known.entries()]
+        .filter(([id, k]) => id !== MAIN_SESSION_ID && !k.archived && k.host === 'web')
+        .sort((a, b) => b[1].lastT - a[1].lastT);
 
     /**
      * The speakers. Each keeps the messages of one live conversation, so that two rooms do
@@ -321,9 +428,10 @@ export const AgentRuntime = Layer.effectDiscard(
         Effect.gen(function* () {
           const events = yield* inbox.read(sessionId);
           const disk = yield* diskLine(cfg.home, cfg.diskLowGb);
+          const sessions = sessionId === MAIN_SESSION_ID ? yield* sessionsLine : '';
           yield* speak(
             sessionId,
-            `${why}\nConversation ${sessionId} (/conversations/${sessionId}.jsonl).${attendance(events)}${repoLine(events)}${disk}${workLine(sessionId)} New lines:\n${unseen(sessionId, events)}`,
+            `${why}\nConversation ${sessionId} (/conversations/${sessionId}.jsonl).${attendance(events)}${repoLine(events)}${disk}${workLine(sessionId)}${sessions} New lines:\n${unseen(sessionId, events)}`,
             { waitMs: options.waitMs, recap: recap(sessionId) },
           );
         }).pipe(
@@ -388,9 +496,13 @@ export const AgentRuntime = Layer.effectDiscard(
     };
     /** Work under way for a conversation: who has it, since when, and what was last reported. */
     type Job = {
+      /** Names this piece of work in the conversation's events. */
+      readonly id: string;
       readonly slot: Slot;
       readonly since: number;
       readonly request: string;
+      /** A handoff was made: the result is in the transcript. */
+      finished: boolean;
       turns: number;
       progress?: { readonly t: number; readonly text: string };
       progressSpokenAt?: number;
@@ -400,12 +512,30 @@ export const AgentRuntime = Layer.effectDiscard(
     // A worker made later needs what this layer was built with.
     const services = yield* Effect.context<AgentModels | WebFetch | WorkerSandbox>();
 
+    /** One more event of a piece of work, for the row people watch it on. Never fails. */
+    const workEvent = (
+      sessionId: string,
+      event: Omit<Extract<ConversationEvent, { type: 'work' }>, 'type' | 't'>,
+    ) =>
+      inbox
+        .append(sessionId, { type: 'work', t: Date.now(), ...event })
+        .pipe(Effect.orElseSucceed(() => undefined));
+
     const handoff = (sessionId: string, summary: string, notePath: string) =>
-      // The note is put in the transcript, so that "the details are in the note" is something
-      // people can open. A path that is not a file in the workspace shows nothing.
-      show(sessionId, [notePath], undefined).pipe(
-        Effect.andThen(handedOff(sessionId, summary, notePath)),
-      );
+      Effect.suspend(() => {
+        const job = jobs.get(sessionId);
+        if (job) job.finished = true;
+        return (
+          job
+            ? workEvent(sessionId, { id: job.id, state: 'finished', text: summary, note: notePath })
+            : Effect.void
+        ).pipe(
+          // The note is put in the transcript, so that "the details are in the note" is
+          // something people can open. A path that is not a file in the workspace shows nothing.
+          Effect.andThen(show(sessionId, [notePath], undefined)),
+          Effect.andThen(handedOff(sessionId, summary, notePath)),
+        );
+      });
     const handedOff = (sessionId: string, summary: string, notePath: string) =>
       Effect.suspend(() => {
         if (present.get(sessionId)?.size) return tell(sessionId, summary, notePath, false);
@@ -420,11 +550,19 @@ export const AgentRuntime = Layer.effectDiscard(
         const job = jobs.get(sessionId);
         const now = Date.now();
         if (job) job.progress = { t: now, text };
-        if (!present.get(sessionId)?.size) return Effect.void;
+        const shown = job
+          ? workEvent(sessionId, { id: job.id, state: 'progress', text })
+          : Effect.void;
+        // Spoken only to people who are in this session; everyone else sees it on the row.
+        if (!present.get(sessionId)?.size) return shown;
         if (job?.progressSpokenAt && now - job.progressSpokenAt < cfg.progressGapMs) {
-          return Effect.void;
+          return shown;
         }
         if (job) job.progressSpokenAt = now;
+        return shown.pipe(Effect.andThen(spokenProgress(sessionId, text, now)));
+      });
+    const spokenProgress = (sessionId: string, text: string, now: number) =>
+      Effect.suspend(() => {
         return Effect.asVoid(
           FiberMap.run(
             work,
@@ -638,24 +776,55 @@ export const AgentRuntime = Layer.effectDiscard(
       key: string,
       request: string,
       message: string,
+      by?: string,
     ): Effect.Effect<void> =>
       Effect.gen(function* () {
         const slot = yield* pick(sessionId);
         slot.turns++;
         slot.last = sessionId;
-        const job = jobs.get(sessionId) ?? { slot, since: Date.now(), request, turns: 0 };
+        const fresh = !jobs.has(sessionId);
+        const job: Job = jobs.get(sessionId) ?? {
+          id: Date.now().toString(36),
+          slot,
+          since: Date.now(),
+          request,
+          finished: false,
+          turns: 0,
+        };
         job.turns++;
         jobs.set(sessionId, job);
-        const done = Effect.sync(() => {
-          slot.turns--;
-          if (--job.turns === 0 && jobs.get(sessionId) === job) jobs.delete(sessionId);
-        });
+        if (fresh) {
+          yield* workEvent(sessionId, {
+            id: job.id,
+            state: 'started',
+            ask: request,
+            by,
+            worker: slot.agent.name,
+          });
+        }
+        const done = (failed: boolean) =>
+          Effect.suspend(() => {
+            slot.turns--;
+            if (--job.turns > 0 || jobs.get(sessionId) !== job) return Effect.void;
+            jobs.delete(sessionId);
+            // A turn that ended without a handoff still ends the row people are watching.
+            if (job.finished && !failed) return Effect.void;
+            return workEvent(sessionId, {
+              id: job.id,
+              state: failed ? 'failed' : 'finished',
+              text: failed
+                ? 'The worker stopped with an error.'
+                : (job.progress?.text ?? 'The worker ended without a report.'),
+            });
+          });
         yield* FiberMap.run(
           work,
           `${sessionId}:${key}`,
         )(
           slot.agent.runTurn(message).pipe(
-            Effect.ensuring(done),
+            Effect.onExit((exit) =>
+              done(exit._tag === 'Failure' && !Cause.hasInterruptsOnly(exit.cause)),
+            ),
             // Lines that asked for something and came after the worker's last tool call.
             Effect.flatMap((late) =>
               late.length === 0
@@ -695,6 +864,80 @@ export const AgentRuntime = Layer.effectDiscard(
         return Effect.forEach(waiting, (w) => tell(sessionId, w.summary, w.notePath, true), {
           discard: true,
         });
+      });
+
+    /** What one open session is about, in a few sentences: for the classifier and the speaker. */
+    const describe = (id: string, k: Known) =>
+      Effect.gen(function* () {
+        const summary = yield* Effect.promise(() =>
+          readNote(resolve(cfg.home), summaryPath(id), 600),
+        );
+        return [
+          `"${k.title}"`,
+          k.repo ? `Repository: ${k.repo}.` : '',
+          k.refs.size ? `Mentions ${[...k.refs].slice(0, 12).join(', ')}.` : '',
+          k.work
+            ? `Work ${k.work.state === 'working' ? 'under way' : k.work.state}: ${JSON.stringify(k.work.ask)}${k.work.text ? `. Latest: ${JSON.stringify(k.work.text)}` : ''}.`
+            : '',
+          summary ? `Summary: ${summary}` : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+      });
+
+    /** For the main room's speaker: the sessions that are open, and where their work stands. */
+    const sessionsLine = Effect.gen(function* () {
+      const open = openSessions().slice(0, 12);
+      if (open.length === 0) {
+        return ' This is the main room. No work sessions are open. Work asked for here is done in a session opened for it.';
+      }
+      const lines: string[] = [];
+      for (const [id, k] of open) lines.push(`- (${id}) ${yield* describe(id, k)}`);
+      return ` This is the main room. Work is done in sessions, not here; these are open:\n${lines.join('\n')}\nEach has /conversations/<id>.jsonl and /notes/<id>.summary.md. Results are shown in the session and on its card here: say one aloud here only when someone asks about that work.`;
+    });
+
+    /**
+     * The session a request made in the main room belongs to: an open one it continues, or a
+     * new one. The same pull request, issue or branch in the same repository is the same work;
+     * otherwise the classifier compares the request with each open session and picks one only
+     * when it is sure. Undefined when no host can open sessions: the work is then done here.
+     */
+    const sessionFor = (
+      said: Extract<ConversationEvent, { type: 'utterance' }>,
+      transcript: ReadonlyArray<TranscriptLine>,
+    ) =>
+      Effect.gen(function* () {
+        const { repo, refs } = refsOf(said.text);
+        const candidates = openSessions().slice(0, 8);
+        for (const [id, k] of candidates) {
+          const sameRepo = !repo || !k.repo || k.repo.toLowerCase() === repo.toLowerCase();
+          if (sameRepo && [...refs].some((ref) => k.refs.has(ref))) {
+            return { id, title: k.title, fresh: false };
+          }
+        }
+        let best: { id: string; title: string; p: number } | undefined;
+        for (const [id, k] of candidates) {
+          const p = yield* classifier.about({ work: yield* describe(id, k), transcript });
+          if (!best || p > best.p) best = { id, title: k.title, p };
+        }
+        if (best && best.p >= SAME_WORK) return { id: best.id, title: best.title, fresh: false };
+        const title = titleFor(cfg.name, said.text);
+        const ref = yield* maker.create({ title });
+        if (!ref) return undefined;
+        const id = ref.sessionId;
+        known.set(id, { title, host: ref.host, repo, archived: false, refs, lastT: Date.now() });
+        // The host records the session's start itself; what follows is written after it.
+        for (let i = 0; i < 40; i++) {
+          const events = yield* inbox.read(id).pipe(Effect.orElseSucceed(() => []));
+          if (events.length) break;
+          yield* Effect.sleep('25 millis');
+        }
+        if (repo) {
+          yield* inbox
+            .append(id, { type: 'repo', t: Date.now(), repo, by: cfg.name })
+            .pipe(Effect.orElseSucceed(() => undefined));
+        }
+        return { id, title, fresh: true };
       });
 
     const onUtterance = (
@@ -777,34 +1020,62 @@ export const AgentRuntime = Layer.effectDiscard(
         yield* Effect.logInfo('turn', { sessionId, decision, ...verdict });
         // Only work on what the agent is sure it was asked.
         const researching = decision === 'reply' && verdict.needsResearch >= cfg.researchThreshold;
+        // Work asked for in the main room is done in a session of its own: one it continues,
+        // or a new one.
+        const elsewhere =
+          sessionId === MAIN_SESSION_ID && researching
+            ? yield* sessionFor(said, transcript)
+            : undefined;
+        const workIn = elsewhere?.id ?? sessionId;
         // A worker already at work in this conversation reads every line said in it, at its
         // next tool call: a correction or a hint reaches the task while it can still use it.
-        const busy = jobs.get(sessionId);
-        busy?.slot.agent.tell(
-          `${who(said)} ${said.typed ? 'typed' : 'said'}: ${JSON.stringify(said.text)}`,
-          researching,
-        );
-        // Said to the agent while its worker is busy, and asking for no answer: more for the
-        // task ("I usually turn auth off first"). It is acknowledged, so the person knows.
-        const passedOn =
-          busy !== undefined &&
-          decision === 'ignore' &&
-          verdict.toAgent >= 0.6 &&
-          verdict.toSomeoneElse < 0.6 &&
-          // One acknowledgement, not one per line of a longer remark.
-          Date.now() - (acknowledged.get(sessionId) ?? 0) >= PASSED_ON_GAP_MS;
-        if (passedOn) acknowledged.set(sessionId, Date.now());
+        const busy = jobs.get(workIn);
+        if (busy) {
+          busy.slot.agent.tell(
+            `${who(said)} ${said.typed ? 'typed' : 'said'}: ${JSON.stringify(said.text)}`,
+            researching,
+          );
+          // Marked on the work's row when it was said to the agent, so the person can see it
+          // arrived: nothing is said aloud for it.
+          if (researching || (verdict.toAgent >= 0.6 && verdict.toSomeoneElse < 0.6)) {
+            yield* workEvent(workIn, { id: busy.id, state: 'told' });
+          }
+        }
         // Below the threshold this line starts no turn. A reply already on its way is left alone, so an
         // "mm-hmm" during the pause does not discard the answer to the real question.
-        if (decision === 'ignore' && !passedOn) return;
+        if (decision === 'ignore') return;
 
+        if (elsewhere) {
+          // The session keeps a copy of what was asked, so that its transcript reads whole.
+          yield* inbox
+            .append(elsewhere.id, { ...said, copiedFrom: sessionId })
+            .pipe(Effect.orElseSucceed(() => undefined));
+          if (elsewhere.fresh) {
+            yield* inbox
+              .append(sessionId, {
+                type: 'session_opened',
+                t: Date.now(),
+                sessionId: elsewhere.id,
+                title: elsewhere.title,
+              })
+              .pipe(Effect.orElseSucceed(() => undefined));
+          }
+        }
         if (researching && !busy) {
           const disk = yield* diskLine(cfg.home, cfg.diskLowGb);
+          const there = elsewhere
+            ? yield* inbox.read(workIn).pipe(Effect.orElseSucceed(() => []))
+            : events;
           yield* startWork(
-            sessionId,
+            workIn,
             String(said.t),
             said.text,
-            `Conversation ${sessionId} (/conversations/${sessionId}.jsonl) needs work.${repoLine(events)}${disk} ${who(said)} said: ${JSON.stringify(said.text)}`,
+            `Conversation ${workIn} (/conversations/${workIn}.jsonl) needs work.${
+              elsewhere
+                ? ' It was asked for in the main room, and this session is where the work is done: report with progress and handoff using this conversation, not the main room.'
+                : ''
+            }${repoLine(there)}${disk} ${who(said)} said: ${JSON.stringify(said.text)}`,
+            said.speaker,
           );
         }
         const waitMs = verdict.complete >= 0.5 ? 0 : cfg.incompleteWaitMs;
@@ -822,19 +1093,23 @@ export const AgentRuntime = Layer.effectDiscard(
                   'This was probably NOT meant for you: nobody used your name and other people are in the room. End your turn without calling respond, unless the line only makes sense as a question to you.',
                 ]
               : []),
-            ...(passedOn
+            ...(elsewhere && busy
               ? [
-                  'This is for the work the background worker is doing here, and the worker has been given it. Say in a few words that you have passed it on, and nothing more.',
+                  `This belongs to the work in the session "${elsewhere.title}", where a worker is already busy; it has been given this line. Say in a few words that it has it; do not guess at results.`,
                 ]
-              : researching && busy
+              : elsewhere
                 ? [
-                    'The background worker is already at work in this conversation and has been given this line. Say in a few words that it has it; do not guess at results.',
+                    `A worker has started on this in ${elsewhere.fresh ? 'a session opened for it' : 'the session it belongs to'}, "${elsewhere.title}". Answer now only if you are sure; otherwise say in one sentence what is being done and that it is in that session.`,
                   ]
-                : researching
+                : researching && busy
                   ? [
-                      'The background worker has started on this; answer now only if you are sure, otherwise say in one sentence what is being done.',
+                      'The background worker is already at work in this conversation and has been given this line. Say in a few words that it has it; do not guess at results.',
                     ]
-                  : []),
+                  : researching
+                    ? [
+                        'The background worker has started on this; answer now only if you are sure, otherwise say in one sentence what is being done.',
+                      ]
+                    : []),
           ].join(' '),
           { waitMs, ...(queueKey ? { queueKey } : {}) },
         );
@@ -851,16 +1126,16 @@ export const AgentRuntime = Layer.effectDiscard(
       Stream.fromPubSub(feed).pipe(
         Stream.runForEach(({ conversationId, event }) =>
           Effect.suspend(() => {
+            note(conversationId, event);
             if (event.type === 'said') {
+              if (event.movedFrom) return Effect.void;
               lastSpoke.set(conversationId, event.t);
               saying.set(conversationId, event.text);
               return upkeep(conversationId, cfg.summaryEvery);
             }
             if (event.type === 'session_ended') {
               // Work in progress carries on, and what it finds is held for whoever comes back.
-              for (const map of [shown, lastSpoke, saying, present, acknowledged]) {
-                map.delete(conversationId);
-              }
+              for (const map of [shown, lastSpoke, saying, present]) map.delete(conversationId);
               // Its speaker is free for another conversation, and keeps its messages until it
               // is given one, in case this conversation is opened again first.
               for (const voice of voices) {
@@ -884,6 +1159,9 @@ export const AgentRuntime = Layer.effectDiscard(
               return tellHeld(conversationId);
             }
             if (event.type !== 'utterance') return Effect.void;
+            // A line copied or moved in from another session was said there, some time ago:
+            // nobody is waiting for an answer to it here.
+            if (event.copiedFrom || event.movedFrom) return Effect.void;
             // Whoever speaks is there, including people a host never announced as joining.
             present.set(
               conversationId,

@@ -25,6 +25,7 @@ import {
 } from '@/components/ui/dialog';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { VerdictBars } from '@/components/verdict';
+import { MovedMarker, SessionCard, WorkRow } from '@/components/work';
 import { clock, initials, ms } from '@/lib/format';
 import { isImage, mediaKind, rawUrl } from '@/lib/files';
 import { cn } from '@/lib/utils';
@@ -245,6 +246,9 @@ const Shown = ({ line, agent }: { line: TranscriptLine; agent: string }) => {
 
 const Row = ({ line, agent }: { line: TranscriptLine; agent: string }) => {
   if (line.kind === 'files') return <Shown line={line} agent={agent} />;
+  if (line.kind === 'work') return <WorkRow line={line} />;
+  if (line.kind === 'session') return <SessionCard line={line} />;
+  if (line.kind === 'moved') return <MovedMarker line={line} />;
   const said = line.kind === 'said';
   const turn = line.classifications.find((g) => g.classifier === 'turn') ?? line.classifications[0];
   return (

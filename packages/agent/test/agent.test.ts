@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Floor, Inbox, InboxFeed, Speaker, publishing } from '@chorus/conversations';
-import { Activity, VoiceOutput, type ActivityEvent } from '@chorus/core';
+import { Activity, SessionMaker, VoiceOutput, type ActivityEvent } from '@chorus/core';
 import { TextToSpeech } from '@chorus/speech';
 import { ConfigProvider, Effect, Layer, Redacted, Stream } from 'effect';
 import { AiError, DecisionModel, LanguageModel, type Response } from 'effect/ai';
@@ -10,6 +10,8 @@ import { describe, expect, it } from 'vite-plus/test';
 import {
   AgentModels,
   AgentRuntime,
+  refsOf,
+  titleFor,
   attendance,
   ClaudeCode,
   CodexSessions,
@@ -335,6 +337,8 @@ describe('AgentRuntime', () => {
       readonly classifier?: Layer.Layer<Classifier>;
       /** In place of `model`: what each agent runs on. */
       readonly models?: Layer.Layer<AgentModels>;
+      /** A host that opens sessions for the agent. */
+      readonly sessions?: Layer.Layer<never, never, Inbox>;
     } = {},
   ) =>
     AgentRuntime.pipe(
@@ -342,6 +346,7 @@ describe('AgentRuntime', () => {
         WorkerEnvironment,
         more.models ?? AgentModels.fromLanguageModel.pipe(Layer.provide(model)),
       ]),
+      Layer.provide(more.sessions ?? Layer.empty),
       Layer.provideMerge(Speaker.layer),
       Layer.provideMerge(
         Layer.mergeAll(
@@ -605,6 +610,7 @@ describe('AgentRuntime', () => {
               : { ...verdict, toAgent: 1, namesAgent: 1, expectsResponse: 1, needsResearch: 1 },
           ),
         overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
+        about: () => Effect.succeed(0),
       }),
     );
     const events = await Effect.runPromise(
@@ -622,8 +628,15 @@ describe('AgentRuntime', () => {
     expect(worker.filter((w) => w.includes('needs work'))).toHaveLength(1);
     expect(worker[1]).toContain('Said in the conversation while you were working');
     expect(worker[1]).toContain('I usually turn auth off first');
-    // The person who said it is told it was passed on, and hears the progress report.
-    expect(speaker.some((p) => p.includes('the worker has been given it'))).toBe(true);
+    // That it reached the worker is marked on the work's row, not said aloud; the progress
+    // report is said, and is on the row too.
+    const work = events.flatMap((e) => (e.type === 'work' ? [e] : []));
+    expect(work.map((e) => e.state)).toEqual(
+      expect.arrayContaining(['started', 'told', 'progress']),
+    );
+    expect(work[0]).toMatchObject({ state: 'started', by: 'Sam', worker: 'worker' });
+    expect(new Set(work.map((e) => e.id)).size).toBe(1);
+    expect(speaker.some((p) => p.includes('passed it on'))).toBe(false);
     const report = speaker.find((p) => p.includes('reports on work under way'))!;
     expect(report).toContain('The server is up.');
     // While the worker is busy, the speaker's turn says what it is working on.
@@ -784,6 +797,7 @@ describe('AgentRuntime', () => {
             needsResearch: 1,
           }),
         overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
+        about: () => Effect.succeed(0),
       }),
     );
     await Effect.runPromise(
@@ -800,6 +814,129 @@ describe('AgentRuntime', () => {
     expect(started.map((s) => s.id).sort()).toEqual(['a', 'b']);
     // The second started before the first finished.
     expect(Math.max(...started.map((s) => s.at))).toBeLessThan(Math.min(...done));
+  });
+
+  it('does work asked for in the main room in a session of its own, and reuses that session', async () => {
+    const worked: string[] = [];
+    const spoken: string[] = [];
+    const model = Layer.effect(
+      LanguageModel.LanguageModel,
+      LanguageModel.make({
+        generateText: () => Effect.succeed([]),
+        streamText: ({ prompt }) => {
+          const last = JSON.stringify(prompt.content.at(-1));
+          const id = /Conversation ([\w-]+) \(.*needs work/.exec(last)?.[1];
+          if (!id) {
+            spoken.push(last);
+            return Stream.fromIterable([finish('stop')]);
+          }
+          worked.push(id);
+          return Stream.fromIterable(
+            call(`h-${worked.length}`, 'handoff', {
+              sessionId: id,
+              summary: 'Done.',
+              notePath: '/notes/x.md',
+            }),
+          );
+        },
+      }),
+    );
+    const classifier = Layer.succeed(
+      Classifier,
+      Classifier.of({
+        turn: () =>
+          Effect.succeed({
+            complete: 1,
+            namesAgent: 1,
+            toAgent: 1,
+            toSomeoneElse: 0,
+            expectsResponse: 1,
+            answersAgent: 0,
+            onAgentTopic: 0,
+            needsResearch: 1,
+          }),
+        overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
+        about: () => Effect.succeed(0),
+      }),
+    );
+    let made = 0;
+    // A host that can open sessions: it records the start, as the web host does.
+    const sessions = Layer.effect(
+      SessionMaker,
+      Effect.gen(function* () {
+        const inbox = yield* Inbox;
+        return {
+          create: ({ title }: { readonly title: string }) =>
+            Effect.gen(function* () {
+              const sessionId = `made-${++made}`;
+              yield* inbox
+                .append(sessionId, {
+                  type: 'session_started',
+                  t: Date.now(),
+                  host: 'web',
+                  roomId: title,
+                })
+                .pipe(Effect.orDie);
+              return { sessionId, host: 'web', roomId: title };
+            }),
+          reopen: () => Effect.succeed(true),
+        };
+      }),
+    );
+    const [main, first, second] = await Effect.runPromise(
+      Effect.gen(function* () {
+        const inbox = yield* Inbox;
+        yield* Effect.sleep('20 millis');
+        yield* inbox.append(
+          'main',
+          say('Sam', 'Coral, please review pull request 14690 in phoenix'),
+        );
+        yield* Effect.sleep('300 millis');
+        // The same pull request: the same session. Another one: a new session.
+        yield* inbox.append('main', say('Sam', 'Coral, rebase PR 14690 onto main'));
+        yield* Effect.sleep('300 millis');
+        yield* inbox.append('main', say('Sam', 'Coral, look at issue 77 as well'));
+        yield* Effect.sleep('300 millis');
+        return [
+          yield* inbox.read('main'),
+          yield* inbox.read('made-1'),
+          yield* inbox.read('made-2'),
+        ];
+      }).pipe(
+        Effect.provide(
+          stack(model, mkdtempSync(join(tmpdir(), 'chorus-')), [], 0, { classifier, sessions }),
+        ),
+      ),
+    );
+    expect(worked).toEqual(['made-1', 'made-1', 'made-2']);
+    // The main room gets a card for each session opened, and none of the work's own lines.
+    expect(main!.flatMap((e) => (e.type === 'session_opened' ? [e.title] : []))).toEqual([
+      'Review pull request 14690 in phoenix',
+      'Look at issue 77 as well',
+    ]);
+    expect(main!.some((e) => e.type === 'work' || e.type === 'shown')).toBe(false);
+    // The session has a copy of what was asked, and the work's row from start to finish.
+    expect(first!.filter((e) => e.type === 'utterance')).toMatchObject([
+      { text: 'Coral, please review pull request 14690 in phoenix', copiedFrom: 'main' },
+      { text: 'Coral, rebase PR 14690 onto main', copiedFrom: 'main' },
+    ]);
+    expect(first!.flatMap((e) => (e.type === 'work' ? [e.state] : []))).toEqual(
+      expect.arrayContaining(['started', 'finished']),
+    );
+    expect(second!.filter((e) => e.type === 'utterance')).toHaveLength(1);
+    // The main room's speaker is told where the work is being done, and what is open.
+    expect(spoken.some((p) => p.includes('a session opened for it'))).toBe(true);
+    expect(spoken.some((p) => p.includes('This is the main room'))).toBe(true);
+  });
+
+  it('titles a session from the request and reads what a line refers to', () => {
+    expect(titleFor('Coral', 'Hey Coral, can you please fix the login redirect?')).toBe(
+      'Fix the login redirect',
+    );
+    expect(refsOf('see https://github.com/Arize-ai/phoenix/pull/18194 and issue 12')).toEqual({
+      repo: 'Arize-ai/phoenix',
+      refs: new Set(['#18194', '#12']),
+    });
   });
 
   it('gives the speaker the note with a handoff, but only a note', async () => {
@@ -845,6 +982,7 @@ describe('AgentRuntime', () => {
             needsResearch: 1,
           }),
         overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
+        about: () => Effect.succeed(0),
       }),
     );
     await Effect.runPromise(
@@ -910,6 +1048,7 @@ describe('AgentRuntime', () => {
             needsResearch: 1,
           }),
         overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
+        about: () => Effect.succeed(0),
       }),
     );
     const told = () => prompts.filter((p) => p.includes('background worker finished'));

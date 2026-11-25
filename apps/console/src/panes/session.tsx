@@ -18,6 +18,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { previewAddress, previewOf } from '@/lib/auth';
 import { dateTime, initials, shortId } from '@/lib/format';
 import { unlockAudio, useIdentity, useRoom, type Identity } from '@/lib/room';
+import { markSeen } from '@/lib/seen';
 import { useCall, useRoomInfo } from '@/lib/voice';
 import { Ago, Elapsed } from '@/lib/time';
 import { useRuntime } from '@/zero/hooks';
@@ -142,10 +143,18 @@ const Conversation = ({ session }: { session: Session }) => {
   // The latest lines to start with; a session that has run for days has more, loaded on request.
   const [limit, setLimit] = useState(LINES_AT_FIRST);
   const [rows] = useQuery(queries.lines({ sessionId: session.id, limit }));
+  const visible = useParentTabState()?.isVisible ?? true;
   const earlier = rows.length >= limit && limit < LINES_AT_MOST;
   // Joins, leaves and reopenings are in the Activity tab; here they would only break up what
   // was said.
-  const synced = useMemo(() => rows.filter((row) => row.kind !== 'note').reverse(), [rows]);
+  const synced = useMemo(
+    () => rows.filter((row) => row.kind !== 'note' && row.kind !== 'opened').reverse(),
+    [rows],
+  );
+  // What is on screen has been seen: the sessions list marks only what came after.
+  useEffect(() => {
+    if (visible) markSeen(session);
+  }, [visible, session.id, session.said, session.work?.id, session.work?.state]);
   const live = session.endedAt == null;
   const main = isMain(session);
   /** Only sessions made in a browser can be taken part in from one. */
@@ -156,7 +165,6 @@ const Conversation = ({ session }: { session: Session }) => {
   const joinable = web && (live || woke);
   // Alone in the room and outside its call, replies are played here, and only while this tab
   // is the one shown in its tabset. In the call they are played by the call, wherever you look.
-  const visible = useParentTabState()?.isVisible ?? true;
   const room = useRoom(session.id, who, joinable, visible);
   const info = useRoomInfo(session.id);
   const call = useCall();

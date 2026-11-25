@@ -23,6 +23,7 @@ import {
 import { Spinner } from '@/components/ui/spinner';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { bytes, clock, compact, ms, percent } from '@/lib/format';
+import { useUnread } from '@/lib/seen';
 import { Ago } from '@/lib/time';
 import { cn } from '@/lib/utils';
 import { isMain, sessionTitle } from '@/panes/session';
@@ -112,6 +113,7 @@ const WORK: Record<SessionWork['state'], [Tone, string]> = {
 const SessionRow = ({ session }: { session: Session }) => {
   const talking = Object.keys(session.callers).length > 0;
   const work = session.work ? WORK[session.work.state] : undefined;
+  const unread = useUnread(session);
   return (
     <Row
       pane={{ kind: 'session', id: session.id }}
@@ -121,7 +123,17 @@ const SessionRow = ({ session }: { session: Session }) => {
           pulse={talking || session.work?.state === 'working'}
         />
       }
-      title={sessionTitle(session)}
+      title={
+        <span className={cn('flex items-center gap-1.5', unread && 'font-semibold')}>
+          <span className="truncate">{sessionTitle(session)}</span>
+          {unread && (
+            <span
+              className="bg-primary size-1.5 shrink-0 rounded-full"
+              aria-label="New since you looked"
+            />
+          )}
+        </span>
+      }
       description={
         isMain(session) ? (
           'Always open'
