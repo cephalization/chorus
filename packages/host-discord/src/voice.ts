@@ -42,7 +42,7 @@ export class VoiceTransport extends Context.Service<
       req: ConnectRequest,
     ) => Effect.Effect<VoiceLink, VoiceConnectError, Scope.Scope>;
   }
->()('@teno/host-discord/VoiceTransport') {
+>()('@chorus/host-discord/VoiceTransport') {
   /** @discordjs/voice (incl. DAVE via @snazzah/davey) driven by dfx's gateway. */
   static readonly layer = Layer.effect(
     VoiceTransport,

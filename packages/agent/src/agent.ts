@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
-import { Speaker, type SayResult } from '@teno/conversations';
-import { Activity, type VoiceOutputError } from '@teno/core';
-import type { UpstreamError } from '@teno/speech';
+import { Speaker, type SayResult } from '@chorus/conversations';
+import { Activity, type VoiceOutputError } from '@chorus/core';
+import type { UpstreamError } from '@chorus/speech';
 import {
   Cause,
   Effect,
@@ -24,6 +24,7 @@ import {
   imageResult,
   readToolResult,
 } from './claude-code.ts';
+import { CodexSessions } from './codex.ts';
 import { stringFields } from './json-fields.ts';
 import { AgentModels, type AgentRole, type Engine } from './models.ts';
 import { Sandbox, WorkerSandbox, workspaceFile } from './sandbox.ts';
@@ -33,6 +34,8 @@ import { WebFetch } from './web.ts';
 export type TurnOptions = {
   /** Hold the first spoken word at least this long (the speaker may still be mid-thought). */
   readonly waitMs?: number | undefined;
+  /** The turn brings news nobody asked for just now: what it says waits for people to finish. */
+  readonly news?: boolean | undefined;
   /**
    * Where things stand, for a turn that finds the agent's earlier messages cleared. Only run
    * when that happens. Without it the agent is told to rely on the files.
@@ -67,7 +70,7 @@ type AgentOptions = {
 
 const describeSay = (r: SayResult) =>
   r.yieldedTo !== undefined
-    ? `Not spoken: ${r.yieldedTo} took the floor before your first word.`
+    ? `Not spoken: ${r.yieldedTo} was talking and nobody heard this. Do not call respond again now; say it at your next turn if it still matters.`
     : r.interrupted
       ? `Interrupted. Only this was heard: "${r.spoken}"`
       : r.spoken
@@ -97,6 +100,8 @@ const withHandlers = <T extends Record<string, Tool.Any>>(
 const RESTARTED =
   '(You are now running on a different model, and your earlier messages did not carry over.)';
 const CLEARED = '(Your earlier messages were cleared to save space.)';
+const JOINED =
+  '(You are taking up this conversation without messages of your own from its earlier part.)';
 const CUT_OFF = '(Your previous turn was cut off before you finished: the conversation moved on.)';
 
 /**
@@ -107,6 +112,7 @@ const CUT_OFF = '(Your previous turn was cut off before you finished: the conver
 const makeLoop = Effect.fnUntraced(function* (options: AgentOptions, tools: Tools) {
   const models = yield* AgentModels;
   const claudeCode = yield* ClaudeCode;
+  const codex = yield* CodexSessions;
   const activity = yield* Activity;
   const context = yield* Effect.context<never>();
   const turns = yield* Semaphore.make(1);
@@ -214,19 +220,25 @@ const makeLoop = Effect.fnUntraced(function* (options: AgentOptions, tools: Tool
   let chat: Chat.Chat | undefined;
   let session: ClaudeCodeSession | undefined;
   let cutOff = false;
+  /** The next turn takes up a conversation that began before this agent had it. */
+  let joining = false;
   yield* Effect.addFinalizer(() => Effect.sync(() => session?.close()));
 
-  const openSession = (engine: Extract<Engine, { kind: 'claude-code' }>, system: string) =>
-    claudeCode.open({
+  /** A session with whichever program holds the subscription: Claude Code, or Codex. */
+  const openSession = (engine: Exclude<Engine, { kind: 'model' }>, system: string) => {
+    const shared = {
       model: engine.model,
       system,
-      token: Redacted.value(engine.token),
       webSearch: engine.webSearch,
       effort: engine.effort,
       tools: specs,
-      call: (name, params, id) => calls(name, params, id),
-      log: (line) => void Effect.runForkWith(context)(Effect.logDebug('claude code', line)),
-    });
+      call: (name: string, params: unknown, id: string) => calls(name, params, id),
+      log: (line: string) => void Effect.runForkWith(context)(Effect.logDebug(engine.kind, line)),
+    };
+    return engine.kind === 'claude-code'
+      ? claudeCode.open({ ...shared, token: Redacted.value(engine.token) })
+      : codex.open({ ...shared, home: engine.home });
+  };
 
   /** One round on a `LanguageModel`: its stream of parts, with our tools run in between. */
   const onModel = (
@@ -341,6 +353,8 @@ const makeLoop = Effect.fnUntraced(function* (options: AgentOptions, tools: Tool
           }
           open = session ??= openSession(engine, system);
         }
+        if (!lost && joining) lost = JOINED;
+        joining = false;
         if (lost) {
           // The files outlive the messages, but reading them costs the room silence: a recap
           // arrives already read, so a long session does not continue from nothing.
@@ -404,7 +418,29 @@ const makeLoop = Effect.fnUntraced(function* (options: AgentOptions, tools: Tool
     key = first.key;
     session = openSession(first, options.system(first.webSearch));
   }
-  return { run };
+  // Codex starts a process per turn, so there is nothing to start early.
+
+  /**
+   * Start the agent over for another conversation: its messages are dropped, and with `recap`
+   * its next turn is told where that conversation stands.
+   */
+  const reset = (recap: boolean) =>
+    turns.withPermit(
+      Effect.gen(function* () {
+        joining = recap;
+        if (turnCount === 0) return;
+        chat = undefined;
+        session?.close();
+        session = undefined;
+        cutOff = false;
+        const engine = yield* models.engine(options.role);
+        if (engine.kind === 'claude-code') {
+          key = engine.key;
+          session = openSession(engine, options.system(engine.webSearch));
+        }
+      }),
+    );
+  return { run, reset };
 });
 
 const shell =
@@ -430,11 +466,21 @@ const UNTRUSTED =
  * argument is piped straight into the Speaker, so the first sentence is heard while the rest is
  * still being generated. The tool's result tells the model what was actually said.
  */
-export const makeSpeakerAgent = Effect.fnUntraced(function* (options: AgentOptions) {
+export const makeSpeakerAgent = Effect.fnUntraced(function* (
+  options: AgentOptions & {
+    /** Show files in a conversation. Answers with what happened, in words for the model. */
+    readonly show: (
+      sessionId: string,
+      paths: ReadonlyArray<string>,
+      caption: string | undefined,
+    ) => Effect.Effect<string>;
+  },
+) {
   const speaker = yield* Speaker;
   const sandbox = yield* Sandbox;
   const speeches = new Map<string, Speech>();
   let waitMs: number | undefined;
+  let news = false;
 
   const begin = (speech: Speech) =>
     Effect.gen(function* () {
@@ -442,7 +488,7 @@ export const makeSpeakerAgent = Effect.fnUntraced(function* (options: AgentOptio
       const wait = waitMs;
       waitMs = undefined; // only the first words of a turn wait
       speech.fiber = yield* Effect.forkChild(
-        speaker.say(speech.sessionId, Stream.fromQueue(speech.text), { waitMs: wait }),
+        speaker.say(speech.sessionId, Stream.fromQueue(speech.text), { waitMs: wait, news }),
       );
     });
 
@@ -480,6 +526,7 @@ export const makeSpeakerAgent = Effect.fnUntraced(function* (options: AgentOptio
     options,
     withHandlers(SpeakerTools, {
       bash: shell(sandbox),
+      show: ({ sessionId, paths, caption }) => options.show(sessionId, paths, caption),
       respond: (params, context) =>
         Effect.suspend(() => {
           const speech = speeches.get(context.toolCallId ?? '');
@@ -491,7 +538,7 @@ export const makeSpeakerAgent = Effect.fnUntraced(function* (options: AgentOptio
           // The provider did not stream the arguments: say the finished text.
           const wait = waitMs;
           waitMs = undefined;
-          return speaker.say(params.sessionId, params.text, { waitMs: wait });
+          return speaker.say(params.sessionId, params.text, { waitMs: wait, news });
         }).pipe(
           Effect.map(describeSay),
           Effect.catch((error) => Effect.succeed(`Could not speak: ${error.reason}`)),
@@ -501,9 +548,11 @@ export const makeSpeakerAgent = Effect.fnUntraced(function* (options: AgentOptio
 
   return {
     name: options.name,
+    reset: loop.reset,
     runTurn: (message: string, options?: TurnOptions) =>
       Effect.suspend(() => {
         waitMs = options?.waitMs;
+        news = options?.news === true;
         // Text is the model's own notes; only `respond` is heard. Some models drift into
         // answering in text, more so after a few turns of doing it, so a turn that ends with
         // text and no respond call is told once that nobody heard it.
@@ -528,7 +577,7 @@ export const makeSpeakerAgent = Effect.fnUntraced(function* (options: AgentOptio
             ),
           );
       }).pipe(Effect.ensuring(Effect.sync(() => speeches.clear()))),
-  } satisfies Agent;
+  } satisfies SpeakerAgent;
 });
 
 /**
@@ -550,6 +599,12 @@ const IMAGE_TYPES: Record<string, string> = {
 };
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 
+/** A speaker: an agent that can be started over when it is given another conversation. */
+export type SpeakerAgent = Agent & {
+  /** Drop its messages. With `recap`, its next turn is told where the conversation stands. */
+  readonly reset: (recap: boolean) => Effect.Effect<void>;
+};
+
 /** A worker: an agent that can also be given a line while it is in the middle of a turn. */
 export type WorkerAgent = Omit<Agent, 'runTurn'> & {
   /**
@@ -563,6 +618,8 @@ export type WorkerAgent = Omit<Agent, 'runTurn'> & {
    * to be read in it.
    */
   readonly runTurn: (message: string) => Effect.Effect<ReadonlyArray<string>>;
+  /** One round with no handoff expected: upkeep that reports to nobody. */
+  readonly runOnce: (message: string) => Effect.Effect<void>;
 };
 
 /** The background worker: no voice, a shell, and ways to report to the speaker and the room. */
@@ -578,6 +635,8 @@ export const makeWorkerAgent = Effect.fnUntraced(function* (
       paths: ReadonlyArray<string>,
       caption: string | undefined,
     ) => Effect.Effect<string>;
+    /** Record which port a conversation's preview shows; `undefined` when it has none. */
+    readonly preview: (sessionId: string, port: number | undefined) => Effect.Effect<string>;
   },
 ) {
   const sandbox = yield* WorkerSandbox;
@@ -594,7 +653,7 @@ export const makeWorkerAgent = Effect.fnUntraced(function* (
   const viewImage = (path: string) =>
     Effect.gen(function* () {
       const engine = yield* models.engine(options.role);
-      if (engine.kind !== 'claude-code') {
+      if (engine.kind === 'model') {
         return 'Images cannot be shown to you on this model connection. Describe the page from what you can read out of it (text, element sizes and positions), and say that you did not look at the picture.';
       }
       const type = IMAGE_TYPES[path.split('.').pop()?.toLowerCase() ?? ''];
@@ -625,6 +684,29 @@ export const makeWorkerAgent = Effect.fnUntraced(function* (
       progress: ({ sessionId, text }) =>
         withNews(Effect.as(options.progress(sessionId, text), 'The speaker has been told.')),
       show: ({ sessionId, paths, caption }) => withNews(options.show(sessionId, paths, caption)),
+      preview: ({ sessionId, port }) =>
+        withNews(
+          Effect.gen(function* () {
+            if (!/^[A-Za-z0-9_-]{1,80}$/.test(sessionId)) return 'Not a conversation id.';
+            const wanted = Number.isInteger(port) && port > 0 && port < 65536 ? port : undefined;
+            if (port !== 0 && wanted === undefined) return 'Not a port: give 1 to 65535, or 0.';
+            // The sandbox passes the preview on; it has to know before people are told.
+            const set = yield* sandbox.exec(`preview ${wanted ?? 'off'} --for ${sessionId}`);
+            if (set.exitCode !== 0) {
+              return `The preview could not be set: ${set.stderr || set.stdout || `exit code ${set.exitCode}`}`;
+            }
+            if (wanted !== undefined) {
+              const answers = yield* sandbox.exec(
+                `curl -s -o /dev/null -m 5 -w '%{http_code}' http://127.0.0.1:${wanted}/ || true`,
+              );
+              if (!/^[1-5]\d\d$/.test(answers.stdout.trim())) {
+                yield* sandbox.exec(`preview off --for ${sessionId}`);
+                return `Nothing answers on port ${wanted} in the sandbox, so no preview was set. Start the server with bgrun, check it with curl, then call preview again.`;
+              }
+            }
+            return yield* options.preview(sessionId, wanted);
+          }),
+        ),
       view_image: ({ path }) => viewImage(path),
       handoff: ({ sessionId, summary, notePath }) =>
         Effect.as(options.handoff(sessionId, summary, notePath), 'The speaker has been told.'),
@@ -633,6 +715,7 @@ export const makeWorkerAgent = Effect.fnUntraced(function* (
   return {
     name: options.name,
     tell: (line, wantsWork) => void told.push({ line, wantsWork }),
+    runOnce: (message) => loop.run(message, () => Effect.void),
     // One round is at most `maxSteps` model calls, which a long task outlasts. The task is not
     // over until the worker hands off, so a round that ends without one is followed by
     // another. Two rounds in a row with no tool call at all mean the model has stopped

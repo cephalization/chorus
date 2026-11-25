@@ -4,8 +4,8 @@
  * writer flushes that to Postgres a few times a second, so a token stream costs one row update
  * per flush, not one per token.
  */
-import type { ConversationEvent } from '@teno/conversations';
-import type { ActivityEvent } from '@teno/core';
+import type { ConversationEvent } from '@chorus/conversations';
+import type { ActivityEvent } from '@chorus/core';
 import type {
   AgentRow,
   EntryRow,
@@ -30,7 +30,7 @@ export type OpsEvent =
       /** Host-supplied counters (packets, streams, …). */
       readonly counters: Readonly<Record<string, number>>;
     }
-  /** Something under TENO_HOME changed. */
+  /** Something under CHORUS_HOME changed. */
   | { readonly type: 'fs'; readonly t: number };
 
 export type Batch = {
@@ -110,6 +110,7 @@ export const makeProjector = (options: ProjectorOptions) => {
           roomId: '',
           spaceId: null,
           repo: null,
+          previewPort: null,
           startedAt: t,
           endedAt: null,
           endReason: null,
@@ -195,6 +196,17 @@ export const makeProjector = (options: ProjectorOptions) => {
         }
         s.startedAt = e.t;
         count('sessions');
+        break;
+      case 'preview':
+        s.previewPort = e.port;
+        line(
+          live,
+          e.t,
+          'note',
+          e.port
+            ? `The worker is showing a preview (port ${e.port})`
+            : 'The preview was taken away',
+        );
         break;
       case 'shown':
         line(live, e.t, 'files', JSON.stringify({ paths: e.paths, caption: e.caption }));

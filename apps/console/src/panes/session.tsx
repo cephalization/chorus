@@ -1,5 +1,5 @@
 import { useQuery } from '@rocicorp/zero/react';
-import { Info, MessagesSquare, Pin, Power } from 'lucide-react';
+import { Info, MessagesSquare, MonitorPlay, Pin, Power } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useParentTabState } from 'react-resizable-panels';
 import { Blank } from '@/components/blank';
@@ -14,6 +14,7 @@ import { Transcript, type TranscriptLine } from '@/components/transcript';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
+import { previewAddress, previewOf } from '@/lib/auth';
 import { dateTime, initials, shortId } from '@/lib/format';
 import {
   endSession,
@@ -30,6 +31,11 @@ import { useRuntime } from '@/zero/hooks';
 import { queries } from '@/zero/queries';
 import type { Session } from '@/zero/schema';
 import { useFocus, useWorkspace } from '@/workspace/store';
+
+/** How many of a session's lines are loaded: at first, per request for more, and at most. */
+const LINES_AT_FIRST = 1500;
+const LINES_MORE = 5000;
+const LINES_AT_MOST = 50_000;
 
 export const sessionTitle = (session: Session) => session.roomId || shortId(session.id);
 const title = sessionTitle;
@@ -58,6 +64,7 @@ const Details = ({ session, pinned }: { session: Session; pinned: boolean }) => 
               ['Room', session.roomId || '–'],
               ['Space', session.spaceId ?? '–'],
               ['Repository', session.repo ?? '–'],
+              ['Preview', session.previewPort ? `sandbox port ${session.previewPort}` : '–'],
               ['Started', dateTime(session.startedAt)],
               ['Duration', <Elapsed since={session.startedAt} until={session.endedAt} />],
               ['Lines transcribed', session.utterances],
@@ -137,7 +144,10 @@ const usePending = (sessionId: string, who: Identity, lines: ReadonlyArray<Trans
 const Conversation = ({ session }: { session: Session }) => {
   const runtime = useRuntime();
   const who = useIdentity();
-  const [rows] = useQuery(queries.lines({ sessionId: session.id, limit: 1500 }));
+  // The latest lines to start with; a session that has run for days has more, loaded on request.
+  const [limit, setLimit] = useState(LINES_AT_FIRST);
+  const [rows] = useQuery(queries.lines({ sessionId: session.id, limit }));
+  const earlier = rows.length >= limit && limit < LINES_AT_MOST;
   // Joins, leaves and reopenings are in the Activity tab; here they would only break up what
   // was said.
   const synced = useMemo(() => rows.filter((row) => row.kind !== 'note').reverse(), [rows]);
@@ -156,6 +166,10 @@ const Conversation = ({ session }: { session: Session }) => {
     if (!live && call.sessionId === session.id) leaveCall();
   }, [live, call.sessionId, session.id]);
   const [reopen, setReopen] = useState<{ busy: boolean; error?: string }>({ busy: false });
+  const [previews, setPreviews] = useState<string>();
+  useEffect(() => {
+    void previewAddress().then(setPreviews);
+  }, []);
   const { pending, add } = usePending(session.id, who, synced);
   const lines = useMemo(() => [...synced, ...pending], [synced, pending]);
   return (
@@ -177,6 +191,19 @@ const Conversation = ({ session }: { session: Session }) => {
           <Dot tone={live ? 'live' : 'muted'} pulse={live} />
           {live ? 'live' : 'ended'}
         </ToneBadge>
+        {session.previewPort != null && previews && (
+          <Button variant="outline" size="sm" asChild>
+            <a
+              href={previewOf(previews, session.id)}
+              target="_blank"
+              rel="noopener"
+              title={`Open the server the worker is showing (port ${session.previewPort} in the sandbox)`}
+            >
+              <MonitorPlay />
+              <span className="sr-only @md:not-sr-only">Preview</span>
+            </a>
+          </Button>
+        )}
         <RepoTag session={session} />
         {joinable && (
           <>
@@ -191,6 +218,19 @@ const Conversation = ({ session }: { session: Session }) => {
       </PaneHeader>
       {call.error && call.sessionId === undefined && joinable && (
         <p className="text-stop shrink-0 border-b px-4 py-2 text-sm">{call.error}</p>
+      )}
+      {earlier && (
+        <div className="text-muted-foreground flex shrink-0 items-center justify-between gap-3 border-b px-4 py-1.5 text-xs">
+          <span>Showing the latest {limit.toLocaleString()} lines of this session.</span>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7"
+            onClick={() => setLimit((n) => Math.min(n + LINES_MORE, LINES_AT_MOST))}
+          >
+            Show earlier lines
+          </Button>
+        </div>
       )}
       {lines.length ? (
         <Transcript lines={lines} agent={runtime?.agent ?? 'Agent'} speaking={session.speaking} />

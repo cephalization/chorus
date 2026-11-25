@@ -191,6 +191,12 @@ catalogs:
     '@effect/platform-node':
       specifier: 4.1.4
       version: 4.1.4
+    '@openai/codex-sdk':
+      specifier: ^0.171.0
+      version: 0.171.0
+    '@pierre/highlights':
+      specifier: 0.5.2
+      version: 0.5.2
     '@rocicorp/zero':
       specifier: 1.12.0
       version: 1.12.0
@@ -209,6 +215,9 @@ catalogs:
     effect:
       specifier: 4.1.4
       version: 4.1.4
+    ghostty-web:
+      specifier: ^0.4.0
+      version: 0.4.0
     postgres:
       specifier: ^4.1.1
       version: 4.1.1
@@ -243,6 +252,40 @@ importers:
         specifier: 'catalog:'
         version: 1.6.0(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/ui@5.1.0)(jiti@2.7.0)(typescript@5.9.3)(yaml@2.9.1)
 
+  apps/chorus:
+    dependencies:
+      '@chorus/agent':
+        specifier: workspace:*
+        version: link:../../packages/agent
+      '@chorus/conversations':
+        specifier: workspace:*
+        version: link:../../packages/conversations
+      '@chorus/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@chorus/host-discord':
+        specifier: workspace:*
+        version: link:../../packages/host-discord
+      '@chorus/host-web':
+        specifier: workspace:*
+        version: link:../../packages/host-web
+      '@chorus/ops':
+        specifier: workspace:*
+        version: link:../../packages/ops
+      '@chorus/speech':
+        specifier: workspace:*
+        version: link:../../packages/speech
+      '@effect/platform-node':
+        specifier: 'catalog:'
+        version: 4.1.4(effect@4.1.4)(redis@6.3.1(@opentelemetry/api@1.9.1))
+      effect:
+        specifier: 'catalog:'
+        version: 4.1.4
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.6
+
   apps/console:
     dependencies:
       '@fontsource-variable/geist':
@@ -254,12 +297,15 @@ importers:
       '@pierre/diffs':
         specifier: 1.6.4
         version: 1.6.4(@shikijs/themes@4.6.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@pierre/highlights':
+        specifier: 'catalog:'
+        version: 0.5.2
       '@pierre/trees':
         specifier: 1.0.0
         version: 1.0.0(@pierre/theme@2.0.0)(@shikijs/themes@4.6.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(shiki@4.6.0)
       '@pierre/words':
         specifier: 0.2.2
-        version: 0.2.2(react@19.3.1)
+        version: 0.2.2(@pierre/highlights@0.5.2)(react@19.3.1)
       '@rocicorp/zero':
         specifier: 'catalog:'
         version: 1.12.0(@opentelemetry/core@2.12.1(@opentelemetry/api@1.9.1))(supports-color@7.2.0)(vite-plus@1.6.0(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/ui@5.1.0)(jiti@2.7.0)(typescript@5.9.3)(yaml@2.9.1))
@@ -278,6 +324,9 @@ importers:
       cn:
         specifier: 'catalog:'
         version: 0.5.2
+      ghostty-web:
+        specifier: 'catalog:'
+        version: 0.4.0
       lucide-react:
         specifier: ^1.76.0
         version: 1.76.0(@types/react@19.3.0)(react@19.3.1)
@@ -306,18 +355,18 @@ importers:
         specifier: 'catalog:'
         version: 4.6.7
     devDependencies:
+      '@chorus/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@chorus/host-web':
+        specifier: workspace:*
+        version: link:../../packages/host-web
+      '@chorus/ops':
+        specifier: workspace:*
+        version: link:../../packages/ops
       '@tailwindcss/vite':
         specifier: ^4.3.5
         version: 4.3.5(@voidzero-dev/vite-plus-core@1.6.0(@types/node@26.6.6)(jiti@2.7.0)(typescript@5.9.3)(yaml@2.9.1))
-      '@teno/core':
-        specifier: workspace:*
-        version: link:../../packages/core
-      '@teno/host-web':
-        specifier: workspace:*
-        version: link:../../packages/host-web
-      '@teno/ops':
-        specifier: workspace:*
-        version: link:../../packages/ops
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.6
@@ -340,45 +389,20 @@ importers:
         specifier: 'catalog:'
         version: 1.6.0(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/ui@5.1.0)(jiti@2.7.0)(typescript@5.9.3)(yaml@2.9.1)
 
-  apps/teno:
-    dependencies:
-      '@effect/platform-node':
-        specifier: 'catalog:'
-        version: 4.1.4(effect@4.1.4)(redis@6.3.1(@opentelemetry/api@1.9.1))
-      '@teno/agent':
-        specifier: workspace:*
-        version: link:../../packages/agent
-      '@teno/conversations':
-        specifier: workspace:*
-        version: link:../../packages/conversations
-      '@teno/core':
-        specifier: workspace:*
-        version: link:../../packages/core
-      '@teno/host-discord':
-        specifier: workspace:*
-        version: link:../../packages/host-discord
-      '@teno/host-web':
-        specifier: workspace:*
-        version: link:../../packages/host-web
-      '@teno/ops':
-        specifier: workspace:*
-        version: link:../../packages/ops
-      '@teno/speech':
-        specifier: workspace:*
-        version: link:../../packages/speech
-      effect:
-        specifier: 'catalog:'
-        version: 4.1.4
-    devDependencies:
-      '@types/node':
-        specifier: 'catalog:'
-        version: 26.6.6
-
   packages/agent:
     dependencies:
       '@anthropic-ai/claude-agent-sdk':
         specifier: 0.3.330
         version: 0.3.330(@anthropic-ai/sdk@1.12.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(supports-color@7.2.0)(zod@4.6.7))(zod@4.6.7)
+      '@chorus/conversations':
+        specifier: workspace:*
+        version: link:../conversations
+      '@chorus/core':
+        specifier: workspace:*
+        version: link:../core
+      '@chorus/speech':
+        specifier: workspace:*
+        version: link:../speech
       '@effect/ai-anthropic':
         specifier: 'catalog:'
         version: 4.1.4(effect@4.1.4)
@@ -397,15 +421,9 @@ importers:
       '@modelcontextprotocol/sdk':
         specifier: 1.32.2
         version: 1.32.2(supports-color@7.2.0)(zod@4.6.7)
-      '@teno/conversations':
-        specifier: workspace:*
-        version: link:../conversations
-      '@teno/core':
-        specifier: workspace:*
-        version: link:../core
-      '@teno/speech':
-        specifier: workspace:*
-        version: link:../speech
+      '@openai/codex-sdk':
+        specifier: 'catalog:'
+        version: 0.171.0
       effect:
         specifier: 'catalog:'
         version: 4.1.4
@@ -425,10 +443,10 @@ importers:
 
   packages/conversations:
     dependencies:
-      '@teno/core':
+      '@chorus/core':
         specifier: workspace:*
         version: link:../core
-      '@teno/speech':
+      '@chorus/speech':
         specifier: workspace:*
         version: link:../speech
       effect:
@@ -451,15 +469,15 @@ importers:
 
   packages/host-discord:
     dependencies:
+      '@chorus/core':
+        specifier: workspace:*
+        version: link:../core
       '@discordjs/voice':
         specifier: 0.19.2
         version: 0.19.2(@emnapi/core@1.10.0)(@emnapi/runtime@1.10.0)
       '@effect/platform-node':
         specifier: 'catalog:'
         version: 4.1.4(effect@4.1.4)(redis@6.3.1(@opentelemetry/api@1.9.1))
-      '@teno/core':
-        specifier: workspace:*
-        version: link:../core
       dfx:
         specifier: 'catalog:'
         version: 1.1.1(effect@4.1.4)
@@ -473,7 +491,7 @@ importers:
 
   packages/host-web:
     dependencies:
-      '@teno/core':
+      '@chorus/core':
         specifier: workspace:*
         version: link:../core
       effect:
@@ -492,10 +510,10 @@ importers:
 
   packages/ops:
     dependencies:
-      '@teno/conversations':
+      '@chorus/conversations':
         specifier: workspace:*
         version: link:../conversations
-      '@teno/core':
+      '@chorus/core':
         specifier: workspace:*
         version: link:../core
       effect:
@@ -880,6 +898,51 @@ packages:
 
   '@nodable/entities@3.1.0':
     resolution: {integrity: sha512-LsS/DjHr+uDM647Gru/cA8+J3a3HfhttwCKLyuoyN7yXTFCxKBtSgMQBvrW9yNPa2/zDRUNuGPaH5QUFoa4arQ==}
+
+  '@openai/codex-sdk@0.171.0':
+    resolution: {integrity: sha512-7S325FUZG4EKJqmC4WZ2twbMaxpvcubQ+mwKHuab+oioR8AEN00EvMB0m8P21agHEPf/B/b3LpyZqAOoYzwIIQ==}
+    engines: {node: '>=18'}
+
+  '@openai/codex@0.171.0':
+    resolution: {integrity: sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==}
+    engines: {node: '>=16'}
+    hasBin: true
+
+  '@openai/codex@0.171.0-darwin-arm64':
+    resolution: {integrity: sha512-hIYTkRUpuYpkVfTq4cpby0PXqhAVcIgE7f6FoyY1lt2RyARj3GXS1Can/dIYUBItVhXzhb98HYHZNzCX74QRlQ==}
+    engines: {node: '>=16'}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@openai/codex@0.171.0-darwin-x64':
+    resolution: {integrity: sha512-pwN5uNEKx/mZjwBEf/6CKq6SJMfJS5kruV3sJQAk7ebIPvC58Ote3CicIxETDZtjLj35rNv3PLPd7mHCg6hGPw==}
+    engines: {node: '>=16'}
+    cpu: [x64]
+    os: [darwin]
+
+  '@openai/codex@0.171.0-linux-arm64':
+    resolution: {integrity: sha512-9z17t4bbUJ9UCIb49O4PoA+ki+45q3rd8nZ8PeH6sYnlKkBld/Xpo/OS3h3Ti954+foshX4o7k5TCU8N7zzqQA==}
+    engines: {node: '>=16'}
+    cpu: [arm64]
+    os: [linux]
+
+  '@openai/codex@0.171.0-linux-x64':
+    resolution: {integrity: sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==}
+    engines: {node: '>=16'}
+    cpu: [x64]
+    os: [linux]
+
+  '@openai/codex@0.171.0-win32-arm64':
+    resolution: {integrity: sha512-kkavDHtAkkNaYtO7eBw4IdBbE/PsWP+Ezp9JXcr/mBu/Cc7EevzFVIVC3sZYvWsF9xuvyjIUv9CKeN0LU0+N9Q==}
+    engines: {node: '>=16'}
+    cpu: [arm64]
+    os: [win32]
+
+  '@openai/codex@0.171.0-win32-x64':
+    resolution: {integrity: sha512-HKWBK25tLQxdEg6svw0CrBf+v0bQhRyF8EBVdNqeRxErqpfFa/dfSar6r3sJt6tyPqozOtgz2BH8B2G3n/+gnQ==}
+    engines: {node: '>=16'}
+    cpu: [x64]
+    os: [win32]
 
   '@opentelemetry/api-logs@0.223.0':
     resolution: {integrity: sha512-Oepm6etVPFCn0VWB1t833iOTgz1eYBDUPxcrOR/XvwzD1+Ag9VzSPSrrKAFNJ/haatj+8CXbG47pZXvdNQKDJw==}
@@ -1923,6 +1986,9 @@ packages:
 
   '@pierre/highlights@0.4.0':
     resolution: {integrity: sha512-2a38H7ep3KweGi1fGQpJk+Krod2OMpDIXagKPlqBd1Y9P460T7zQmc66Wm2JAH1SpIG93wCyyhZVrkc5dnAJVQ==}
+
+  '@pierre/highlights@0.5.2':
+    resolution: {integrity: sha512-CV+yFa8dodaU3w7U42FR+AfoavrsfcH0/n3rckDu1A/UXan1Dzo6OdM/MPOAAsGM/EbKhDxD6k+qMcNUtnLfsg==}
 
   '@pierre/theme@2.0.0':
     resolution: {integrity: sha512-yNDd9GYLQl1mEUJR8AneJ5e4ohLIHQd/wZLWr4fagt78vS2RwwZNW530vVgHqXFAyFVcFlRmGUD5ramXH46OXw==}
@@ -4139,6 +4205,9 @@ packages:
     resolution: {integrity: sha512-ts6Wi+2j3jQjqi70w5AlN8DFnkSwC+MqmxEzdEALB2qXZYV3X/b1CTfgPLGJNMeAWxdPfU8FO1ms3NUfaHCPYg==}
     engines: {node: '>=10'}
 
+  ghostty-web@0.4.0:
+    resolution: {integrity: sha512-0puDBik2qapbD/QQBW9o5ZHfXnZBqZWx/ctBiVtKZ6ZLds4NYb+wZuw1cRLXZk9zYovIQ908z3rvFhexAvc5Hg==}
+
   github-from-package@0.0.0:
     resolution: {integrity: sha512-SyHy3T1v2NUXn29OsWdxmK6RwHD+vkj3v8en8AOBZ1wBQ/hCAQ5bAQTD02kW4W9tUp/3Qh6J8r9EvntiyCmOOw==}
 
@@ -6006,6 +6075,37 @@ snapshots:
 
   '@nodable/entities@3.1.0': {}
 
+  '@openai/codex-sdk@0.171.0':
+    dependencies:
+      '@openai/codex': 0.171.0
+
+  '@openai/codex@0.171.0':
+    optionalDependencies:
+      '@openai/codex-darwin-arm64': '@openai/codex@0.171.0-darwin-arm64'
+      '@openai/codex-darwin-x64': '@openai/codex@0.171.0-darwin-x64'
+      '@openai/codex-linux-arm64': '@openai/codex@0.171.0-linux-arm64'
+      '@openai/codex-linux-x64': '@openai/codex@0.171.0-linux-x64'
+      '@openai/codex-win32-arm64': '@openai/codex@0.171.0-win32-arm64'
+      '@openai/codex-win32-x64': '@openai/codex@0.171.0-win32-x64'
+
+  '@openai/codex@0.171.0-darwin-arm64':
+    optional: true
+
+  '@openai/codex@0.171.0-darwin-x64':
+    optional: true
+
+  '@openai/codex@0.171.0-linux-arm64':
+    optional: true
+
+  '@openai/codex@0.171.0-linux-x64':
+    optional: true
+
+  '@openai/codex@0.171.0-win32-arm64':
+    optional: true
+
+  '@openai/codex@0.171.0-win32-x64':
+    optional: true
+
   '@opentelemetry/api-logs@0.223.0':
     dependencies:
       '@opentelemetry/api': 1.9.1
@@ -6978,6 +7078,8 @@ snapshots:
 
   '@pierre/highlights@0.4.0': {}
 
+  '@pierre/highlights@0.5.2': {}
+
   '@pierre/theme@2.0.0': {}
 
   '@pierre/theming@1.0.2(@pierre/theme@2.0.0)(@shikijs/themes@4.6.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(shiki@4.6.0)':
@@ -7001,8 +7103,9 @@ snapshots:
       - '@shikijs/themes'
       - shiki
 
-  '@pierre/words@0.2.2(react@19.3.1)':
+  '@pierre/words@0.2.2(@pierre/highlights@0.5.2)(react@19.3.1)':
     optionalDependencies:
+      '@pierre/highlights': 0.5.2
       react: 19.3.1
 
   '@pinojs/redact@0.4.0': {}
@@ -9144,6 +9247,8 @@ snapshots:
       es-object-atoms: 1.1.2
 
   get-stream@6.0.1: {}
+
+  ghostty-web@0.4.0: {}
 
   github-from-package@0.0.0:
     optional: true

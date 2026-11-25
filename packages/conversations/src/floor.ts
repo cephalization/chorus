@@ -61,7 +61,7 @@ const make = () => {
 
 /** Live, in-memory view of who is talking in each session. Shared by the listener and speaker. */
 export class Floor extends Context.Service<Floor, ReturnType<typeof make>>()(
-  '@teno/conversations/Floor',
+  '@chorus/conversations/Floor',
 ) {
   static readonly layer = Layer.sync(Floor, make);
 }

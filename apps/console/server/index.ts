@@ -15,10 +15,10 @@ const compress = (raw: Buffer) =>
 
 const port = Number(process.env.PORT ?? 3000);
 const dist = resolve(process.env.CONSOLE_DIST ?? 'dist');
-/** The path the console is served under, when it shares an address: `/teno`, or nothing. */
+/** The path the console is served under, when it shares an address: `/chorus`, or nothing. */
 const base = (process.env.CONSOLE_BASE ?? '').replace(/\/+$/, '');
 if (base && !/^(\/[A-Za-z0-9_-]+)+$/.test(base)) {
-  console.error(`CONSOLE_BASE must look like /teno, not ${JSON.stringify(base)}.`);
+  console.error(`CONSOLE_BASE must look like /chorus, not ${JSON.stringify(base)}.`);
   process.exit(1);
 }
 /**
@@ -46,9 +46,10 @@ if (!databaseUrl) {
 const gateway = await makeGateway({
   databaseUrl,
   publicUrl: process.env.CONSOLE_URL || undefined,
-  ops: new URL(process.env.OPS_URL ?? 'http://teno:8090'),
+  ops: new URL(process.env.OPS_URL ?? 'http://chorus:8090'),
   zero: new URL(process.env.ZERO_URL ?? 'http://zero:4848'),
-  web: new URL(process.env.WEB_HOST_URL ?? 'http://teno:8091'),
+  web: new URL(process.env.WEB_HOST_URL ?? 'http://chorus:8091'),
+  sandbox: process.env.SANDBOX_URL ? new URL(process.env.SANDBOX_URL) : undefined,
   preview: process.env.SANDBOX_PREVIEW_URL ? new URL(process.env.SANDBOX_PREVIEW_URL) : undefined,
   previewPort: Number(process.env.PREVIEW_PUBLIC_PORT ?? process.env.PREVIEW_PORT ?? 3001),
   previewAddress: process.env.PREVIEW_URL || undefined,

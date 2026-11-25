@@ -270,7 +270,7 @@ wheels = [
 ]
 
 [[package]]
-name = "teno-tts"
+name = "chorus-tts"
 version = "0.0.0"
 source = { virtual = "." }
 dependencies = [

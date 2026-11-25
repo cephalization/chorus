@@ -46,7 +46,7 @@ export const PhoenixTracing = Layer.unwrap(
     const endpoint = yield* Config.String('PHOENIX_COLLECTOR_ENDPOINT').pipe(Config.option);
     if (Option.isNone(endpoint)) return Layer.empty;
     const key = yield* Config.Redacted('PHOENIX_API_KEY').pipe(Config.option);
-    const project = yield* Config.String('PHOENIX_PROJECT_NAME').pipe(Config.withDefault('teno'));
+    const project = yield* Config.String('PHOENIX_PROJECT_NAME').pipe(Config.withDefault('chorus'));
     const release = yield* Config.String('RELEASE').pipe(Config.withDefault('local'));
     yield* Effect.logInfo('tracing to phoenix', { endpoint: endpoint.value, project });
     return OtlpTracer.layer({
@@ -56,7 +56,7 @@ export const PhoenixTracing = Layer.unwrap(
         onSome: (k) => ({ authorization: `Bearer ${Redacted.value(k)}` }),
       }),
       resource: {
-        serviceName: 'teno',
+        serviceName: 'chorus',
         serviceVersion: release.slice(0, 7),
         attributes: { 'openinference.project.name': project },
       },

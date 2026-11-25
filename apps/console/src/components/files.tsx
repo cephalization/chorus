@@ -36,7 +36,7 @@ import {
   useFiles,
   type FileContent,
   type FileInfo,
-  isImage,
+  mediaKind,
   rawUrl,
 } from '@/lib/files';
 import { bytes } from '@/lib/format';
@@ -312,6 +312,9 @@ export const FileViewer = ({
     );
   }
   const changed = opened.current !== undefined && opened.current !== file.content;
+  const media = mediaKind(file.path);
+  // The version changes when the file is written again, so the picture or sound is reloaded.
+  const source = `${rawUrl(file.path)}&v=${Math.round(file.mtime)}`;
   const shown = view === 'changes' && !changed ? 'file' : view;
   const options = {
     theme: THEMES,
@@ -348,14 +351,20 @@ export const FileViewer = ({
         )}
       </PaneHeader>
       <div className="min-h-0 flex-1 overflow-auto">
-        {file.binary && isImage(file.path) ? (
+        {file.binary && media ? (
           <div className="flex min-h-full items-center justify-center p-6">
-            <img
-              // The version changes when the file is written again, so the picture is reloaded.
-              src={`${rawUrl(file.path)}&v=${Math.round(file.mtime)}`}
-              alt={file.path}
-              className="max-w-full rounded-md border"
-            />
+            {media === 'image' ? (
+              <img src={source} alt={file.path} className="max-w-full rounded-md border" />
+            ) : media === 'audio' ? (
+              <audio src={source} controls preload="metadata" className="w-full max-w-xl" />
+            ) : (
+              <video
+                src={source}
+                controls
+                preload="metadata"
+                className="max-h-full max-w-full rounded-md border"
+              />
+            )}
           </div>
         ) : file.binary ? (
           <Blank icon={FileQuestion} title="Not a text file" className="h-full">

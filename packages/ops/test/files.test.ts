@@ -15,7 +15,7 @@ const text = (s: string) => new TextEncoder().encode(s);
 
 describe('workspace files', () => {
   it('writes a file with its directories, readable by its owner only, and deletes it', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'teno-files-'));
+    const root = mkdtempSync(join(tmpdir(), 'chorus-files-'));
     const written = await writeFileUnder(root, '/files/keys/token', text('abc'));
     expect(written).toMatchObject({ path: 'files/keys/token', size: 3 });
     expect(readFileSync(join(root, 'files/keys/token'), 'utf8')).toBe('abc');
@@ -25,8 +25,8 @@ describe('workspace files', () => {
   });
 
   it('refuses paths outside the root, through links, over directories, and in conversations', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'teno-files-'));
-    const outside = mkdtempSync(join(tmpdir(), 'teno-outside-'));
+    const root = mkdtempSync(join(tmpdir(), 'chorus-files-'));
+    const outside = mkdtempSync(join(tmpdir(), 'chorus-outside-'));
     mkdirSync(join(root, 'notes'));
     symlinkSync(outside, join(root, 'link'));
     writeFileSync(join(outside, 'target'), 'kept');
@@ -45,8 +45,20 @@ describe('workspace files', () => {
     expect(readFileSync(join(outside, 'target'), 'utf8')).toBe('kept');
   });
 
+  it('lists a directory holding many files closed, and its contents when asked', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'chorus-files-'));
+    await writeFileUnder(root, 'work/repo/README.md', text('r'));
+    for (let i = 0; i < 401; i++)
+      await writeFileUnder(root, `work/repo/big/d${i % 3}/f${i}`, text('x'));
+    expect((await listFiles(root)).map((f) => f.path)).toEqual([
+      'work/repo/big/',
+      'work/repo/README.md',
+    ]);
+    expect(await listFiles(root, 'work/repo/big/')).toHaveLength(401);
+  });
+
   it('lists version control, dependency and cache directories closed, and marks binary files', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'teno-files-'));
+    const root = mkdtempSync(join(tmpdir(), 'chorus-files-'));
     await writeFileUnder(root, 'work/repo/src/a.ts', text('a'));
     await writeFileUnder(root, 'work/repo/.git/HEAD', text('ref'));
     await writeFileUnder(root, 'work/repo/node_modules/x/index.js', text('x'));

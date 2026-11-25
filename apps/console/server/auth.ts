@@ -24,7 +24,7 @@ export type User = {
 export type Person = User & { readonly createdAt: number };
 
 /** The header a new account's invite code is sent in. */
-export const INVITE_HEADER = 'x-teno-invite';
+export const INVITE_HEADER = 'x-chorus-invite';
 
 export type Auth = {
   /** Answers /api/auth/*. */
@@ -108,7 +108,7 @@ export const makeAuth = async (options: {
       // Most requests are answered from the signed cookie, without asking the database.
       cookieCache: { enabled: true, maxAge: 300 },
     },
-    advanced: { cookiePrefix: 'teno' },
+    advanced: { cookiePrefix: 'chorus' },
     hooks: {
       before: createAuthMiddleware(async (ctx) => {
         if (ctx.path !== '/sign-up/email') return;

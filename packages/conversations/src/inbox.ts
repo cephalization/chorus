@@ -46,6 +46,15 @@ export type ConversationEvent =
       readonly owner?: true | undefined;
     }
   | {
+      /**
+       * A worker is showing a server it runs in the sandbox to the people here, on this port
+       * of the sandbox; null when it stopped. The latest one counts.
+       */
+      readonly type: 'preview';
+      readonly t: number;
+      readonly port: number | null;
+    }
+  | {
       /** An agent put files in front of the people here: paths under the workspace directory. */
       readonly type: 'shown';
       readonly t: number;
@@ -92,12 +101,12 @@ export class Inbox extends Context.Service<
       conversationId: string,
     ) => Effect.Effect<ReadonlyArray<ConversationEvent>, InboxError>;
   }
->()('@teno/conversations/Inbox') {
-  /** `<TENO_HOME>/conversations/<conversationId>.jsonl` (TENO_HOME defaults to `./.teno`). */
+>()('@chorus/conversations/Inbox') {
+  /** `<CHORUS_HOME>/conversations/<conversationId>.jsonl` (CHORUS_HOME defaults to `./.chorus`). */
   static readonly files = Layer.effect(
     Inbox,
     Effect.gen(function* () {
-      const home = yield* Config.String('TENO_HOME').pipe(Config.withDefault('.teno'));
+      const home = yield* Config.String('CHORUS_HOME').pipe(Config.withDefault('.chorus'));
       const dir = join(home, 'conversations');
       const run = <A>(f: () => Promise<A>) =>
         Effect.tryPromise({ try: f, catch: (e) => new InboxError({ reason: String(e) }) });
@@ -135,7 +144,7 @@ export type FeedItem = { readonly conversationId: string; readonly event: Conver
 
 /** Live notifications of what lands in the inbox, for whatever subscribes to it. */
 export class InboxFeed extends Context.Service<InboxFeed, PubSub.PubSub<FeedItem>>()(
-  '@teno/conversations/InboxFeed',
+  '@chorus/conversations/InboxFeed',
 ) {
   /** Slow subscribers lose the oldest notifications; the inbox itself stays complete. */
   static readonly layer = Layer.effect(InboxFeed, PubSub.sliding<FeedItem>(256));

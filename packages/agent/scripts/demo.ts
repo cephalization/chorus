@@ -3,9 +3,9 @@
 import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Floor, Inbox, InboxFeed, Speaker, publishing } from '@teno/conversations';
-import { VoiceOutput } from '@teno/core';
-import { TextToSpeech } from '@teno/speech';
+import { Floor, Inbox, InboxFeed, Speaker, publishing } from '@chorus/conversations';
+import { VoiceOutput } from '@chorus/core';
+import { TextToSpeech } from '@chorus/speech';
 import { ConfigProvider, Effect, Layer } from 'effect';
 import {
   AgentModels,
@@ -15,7 +15,7 @@ import {
   WorkerEnvironment,
 } from '../src/index.ts';
 
-const home = mkdtempSync(join(tmpdir(), 'teno-demo-'));
+const home = mkdtempSync(join(tmpdir(), 'chorus-demo-'));
 const t0 = Date.now();
 const at = () => `${String(Date.now() - t0).padStart(6)}ms`;
 
@@ -30,7 +30,7 @@ const Room = Layer.mergeAll(
       // "Playing" a clip takes as long as saying it would (about 15 characters a second).
       play: (_session, clip) => {
         const text = new TextDecoder().decode(clip);
-        console.log(`${at()}  TENO SAYS: ${text}`);
+        console.log(`${at()}  CHORUS SAYS: ${text}`);
         return Effect.sleep(`${Math.round((text.length / 15) * 1000)} millis`);
       },
       stop: () => Effect.void,
@@ -50,18 +50,18 @@ const app = AgentRuntime.pipe(
   Layer.provide(
     Layer.succeed(
       ConfigProvider.ConfigProvider,
-      ConfigProvider.fromEnvRecord({ ...process.env, TENO_HOME: home } as Record<string, string>),
+      ConfigProvider.fromEnvRecord({ ...process.env, CHORUS_HOME: home } as Record<string, string>),
     ),
   ),
 );
 
 const script: ReadonlyArray<readonly [speaker: string, text: string, pauseMs: number]> = [
-  ['Sam', 'Hey Teno, what is the capital of Australia?', 7_000],
+  ['Sam', 'Hey Coral, what is the capital of Australia?', 7_000],
   ['Alex', 'Did you remember to feed the dog this morning?', 5_000],
   ['Sam', 'And roughly how many people live there?', 9_000],
   [
     'Sam',
-    'Teno, can you look up what the latest release of the Bun runtime is, and what changed in it?',
+    'Coral, can you look up what the latest release of the Bun runtime is, and what changed in it?',
     60_000,
   ],
 ];

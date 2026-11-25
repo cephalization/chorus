@@ -9,5 +9,5 @@ dist
 .vscode/*
 .claude/worktrees/
 __pycache__/
-.teno/
+.chorus/
 apps/console/build

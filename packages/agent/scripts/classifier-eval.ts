@@ -10,7 +10,7 @@ const overlapCases = heldOut ? cases.heldOutOverlapCases : cases.overlapCases;
 
 const line = (raw: string) => {
   const [speaker, ...rest] = raw.split(': ');
-  return { speaker: speaker === 'A' ? 'Teno' : speaker!, text: rest.join(': ') };
+  return { speaker: speaker === 'A' ? 'Coral' : speaker!, text: rest.join(': ') };
 };
 const f = (n: number) => n.toFixed(2);
 const repeats = Number(process.env.REPEATS ?? 1);
@@ -28,16 +28,16 @@ const program = Effect.gen(function* () {
     const engaged = c.lines.slice(-4, -1).some((l) => l.startsWith('A: '));
     const spoke = c.lines.findLastIndex((l) => l.startsWith('A: '));
     const context = {
-      named: addresses('Teno', transcript.at(-1)!.text),
+      named: addresses('Coral', transcript.at(-1)!.text),
       engaged,
       oneOnOne: c.oneOnOne === true,
       sameSpeaker: spoke > 0 && transcript[spoke - 1]!.speaker === transcript.at(-1)!.speaker,
     };
     const decisions = new Set<string>();
-    let v = yield* classifier.turn({ agent: 'Teno', transcript });
+    let v = yield* classifier.turn({ agent: 'Coral', transcript });
     for (let i = 0; i < repeats; i++) {
       const t = Date.now();
-      v = yield* classifier.turn({ agent: 'Teno', transcript });
+      v = yield* classifier.turn({ agent: 'Coral', transcript });
       latencies.push(Date.now() - t);
       decisions.add(decideReply(v, context));
     }
@@ -58,7 +58,7 @@ const program = Effect.gen(function* () {
   console.log('\nstop   want   wantsStop toAgent  case');
   for (const c of overlapCases) {
     const v = yield* classifier.overlap({
-      agent: 'Teno',
+      agent: 'Coral',
       agentSaying: c.agentSaying,
       said: line(c.said),
     });

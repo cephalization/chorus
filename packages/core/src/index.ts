@@ -115,12 +115,12 @@ export type Handlers = {
  */
 export const SessionRecords = Context.Reference<{
   readonly find: (sessionId: string) => Effect.Effect<SessionRef | undefined>;
-}>('@teno/core/SessionRecords', {
+}>('@chorus/core/SessionRecords', {
   defaultValue: () => ({ find: () => Effect.succeed(undefined) }),
 });
 
 /** What the agent does with a host's events. Hosts depend on this; features provide it. */
-export class Hooks extends Context.Service<Hooks, Handlers>()('@teno/core/Hooks') {
+export class Hooks extends Context.Service<Hooks, Handlers>()('@chorus/core/Hooks') {
   static readonly noop: Handlers = {
     onMessage: () => Effect.void,
     onVoiceStream: ({ packets }) => Stream.runDrain(packets),
@@ -149,7 +149,7 @@ export class VoiceOutput extends Context.Service<
     readonly stop: (sessionId: string) => Effect.Effect<void>;
     readonly isPlaying: (sessionId: string) => boolean;
   }
->()('@teno/core/VoiceOutput') {}
+>()('@chorus/core/VoiceOutput') {}
 
 /** Content-free voice counters. */
 export type VoiceStats = { streams: number; packets: number; bytes: number };
@@ -297,7 +297,7 @@ export type ActivityEvent =
  * nowhere, so instrumented code needs no observer to run.
  */
 export const Activity = Context.Reference<{ readonly emit: (event: ActivityEvent) => void }>(
-  '@teno/core/Activity',
+  '@chorus/core/Activity',
   { defaultValue: () => ({ emit: () => {} }) },
 );
 
@@ -323,7 +323,7 @@ export class ApiRoutes extends Context.Service<
     readonly add: (path: string, route: ApiRoute) => void;
     readonly find: (path: string) => ApiRoute | undefined;
   }
->()('@teno/core/ApiRoutes') {
+>()('@chorus/core/ApiRoutes') {
   static readonly layer = Layer.sync(ApiRoutes, () => {
     const routes = new Map<string, ApiRoute>();
     return ApiRoutes.of({

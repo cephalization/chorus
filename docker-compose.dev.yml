@@ -4,27 +4,27 @@
 #   docker compose -f docker-compose.dev.yml up -d
 #   node packages/ops/scripts/simulate.ts        # writes to the database, serves files
 #   cd apps/console && vp dev                    # http://localhost:3100
-name: teno-dev
+name: chorus-dev
 services:
   postgres:
     image: postgres:18-alpine
     command: postgres -c wal_level=logical
     environment:
-      POSTGRES_DB: teno
-      POSTGRES_PASSWORD: teno
+      POSTGRES_DB: chorus
+      POSTGRES_PASSWORD: chorus
     ports:
       - '127.0.0.1:5433:5432'
     healthcheck:
-      test: pg_isready -U postgres -d teno
+      test: pg_isready -U postgres -d chorus
       interval: 2s
       start_period: 20s
 
   zero:
     image: rocicorp/zero:1.12.0
     environment:
-      ZERO_UPSTREAM_DB: postgres://postgres:teno@postgres:5432/teno
+      ZERO_UPSTREAM_DB: postgres://postgres:chorus@postgres:5432/chorus
       ZERO_REPLICA_FILE: /data/replica.db
-      ZERO_ADMIN_PASSWORD: teno
+      ZERO_ADMIN_PASSWORD: chorus
       # The console's dev server answers which rows each named query may read.
       ZERO_QUERY_URL: http://host.docker.internal:3100/api/zero/query
       ZERO_ENABLE_CRUD_MUTATIONS: 'false'

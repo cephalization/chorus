@@ -23,7 +23,7 @@ const program = Effect.gen(function* () {
         content:
           'You are a voice in a call. You can only speak by calling the respond tool. Session id: s1.',
       },
-      { role: 'user', content: 'Sam: Teno, explain in three sentences why the sky is blue.' },
+      { role: 'user', content: 'Sam: Coral, explain in three sentences why the sky is blue.' },
     ],
     toolkit,
     toolChoice: 'required',

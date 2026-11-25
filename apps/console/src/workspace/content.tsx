@@ -24,6 +24,10 @@ const FileViewer = lazy(() =>
   import('@/components/files').then((m) => ({ default: m.FileViewer })),
 );
 
+// The terminal brings its engine as WebAssembly; it loads when a terminal is first opened.
+const TerminalPane = lazy(() =>
+  import('@/panes/terminal').then((m) => ({ default: m.TerminalPane })),
+);
 const name = 'truncate';
 
 const SessionLabel = ({ id, fallback }: { id: string; fallback: string }) => {
@@ -125,6 +129,8 @@ const Content = ({ tab }: { tab: TabNode<Pane> }) => {
       return <AgentPane name={pane.name} />;
     case 'file':
       return <FileViewer path={pane.path} onDeleted={() => close(tab.id)} />;
+    case 'terminal':
+      return <TerminalPane id={pane.id} cwd={pane.cwd} />;
     case 'overview':
       return <Overview />;
     case 'activity':

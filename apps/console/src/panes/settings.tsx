@@ -5,7 +5,7 @@ import type {
   ModelChoice,
   ProviderId,
   ProviderInfo,
-} from '@teno/core/models';
+} from '@chorus/core/models';
 import { Copy, RefreshCw, Trash2 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Page } from '@/components/layout';
@@ -277,9 +277,11 @@ const Models = () => {
         </Alert>
       )}
       <p className="text-muted-foreground text-sm">
-        A provider can be chosen once its key is in the runtime&apos;s <code>.env</code>. A Claude
-        subscription is the recommended one: run <code>claude setup-token</code>, set{' '}
-        <code>CLAUDE_CODE_OAUTH_TOKEN</code>, and restart the runtime.
+        A provider can be chosen once it is set up for the runtime. A subscription is the
+        recommended way: for Claude, run <code>claude setup-token</code>, set{' '}
+        <code>CLAUDE_CODE_OAUTH_TOKEN</code> in <code>.env</code> and restart the runtime; for
+        ChatGPT, run <code>docker compose exec chorus codex login --device-auth</code>. The other
+        providers need their key in <code>.env</code>.
       </p>
       <div className="grid items-start gap-4 @4xl:grid-cols-2">
         {(['speaker', 'worker'] as const).map((role) => (

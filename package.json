@@ -1,12 +1,12 @@
 {
-  "name": "teno",
+  "name": "chorus",
   "version": "0.0.0",
   "private": true,
   "type": "module",
   "scripts": {
     "ready": "vp check && vp test",
-    "dev": "vp run @teno/app#dev",
-    "start": "vp run @teno/app#start"
+    "dev": "vp run @chorus/app#dev",
+    "start": "vp run @chorus/app#start"
   },
   "devDependencies": {
     "@types/node": "catalog:",

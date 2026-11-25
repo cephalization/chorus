@@ -1,16 +1,18 @@
 import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Floor, Inbox, InboxFeed, Speaker, publishing } from '@teno/conversations';
-import { Activity, VoiceOutput, type ActivityEvent } from '@teno/core';
-import { TextToSpeech } from '@teno/speech';
+import { Floor, Inbox, InboxFeed, Speaker, publishing } from '@chorus/conversations';
+import { Activity, VoiceOutput, type ActivityEvent } from '@chorus/core';
+import { TextToSpeech } from '@chorus/speech';
 import { ConfigProvider, Effect, Layer, Redacted, Stream } from 'effect';
 import { AiError, DecisionModel, LanguageModel, type Response } from 'effect/ai';
 import { describe, expect, it } from 'vite-plus/test';
 import {
   AgentModels,
   AgentRuntime,
+  attendance,
   ClaudeCode,
+  CodexSessions,
   Classifier,
   Sandbox,
   WorkerEnvironment,
@@ -21,6 +23,7 @@ import {
   readNote,
   stringFields,
   type ClaudeCodeSessionOptions,
+  type CodexSessionOptions,
   type TurnVerdict,
 } from '../src/index.ts';
 
@@ -63,7 +66,7 @@ describe('stringFields', () => {
 });
 
 describe('Classifier', () => {
-  const transcript = [{ speaker: 'Sam', text: 'hey te no, are you there' }];
+  const transcript = [{ speaker: 'Sam', text: 'hey co ral, are you there' }];
   const verdict = (v: Partial<TurnVerdict>): TurnVerdict => ({
     complete: 0.95,
     namesAgent: 0.02,
@@ -79,14 +82,14 @@ describe('Classifier', () => {
 
   it('recognises a stop phrase only when it is the whole line', () => {
     const phrases = ['stop', 'hold on', "that's enough"];
-    const stop = (text: string) => isStopPhrase('Teno', text, phrases);
+    const stop = (text: string) => isStopPhrase('Coral', text, phrases);
     expect(stop('Stop.')).toBe(true);
-    expect(stop('Okay Teno, stop please!')).toBe(true);
+    expect(stop('Okay Coral, stop please!')).toBe(true);
     expect(stop("No no, that's enough")).toBe(true);
     expect(stop('hold on')).toBe(true);
     expect(stop('stop by the shop on the way')).toBe(false);
     expect(stop("I can't stop laughing")).toBe(false);
-    expect(stop('Teno?')).toBe(false);
+    expect(stop('Coral?')).toBe(false);
   });
 
   it('decides replies from the atomic answers and what the code knows', () => {
@@ -136,17 +139,17 @@ describe('Classifier', () => {
   });
 
   it('heuristics: the name decides replies, length decides interruptions', async () => {
-    expect(addresses('Teno', 'Hey, te-no!')).toBe(true);
+    expect(addresses('Coral', 'Hey, co-ral!')).toBe(true);
     const [turn, short, long] = await Effect.runPromise(
       Effect.gen(function* () {
         const classifier = yield* Classifier;
         const said = (text: string) => ({
-          agent: 'Teno',
+          agent: 'Coral',
           agentSaying: '…',
           said: { speaker: 'Sam', text },
         });
         return [
-          yield* classifier.turn({ agent: 'Teno', transcript }),
+          yield* classifier.turn({ agent: 'Coral', transcript }),
           yield* classifier.overlap(said('yeah')),
           yield* classifier.overlap(said('no wait stop')),
         ] as const;
@@ -184,10 +187,10 @@ describe('Classifier', () => {
     const [answered, overlap, fallback] = await Effect.runPromise(
       Effect.gen(function* () {
         const classifier = yield* Classifier;
-        const input = { agent: 'Teno', transcript };
+        const input = { agent: 'Coral', transcript };
         const answered = yield* classifier.turn(input);
         const overlap = yield* classifier.overlap({
-          agent: 'Teno',
+          agent: 'Coral',
           agentSaying: '…',
           said: { speaker: 'Sam', text: 'no wait stop' },
         });
@@ -201,10 +204,38 @@ describe('Classifier', () => {
   });
 });
 
+describe('attendance', () => {
+  it('says who is in the conversation now, by name', () => {
+    const joined = (participantId: string, name: string, t: number) =>
+      ({ type: 'participant_joined', t, participantId, name }) as const;
+    const spoke = (speakerId: string, speaker: string, t: number) =>
+      ({ type: 'utterance', t, speakerId, speaker, text: 'hi', voicedMs: 0 }) as const;
+    expect(attendance([])).toBe('');
+    expect(attendance([joined('a', 'Sam', 1)])).toBe(' Sam is the only person here.');
+    // Someone a host never announced is here once they speak; someone who left is not.
+    const events = [
+      joined('a', 'Sam', 1),
+      joined('b', 'Ada', 2),
+      spoke('c', 'Lin', 3),
+      { type: 'participant_left', t: 4, participantId: 'b', name: 'Ada' } as const,
+    ];
+    expect(attendance(events)).toBe(' Here now: Sam, Lin (2 people).');
+    // A session that ended and was opened again starts from nobody.
+    expect(
+      attendance([
+        ...events,
+        { type: 'session_ended', t: 5, reason: 'left' } as const,
+        { type: 'session_started', t: 6, host: 'web', roomId: 'r', resumed: true } as const,
+        joined('a', 'Sam', 7),
+      ]),
+    ).toBe(' Sam is the only person here.');
+  });
+});
+
 describe('readNote', () => {
   it('reads a file under /notes and nothing else, whatever the path or links say', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'teno-'));
-    const outside = mkdtempSync(join(tmpdir(), 'teno-outside-'));
+    const home = mkdtempSync(join(tmpdir(), 'chorus-'));
+    const outside = mkdtempSync(join(tmpdir(), 'chorus-outside-'));
     mkdirSync(join(home, 'notes/sub'), { recursive: true });
     mkdirSync(join(home, 'files'));
     writeFileSync(join(home, 'notes/a.md'), 'found it');
@@ -234,7 +265,7 @@ describe('readNote', () => {
 
 describe('Sandbox.justBash', () => {
   it('shares one confined workspace and survives concurrent commands', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'teno-'));
+    const home = mkdtempSync(join(tmpdir(), 'chorus-'));
     const results = await Effect.runPromise(
       Effect.gen(function* () {
         const sandbox = yield* Sandbox;
@@ -247,7 +278,7 @@ describe('Sandbox.justBash', () => {
           escape: yield* sandbox.exec('cat /../../etc/hosts'),
           json: yield* sandbox.exec(`echo '{"a":{"b":7}}' | jq .a.b`),
         };
-      }).pipe(Effect.provide(Sandbox.justBash), Effect.provide(config({ TENO_HOME: home }))),
+      }).pipe(Effect.provide(Sandbox.justBash), Effect.provide(config({ CHORUS_HOME: home }))),
     );
     expect(results.lines.stdout.trim()).toBe('12');
     expect(results.escape.exitCode).not.toBe(0);
@@ -336,7 +367,7 @@ describe('AgentRuntime', () => {
         ),
       ),
       Layer.provideMerge(InboxFeed.layer),
-      Layer.provide(config({ TENO_HOME: home, ...more.env })),
+      Layer.provide(config({ CHORUS_HOME: home, ...more.env })),
     );
   const say = (speaker: string, text: string) =>
     ({
@@ -361,10 +392,10 @@ describe('AgentRuntime', () => {
         yield* inbox.append('s', say('Alex', 'did you feed the dog'));
         yield* Effect.sleep('60 millis');
         expect(model.prompts).toEqual([]);
-        yield* inbox.append('s', say('Sam', 'Teno, what time is it?'));
+        yield* inbox.append('s', say('Sam', 'Coral, what time is it?'));
         yield* Effect.sleep('200 millis');
         return yield* inbox.read('s');
-      }).pipe(Effect.provide(stack(model.layer, mkdtempSync(join(tmpdir(), 'teno-')), heard))),
+      }).pipe(Effect.provide(stack(model.layer, mkdtempSync(join(tmpdir(), 'chorus-')), heard))),
     );
     expect(heard).toEqual(['It is noon.', 'Anything else?']);
     expect(events.at(-1)).toMatchObject({ type: 'said', text: 'It is noon. Anything else?' });
@@ -394,21 +425,21 @@ describe('AgentRuntime', () => {
         yield* Effect.sleep('20 millis');
 
         // Typed during a reply: the reply finishes, then the typed line is answered.
-        yield* inbox.append('s', say('Sam', 'Teno, count to three'));
+        yield* inbox.append('s', say('Sam', 'Coral, count to three'));
         yield* Effect.sleep('150 millis');
-        yield* inbox.append('s', { ...say('Sam', 'Teno, one more thing'), typed: true });
+        yield* inbox.append('s', { ...say('Sam', 'Coral, one more thing'), typed: true });
         yield* Effect.sleep('600 millis');
         expect(heard).toEqual(['First one.', 'Second one.', 'Third one.', 'Typed answer.']);
 
         // A stop phrase during a reply: playback stops and nothing answers it.
-        yield* inbox.append('s', say('Sam', 'Teno, the alphabet'));
+        yield* inbox.append('s', say('Sam', 'Coral, the alphabet'));
         yield* Effect.sleep('150 millis');
-        yield* inbox.append('s', say('Sam', 'Okay Teno, stop please'));
+        yield* inbox.append('s', say('Sam', 'Okay Coral, stop please'));
         yield* Effect.sleep('400 millis');
         expect(heard.slice(4)).toEqual(['Alpha one.', 'Beta two.']);
 
         // A host's stop button arrives as an interrupt event and does the same.
-        yield* inbox.append('s', say('Sam', 'Teno, the colours'));
+        yield* inbox.append('s', say('Sam', 'Coral, the colours'));
         yield* Effect.sleep('150 millis');
         yield* inbox.append('s', {
           type: 'interrupt',
@@ -421,7 +452,7 @@ describe('AgentRuntime', () => {
         return yield* inbox.read('s');
       }).pipe(
         Effect.provide(
-          stack(model.layer, mkdtempSync(join(tmpdir(), 'teno-')), heard, 100).pipe(
+          stack(model.layer, mkdtempSync(join(tmpdir(), 'chorus-')), heard, 100).pipe(
             Layer.provide(Layer.succeed(Activity, { emit: (e) => void activity.push(e) })),
           ),
         ),
@@ -440,7 +471,7 @@ describe('AgentRuntime', () => {
   });
 
   it('gives the speaker a shell over the shared workspace', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'teno-'));
+    const home = mkdtempSync(join(tmpdir(), 'chorus-'));
     const model = scripted([
       call('c1', 'bash', { command: 'echo remembered > /notes/a.md && cat /notes/a.md' }),
       [finish('stop')],
@@ -448,7 +479,7 @@ describe('AgentRuntime', () => {
     await Effect.runPromise(
       Effect.gen(function* () {
         yield* Effect.sleep('20 millis');
-        yield* (yield* Inbox).append('s', say('Sam', 'Teno, remember this'));
+        yield* (yield* Inbox).append('s', say('Sam', 'Coral, remember this'));
         yield* Effect.sleep('200 millis');
       }).pipe(Effect.provide(stack(model.layer, home, []))),
     );
@@ -483,11 +514,11 @@ describe('AgentRuntime', () => {
       Effect.gen(function* () {
         const inbox = yield* Inbox;
         yield* Effect.sleep('20 millis');
-        for (const line of ['Teno, the time', 'Teno, and now', 'Teno, and now again']) {
+        for (const line of ['Coral, the time', 'Coral, and now', 'Coral, and now again']) {
           yield* inbox.append('s', say('Sam', line));
           yield* Effect.sleep('200 millis');
         }
-      }).pipe(Effect.provide(stack(model.layer, mkdtempSync(join(tmpdir(), 'teno-')), heard))),
+      }).pipe(Effect.provide(stack(model.layer, mkdtempSync(join(tmpdir(), 'chorus-')), heard))),
     );
     expect(heard).toEqual(['It is noon.', 'Two.']);
     expect(model.prompts.filter((p) => p.includes('no respond call'))).toHaveLength(2);
@@ -500,15 +531,15 @@ describe('AgentRuntime', () => {
       Effect.gen(function* () {
         const inbox = yield* Inbox;
         yield* Effect.sleep('20 millis');
-        yield* inbox.append('s', say('Sam', 'Teno, the launch is on Friday'));
+        yield* inbox.append('s', say('Sam', 'Coral, the launch is on Friday'));
         yield* Effect.sleep('150 millis');
-        yield* inbox.append('other', say('Ada', 'Teno, the budget is forty thousand'));
+        yield* inbox.append('other', say('Ada', 'Coral, the budget is forty thousand'));
         yield* Effect.sleep('150 millis');
-        yield* inbox.append('s', say('Sam', 'Teno, when is the launch'));
+        yield* inbox.append('s', say('Sam', 'Coral, when is the launch'));
         yield* Effect.sleep('150 millis');
       }).pipe(
         Effect.provide(
-          stack(model.layer, mkdtempSync(join(tmpdir(), 'teno-')), [], 0, {
+          stack(model.layer, mkdtempSync(join(tmpdir(), 'chorus-')), [], 0, {
             env: { AGENT_MAX_HISTORY: '1' },
           }),
         ),
@@ -522,7 +553,7 @@ describe('AgentRuntime', () => {
   });
 
   it('gives a busy worker what is said, reports its progress, and shows its files', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'teno-'));
+    const home = mkdtempSync(join(tmpdir(), 'chorus-'));
     mkdirSync(join(home, 'notes'));
     mkdirSync(join(home, 'files'));
     writeFileSync(join(home, 'notes/shot.png'), 'png');
@@ -580,7 +611,7 @@ describe('AgentRuntime', () => {
       Effect.gen(function* () {
         const inbox = yield* Inbox;
         yield* Effect.sleep('20 millis');
-        yield* inbox.append('s', say('Sam', 'Teno, run the app and show me'));
+        yield* inbox.append('s', say('Sam', 'Coral, run the app and show me'));
         yield* Effect.sleep('60 millis');
         yield* inbox.append('s', say('Sam', 'I usually turn auth off first'));
         yield* Effect.sleep('500 millis');
@@ -602,6 +633,113 @@ describe('AgentRuntime', () => {
     expect(events.filter((e) => e.type === 'shown')).toMatchObject([
       { paths: ['notes/shot.png'], caption: 'Before' },
     ]);
+  });
+
+  it('keeps a standing summary of a long conversation and gives it to a speaker that takes it up', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'chorus-'));
+    mkdirSync(join(home, 'notes'));
+    mkdirSync(join(home, 'files'));
+    const speaker: string[] = [];
+    const worker: string[] = [];
+    let n = 0;
+    const model = Layer.effect(
+      LanguageModel.LanguageModel,
+      LanguageModel.make({
+        generateText: () => Effect.succeed([]),
+        streamText: ({ prompt }) => {
+          const last = JSON.stringify(prompt.content.at(-1));
+          if (JSON.stringify(prompt.content[0]).includes('background worker for')) {
+            worker.push(last);
+            return Stream.fromIterable(
+              last.includes('Upkeep')
+                ? call(`u${++n}`, 'bash', {
+                    command:
+                      'echo "# Summary of the launch: it is on Friday" > /notes/s.summary.md',
+                  })
+                : [finish('stop')],
+            );
+          }
+          speaker.push(last);
+          const id = /Conversation (\w+) \(/.exec(last)?.[1];
+          return Stream.fromIterable(
+            id && last.includes('said:')
+              ? call(`r${++n}`, 'respond', { sessionId: id, text: 'Noted.' })
+              : [finish('stop')],
+          );
+        },
+      }),
+    );
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const inbox = yield* Inbox;
+        yield* Effect.sleep('20 millis');
+        yield* inbox.append('s', say('Sam', 'Coral, the launch is on Friday'));
+        yield* Effect.sleep('200 millis');
+        // The session ends, and its only speaker is given another conversation.
+        yield* inbox.append('s', { type: 'session_ended', t: Date.now(), reason: 'left' });
+        yield* Effect.sleep('100 millis');
+        yield* inbox.append('t', say('Ada', 'Coral, are you there'));
+        yield* Effect.sleep('200 millis');
+        yield* inbox.append('t', { type: 'session_ended', t: Date.now(), reason: 'left' });
+        // The first conversation is opened again, hours later as far as the speaker knows.
+        yield* inbox.append('s', say('Sam', 'Coral, when was it again'));
+        yield* Effect.sleep('250 millis');
+      }).pipe(
+        Effect.provide(
+          stack(model, home, [], 0, {
+            env: { AGENT_SPEAKERS: '1', AGENT_SUMMARY_EVERY: '2' },
+          }),
+        ),
+      ),
+    );
+    // Two lines were spoken in `s` (Sam's and the reply): a worker was asked to summarize it.
+    const upkeep = worker.find((w) => w.includes('Upkeep'))!;
+    expect(upkeep).toContain('standing summary of conversation s');
+    expect(upkeep).toContain('/notes/s.summary.md');
+    // How far the summary reaches is kept for the next start.
+    expect(JSON.parse(readFileSync(join(home, 'settings/summaries.json'), 'utf8'))).toMatchObject({
+      s: expect.any(Number),
+    });
+    // The speaker had `t` in between. Back in `s`, it is given the summary and the latest lines.
+    const back = speaker.find((p) => p.includes('when was it again'))!;
+    expect(back).toContain('taking up this conversation');
+    expect(back).toContain('it is on Friday');
+    expect(back).toContain('The standing summary of this conversation');
+    // In `t` there was nothing earlier to be told about.
+    const fresh = speaker.find((p) => p.includes('are you there'))!;
+    expect(fresh).not.toContain('taking up this conversation');
+  });
+
+  it('answers two conversations at once, each with its own speaker', async () => {
+    const started: number[] = [];
+    const done: number[] = [];
+    const model = Layer.effect(
+      LanguageModel.LanguageModel,
+      LanguageModel.make({
+        generateText: () => Effect.succeed([]),
+        streamText: () => {
+          started.push(Date.now());
+          return Stream.fromEffect(Effect.sleep('200 millis')).pipe(
+            Stream.flatMap(() => {
+              done.push(Date.now());
+              return Stream.fromIterable([finish('stop')]);
+            }),
+          );
+        },
+      }),
+    );
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const inbox = yield* Inbox;
+        yield* Effect.sleep('20 millis');
+        yield* inbox.append('a', say('Sam', 'Coral, are you there'));
+        yield* inbox.append('b', say('Ada', 'Coral, hello'));
+        yield* Effect.sleep('500 millis');
+      }).pipe(Effect.provide(stack(model, mkdtempSync(join(tmpdir(), 'chorus-')), []))),
+    );
+    expect(started).toHaveLength(2);
+    // The second turn started before the first finished.
+    expect(Math.max(...started)).toBeLessThan(Math.min(...done));
   });
 
   it('works for two conversations at once, each with its own worker', async () => {
@@ -652,11 +790,11 @@ describe('AgentRuntime', () => {
       Effect.gen(function* () {
         const inbox = yield* Inbox;
         yield* Effect.sleep('20 millis');
-        yield* inbox.append('a', say('Sam', 'Teno, build the first one'));
-        yield* inbox.append('b', say('Ada', 'Teno, build the second one'));
+        yield* inbox.append('a', say('Sam', 'Coral, build the first one'));
+        yield* inbox.append('b', say('Ada', 'Coral, build the second one'));
         yield* Effect.sleep('500 millis');
       }).pipe(
-        Effect.provide(stack(model, mkdtempSync(join(tmpdir(), 'teno-')), [], 0, { classifier })),
+        Effect.provide(stack(model, mkdtempSync(join(tmpdir(), 'chorus-')), [], 0, { classifier })),
       ),
     );
     expect(started.map((s) => s.id).sort()).toEqual(['a', 'b']);
@@ -665,7 +803,7 @@ describe('AgentRuntime', () => {
   });
 
   it('gives the speaker the note with a handoff, but only a note', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'teno-'));
+    const home = mkdtempSync(join(tmpdir(), 'chorus-'));
     mkdirSync(join(home, 'notes'));
     mkdirSync(join(home, 'files'));
     writeFileSync(join(home, 'notes/s.md'), 'Full result: the build takes 42 seconds.');
@@ -713,8 +851,8 @@ describe('AgentRuntime', () => {
       Effect.gen(function* () {
         const inbox = yield* Inbox;
         yield* Effect.sleep('20 millis');
-        yield* inbox.append('s', say('Sam', 'Teno, how long does the build take'));
-        yield* inbox.append('x', say('Ada', 'Teno, what is in the environment'));
+        yield* inbox.append('s', say('Sam', 'Coral, how long does the build take'));
+        yield* inbox.append('x', say('Ada', 'Coral, what is in the environment'));
         yield* Effect.sleep('400 millis');
       }).pipe(Effect.provide(stack(model, home, [], 0, { classifier: researches }))),
     );
@@ -725,7 +863,7 @@ describe('AgentRuntime', () => {
   });
 
   it('keeps the worker going until it hands off, and holds the result until someone is in the room', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'teno-'));
+    const home = mkdtempSync(join(tmpdir(), 'chorus-'));
     mkdirSync(join(home, 'notes'));
     writeFileSync(join(home, 'notes/s.md'), 'The build takes 42 seconds.');
     const prompts: string[] = [];
@@ -779,7 +917,7 @@ describe('AgentRuntime', () => {
       Effect.gen(function* () {
         const inbox = yield* Inbox;
         yield* Effect.sleep('20 millis');
-        yield* inbox.append('s', say('Sam', 'Teno, how long does the build take'));
+        yield* inbox.append('s', say('Sam', 'Coral, how long does the build take'));
         yield* Effect.sleep('30 millis');
         yield* inbox.append('s', {
           type: 'participant_left',
@@ -805,6 +943,72 @@ describe('AgentRuntime', () => {
     expect(told()[0]).toContain('nobody was in the room');
     expect(told()[0]).toContain('42 seconds');
   });
+  it("runs a turn through Codex on a ChatGPT plan, with the agent's own tools and prompt", async () => {
+    const heard: string[] = [];
+    const opened: CodexSessionOptions[] = [];
+    const results: string[] = [];
+    const plan = Layer.succeed(
+      AgentModels,
+      AgentModels.of({
+        engine: (role) =>
+          Effect.succeed({
+            kind: 'codex',
+            key: role,
+            label: 'chatgpt/test',
+            model: 'test',
+            webSearch: true,
+            home: '/nowhere',
+          }),
+        settings: () => {
+          const choice = { provider: 'chatgpt', model: 'test', webSearch: true } as const;
+          return { speaker: choice, worker: choice };
+        },
+        catalog: Effect.die('unused'),
+        set: () => Effect.die('unused'),
+      }),
+    );
+    const scriptedCodex = Layer.succeed(CodexSessions, {
+      open: (options) => {
+        opened.push(options);
+        return {
+          alive: () => true,
+          close: () => {},
+          interrupt: () => Promise.resolve(),
+          // Codex reports a call whole, when it makes it; the session passes that on as parts.
+          send: async (_message, onPart) => {
+            const params = { sessionId: 's', text: 'It is noon.' };
+            onPart({ type: 'tool-params-start', id: 'x1', name: 'respond' });
+            onPart({ type: 'tool-params-delta', id: 'x1', delta: JSON.stringify(params) });
+            onPart({ type: 'tool-params-end', id: 'x1' });
+            onPart({ type: 'tool-call', id: 'x1', name: 'respond', params });
+            results.push((await options.call('respond', params, 'x1')).text);
+          },
+        };
+      },
+    });
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const inbox = yield* Inbox;
+        yield* Effect.sleep('20 millis');
+        yield* inbox.append('s', say('Sam', 'Coral, what time is it'));
+        yield* Effect.sleep('300 millis');
+      }).pipe(
+        Effect.provide(
+          stack(Layer.empty as never, mkdtempSync(join(tmpdir(), 'chorus-')), heard, 0, {
+            models: plan,
+          }).pipe(Layer.provide(scriptedCodex)),
+        ),
+      ),
+    );
+    // Nothing is opened until an agent has a turn: Codex starts a process per turn.
+    expect(opened).toHaveLength(1);
+    expect(opened[0]!.home).toBe('/nowhere');
+    expect(opened[0]!.tools.map((t) => t.name)).toEqual(['respond', 'bash', 'show']);
+    expect(opened[0]!.system).toContain('You are Coral');
+    expect(heard).toEqual(['It is noon.']);
+    expect(results).toEqual(['Spoken: "It is noon."']);
+  });
+
   it('runs a turn through Claude Code: speech starts from the streamed arguments, and the tool reports what was said', async () => {
     const heard: string[] = [];
     const opened: ClaudeCodeSessionOptions[] = [];
@@ -860,20 +1064,31 @@ describe('AgentRuntime', () => {
       Effect.gen(function* () {
         const inbox = yield* Inbox;
         yield* Effect.sleep('20 millis');
-        yield* inbox.append('s', say('Sam', 'Teno, what time is it?'));
+        yield* inbox.append('s', say('Sam', 'Coral, what time is it?'));
         yield* Effect.sleep('250 millis');
       }).pipe(
         Effect.provide(
-          stack(Layer.empty as never, mkdtempSync(join(tmpdir(), 'teno-')), heard, 0, {
+          stack(Layer.empty as never, mkdtempSync(join(tmpdir(), 'chorus-')), heard, 0, {
             models: subscription,
           }).pipe(Layer.provide(scriptedClaude)),
         ),
       ),
     );
-    // Both agents opened a session before any turn, each with its own tools and web search.
+    // The speaker and the two workers started with the runtime each opened a session before
+    // any turn, with their own tools and web search.
+    const workerTools = [
+      'bash',
+      'web_fetch',
+      'progress',
+      'show',
+      'preview',
+      'view_image',
+      'handoff',
+    ];
     expect(opened.map((o) => o.tools.map((t) => t.name))).toEqual([
-      ['respond', 'bash'],
-      ['bash', 'web_fetch', 'progress', 'show', 'view_image', 'handoff'],
+      ['respond', 'bash', 'show'],
+      workerTools,
+      workerTools,
     ]);
     expect(opened[0]!.webSearch).toBe(true);
     expect(opened[0]!.system).toContain('search the web yourself');

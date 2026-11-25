@@ -1,5 +1,5 @@
 import { useQuery } from '@rocicorp/zero/react';
-import type { Metric } from '@teno/ops/rows';
+import type { Metric } from '@chorus/ops/rows';
 import { Histogram, Sparkline, type ChartTone } from '@/components/charts';
 import { Facts, Page, StatGrid } from '@/components/layout';
 import { Panel, Stat } from '@/components/stat';

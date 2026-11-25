@@ -1,4 +1,4 @@
-import { Hooks, SessionRecords, VoiceOutput, type Handlers } from '@teno/core';
+import { Hooks, SessionRecords, VoiceOutput, type Handlers } from '@chorus/core';
 import { ConfigProvider, Effect, Layer, Stream } from 'effect';
 import { describe, expect, it } from 'vite-plus/test';
 import { WebSocket } from 'ws';

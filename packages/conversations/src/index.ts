@@ -1,4 +1,4 @@
-import { Hooks, SessionRecords, compose } from '@teno/core';
+import { Hooks, SessionRecords, compose } from '@chorus/core';
 import { Effect, Layer } from 'effect';
 import { Floor } from './floor.ts';
 import { Inbox } from './inbox.ts';

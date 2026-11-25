@@ -13,7 +13,7 @@ export const auth = createAuthClient({
 });
 
 /** The header a new account's invite code is sent in (matches the server). */
-export const INVITE_HEADER = 'x-teno-invite';
+export const INVITE_HEADER = 'x-chorus-invite';
 
 export type User = {
   readonly id: string;
@@ -32,18 +32,25 @@ export const useUser = (): User => {
 };
 
 /**
- * Where the preview of the worker's running server is, or undefined when this deployment has
- * none. Without a configured address it is this host on the preview port.
+ * Where previews of servers the workers run are served, or undefined when this deployment has
+ * none. Without a configured address it is this host on the preview port. Asked once.
  */
-export const previewAddress = async (): Promise<string | undefined> => {
-  const res = await fetch(at('/api/console/status'));
-  if (!res.ok) return undefined;
-  const { preview } = (await res.json()) as {
-    preview?: { url: string | null; port: number | null } | null;
-  };
-  if (!preview) return undefined;
-  return preview.url ?? `${location.protocol}//${location.hostname}:${preview.port ?? 3001}/`;
-};
+let previews: Promise<string | undefined> | undefined;
+export const previewAddress = (): Promise<string | undefined> =>
+  (previews ??= fetch(at('/api/console/status'))
+    .then(async (res) => {
+      if (!res.ok) return undefined;
+      const { preview } = (await res.json()) as {
+        preview?: { url: string | null; port: number | null } | null;
+      };
+      if (!preview) return undefined;
+      return preview.url ?? `${location.protocol}//${location.hostname}:${preview.port ?? 3001}/`;
+    })
+    .catch(() => undefined));
+
+/** The address that opens one session's preview: it picks that session, then shows its server. */
+export const previewOf = (base: string, sessionId: string) =>
+  `${base.replace(/\/+$/, '')}/__chorus/open?session=${encodeURIComponent(sessionId)}`;
 
 /** Whether any account exists yet: the first one made becomes the owner. */
 export const hasAccounts = async (): Promise<boolean> => {

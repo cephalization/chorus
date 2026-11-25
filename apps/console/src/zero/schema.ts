@@ -1,5 +1,5 @@
 /**
- * The console's view of the operations tables (see `@teno/ops/rows` for what each row means).
+ * The console's view of the operations tables (see `@chorus/ops/rows` for what each row means).
  * Postgres names are snake_case; here they are the camelCase the rest of the console uses.
  */
 import {
@@ -20,7 +20,7 @@ import type {
   LineRow,
   MeasureRow,
   TurnRow,
-} from '@teno/ops/rows';
+} from '@chorus/ops/rows';
 
 const runtime = table('runtime')
   .columns({
@@ -48,6 +48,7 @@ const session = table('session')
     roomId: string().from('room_id'),
     spaceId: string().from('space_id').optional(),
     repo: string().optional(),
+    previewPort: number().from('preview_port').optional(),
     startedAt: number().from('started_at'),
     endedAt: number().from('ended_at').optional(),
     endReason: string().from('end_reason').optional(),

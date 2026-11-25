@@ -1,5 +1,5 @@
 {
-  "name": "@teno/app",
+  "name": "@chorus/app",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -8,14 +8,14 @@
     "start": "node src/index.ts"
   },
   "dependencies": {
+    "@chorus/agent": "workspace:*",
+    "@chorus/conversations": "workspace:*",
+    "@chorus/core": "workspace:*",
+    "@chorus/host-discord": "workspace:*",
+    "@chorus/host-web": "workspace:*",
+    "@chorus/ops": "workspace:*",
+    "@chorus/speech": "workspace:*",
     "@effect/platform-node": "catalog:",
-    "@teno/agent": "workspace:*",
-    "@teno/conversations": "workspace:*",
-    "@teno/core": "workspace:*",
-    "@teno/host-discord": "workspace:*",
-    "@teno/host-web": "workspace:*",
-    "@teno/ops": "workspace:*",
-    "@teno/speech": "workspace:*",
     "effect": "catalog:"
   },
   "devDependencies": {

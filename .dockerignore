@@ -4,7 +4,7 @@
 .github
 .env
 .env.*
-.teno
+.chorus
 **/test
 *.md
 docs

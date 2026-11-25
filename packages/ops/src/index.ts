@@ -3,8 +3,8 @@ import { createReadStream, readFileSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { join, resolve } from 'node:path';
-import { InboxFeed, type ConversationEvent } from '@teno/conversations';
-import { Activity, ApiRoutes } from '@teno/core';
+import { InboxFeed, type ConversationEvent } from '@chorus/conversations';
+import { Activity, ApiRoutes } from '@chorus/core';
 import { Config, Context, Effect, Layer, Option, Redacted, Schedule, Stream } from 'effect';
 import { openDb, type OpsDb } from './db.ts';
 import {
@@ -41,19 +41,19 @@ export class OpsStore extends Context.Service<
     readonly recording: boolean;
     readonly publish: (event: OpsEvent) => void;
   }
->()('@teno/ops/OpsStore') {}
+>()('@chorus/ops/OpsStore') {}
 
 const settings = Config.all({
   database: Config.Redacted('OPS_DATABASE_URL').pipe(Config.option),
   retentionDays: Config.Int('OPS_RETENTION_DAYS').pipe(Config.withDefault(14)),
   flushMs: Config.Int('OPS_FLUSH_MS').pipe(Config.withDefault(150)),
-  agent: Config.String('AGENT_NAME').pipe(Config.withDefault('Teno')),
+  agent: Config.String('AGENT_NAME').pipe(Config.withDefault('Coral')),
   release: Config.String('RELEASE').pipe(Config.withDefault('local')),
   classifierKey: Config.Redacted('TYPESAFE_API_KEY').pipe(Config.option),
   classifierModel: Config.String('CLASSIFIER_MODEL').pipe(Config.withDefault('jev-latest')),
   sttUrl: Config.String('STT_URL').pipe(Config.withDefault('http://stt:5092/v1')),
   ttsUrl: Config.String('TTS_URL').pipe(Config.withDefault('http://tts:8000/v1')),
-  home: Config.String('TENO_HOME').pipe(Config.withDefault('.teno')),
+  home: Config.String('CHORUS_HOME').pipe(Config.withDefault('.chorus')),
 });
 
 const parseEvents = (text: string) => {
@@ -234,10 +234,11 @@ export type OpsOptions = {
  * the console syncs it from the database. This API has no login of its own: keep it on a
  * private network, behind the console or your own proxy.
  *
- *   GET    /api/files         every file under TENO_HOME; dependency, cache and build
+ *   GET    /api/files         every file under CHORUS_HOME; dependency, cache and build
  *                             directories are listed closed, and ?under= lists one of them
  *   GET    /api/file?path=    one file's contents
- *   GET    /api/file/raw?path=  the file's bytes: an image inline, anything else as a download
+ *   GET    /api/file/raw?path=  the file's bytes: pictures, sound and video inline (with Range),
+ *                             anything else as a download
  *   PUT    /api/file?path=    write a file (the request body is its contents)
  *   DELETE /api/file?path=    delete a file
  *   anything in `ApiRoutes`   routes other features add, such as /api/models
@@ -346,16 +347,38 @@ const server = (options: OpsOptions) =>
           return json(res, 200, await listFiles(ops.home, url.searchParams.get('under') ?? ''));
         }
         if (url.pathname === '/api/file/raw') {
-          // The file's own bytes: an image to draw in place, anything else as a download.
+          // The file's own bytes: a picture, sound or video to show in place, anything else as
+          // a download. A player asks for a part of the file (a Range) when it seeks.
           const found = await locateFileUnder(ops.home, path);
           if (!found) return json(res, 404, { error: 'not found' });
-          res.writeHead(200, {
-            'content-type': found.image ?? 'application/octet-stream',
-            'content-length': found.size,
-            'content-disposition': `${found.image ? 'inline' : 'attachment'}; filename="${found.name.replace(/[^\w.-]/g, '_')}"`,
+          const headers = {
+            'content-type': found.inline ?? 'application/octet-stream',
+            'content-disposition': `${found.inline ? 'inline' : 'attachment'}; filename="${found.name.replace(/[^\w.-]/g, '_')}"`,
             'x-content-type-options': 'nosniff',
             'cache-control': 'private, no-cache',
-          });
+            'accept-ranges': 'bytes',
+          };
+          const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? '');
+          if (range && (range[1] || range[2]) && found.size > 0) {
+            // "-500" is the last 500 bytes; "500-" is from byte 500 to the end.
+            const start = range[1] ? Number(range[1]) : Math.max(0, found.size - Number(range[2]));
+            const end =
+              range[1] && range[2] ? Math.min(Number(range[2]), found.size - 1) : found.size - 1;
+            if (start > end || start >= found.size) {
+              res.writeHead(416, { 'content-range': `bytes */${found.size}` });
+              return void res.end();
+            }
+            res.writeHead(206, {
+              ...headers,
+              'content-range': `bytes ${start}-${end}/${found.size}`,
+              'content-length': end - start + 1,
+            });
+            createReadStream(found.full, { start, end })
+              .on('error', () => res.destroy())
+              .pipe(res);
+            return;
+          }
+          res.writeHead(200, { ...headers, 'content-length': found.size });
           createReadStream(found.full)
             .on('error', () => res.destroy())
             .pipe(res);

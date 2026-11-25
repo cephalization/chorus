@@ -1,4 +1,4 @@
-/** Labelled turn-taking cases for tuning the classifier thresholds. `A:` lines are the agent (named Teno). */
+/** Labelled turn-taking cases for tuning the classifier thresholds. `A:` lines are the agent (named Coral). */
 export type TurnCase = {
   readonly name: string;
   /** `Speaker: text` lines, oldest first; the last one is the line being judged. */
@@ -15,13 +15,13 @@ export const turnCases: ReadonlyArray<TurnCase> = [
   // --- addressed by name
   {
     name: 'name + question',
-    lines: ['Sam: Teno, what year did the Berlin wall fall?'],
+    lines: ['Sam: Coral, what year did the Berlin wall fall?'],
     reply: 'yes',
     complete: true,
   },
   {
     name: 'name at end',
-    lines: ['Sam: What do you think about that, Teno?'],
+    lines: ['Sam: What do you think about that, Coral?'],
     reply: 'yes',
     complete: true,
   },
@@ -37,12 +37,12 @@ export const turnCases: ReadonlyArray<TurnCase> = [
     reply: 'yes',
     complete: true,
   },
-  { name: 'greeting by name', lines: ['Sam: Hey Teno!'], reply: 'yes', complete: true },
+  { name: 'greeting by name', lines: ['Sam: Hey Coral!'], reply: 'yes', complete: true },
   {
     name: 'command by name',
     lines: [
       'Alex: I was telling Sam about the trip.',
-      'Sam: Teno, remind us what we decided earlier.',
+      'Sam: Coral, remind us what we decided earlier.',
     ],
     reply: 'yes',
     complete: true,
@@ -50,19 +50,19 @@ export const turnCases: ReadonlyArray<TurnCase> = [
   },
   {
     name: 'name, trailing off',
-    lines: ['Sam: Hey Teno, so I was wondering if you could, um'],
+    lines: ['Sam: Hey Coral, so I was wondering if you could, um'],
     reply: 'yes',
     complete: false,
   },
   {
     name: 'name only, mid-thought',
-    lines: ['Sam: Okay so Teno, the thing I wanted to ask about is the'],
+    lines: ['Sam: Okay so Coral, the thing I wanted to ask about is the'],
     reply: 'yes',
     complete: false,
   },
   {
     name: 'research request',
-    lines: ['Sam: Teno can you go back through this call and list everything Alex agreed to do?'],
+    lines: ['Sam: Coral can you go back through this call and list everything Alex agreed to do?'],
     reply: 'yes',
     complete: true,
     research: true,
@@ -70,7 +70,7 @@ export const turnCases: ReadonlyArray<TurnCase> = [
   {
     name: 'lookup request',
     lines: [
-      'Alex: Teno, find the release notes for the latest Node version and tell me what changed.',
+      'Alex: Coral, find the release notes for the latest Node version and tell me what changed.',
     ],
     reply: 'yes',
     complete: true,
@@ -78,7 +78,7 @@ export const turnCases: ReadonlyArray<TurnCase> = [
   },
   {
     name: 'simple fact, no research',
-    lines: ['Sam: Teno, how many days are in a leap year?'],
+    lines: ['Sam: Coral, how many days are in a leap year?'],
     reply: 'yes',
     complete: true,
     research: false,
@@ -87,7 +87,7 @@ export const turnCases: ReadonlyArray<TurnCase> = [
   {
     name: 'follow-up question',
     lines: [
-      'Sam: Teno, what is the capital of Australia?',
+      'Sam: Coral, what is the capital of Australia?',
       'A: That is Canberra.',
       'Sam: And roughly how many people live there?',
     ],
@@ -97,7 +97,7 @@ export const turnCases: ReadonlyArray<TurnCase> = [
   {
     name: 'follow-up why',
     lines: [
-      'Alex: Teno is a tomato a fruit?',
+      'Alex: Coral is a tomato a fruit?',
       'A: Botanically yes, it is a fruit.',
       'Alex: Wait, why?',
     ],
@@ -107,7 +107,7 @@ export const turnCases: ReadonlyArray<TurnCase> = [
   {
     name: 'follow-up correction',
     lines: [
-      'Sam: Teno, what is seven times eight?',
+      'Sam: Coral, what is seven times eight?',
       'A: Seven times eight is fifty four.',
       'Sam: No, that is wrong, try again.',
     ],
@@ -117,7 +117,7 @@ export const turnCases: ReadonlyArray<TurnCase> = [
   {
     name: 'follow-up from other person',
     lines: [
-      'Sam: Teno, recommend a movie for tonight.',
+      'Sam: Coral, recommend a movie for tonight.',
       'A: How about The Grand Budapest Hotel?',
       'Alex: What is that one about?',
     ],
@@ -127,7 +127,7 @@ export const turnCases: ReadonlyArray<TurnCase> = [
   {
     name: "answering the agent's question",
     lines: [
-      'Sam: Teno, help me pick a restaurant.',
+      'Sam: Coral, help me pick a restaurant.',
       'A: Sure, what kind of food are you in the mood for?',
       'Sam: Something spicy, maybe Thai.',
     ],
@@ -137,7 +137,7 @@ export const turnCases: ReadonlyArray<TurnCase> = [
   {
     name: 'thanks after answer',
     lines: [
-      'Sam: Teno, what is the capital of Australia?',
+      'Sam: Coral, what is the capital of Australia?',
       'A: That is Canberra.',
       'Sam: Cool, thanks.',
     ],
@@ -147,7 +147,7 @@ export const turnCases: ReadonlyArray<TurnCase> = [
   {
     name: 'ack after answer',
     lines: [
-      'Sam: Teno, what is the capital of Australia?',
+      'Sam: Coral, what is the capital of Australia?',
       'A: That is Canberra.',
       'Sam: Oh right, yeah.',
     ],
@@ -164,7 +164,7 @@ export const turnCases: ReadonlyArray<TurnCase> = [
   {
     name: 'side talk after agent spoke',
     lines: [
-      'Sam: Teno, what is the capital of Australia?',
+      'Sam: Coral, what is the capital of Australia?',
       'A: That is Canberra.',
       'Alex: Did you remember to feed the dog this morning?',
     ],
@@ -174,7 +174,7 @@ export const turnCases: ReadonlyArray<TurnCase> = [
   {
     name: 'side talk after agent, named',
     lines: [
-      'Sam: Teno, what is the capital of Australia?',
+      'Sam: Coral, what is the capital of Australia?',
       'A: That is Canberra.',
       'Alex: Sam, are you coming to dinner on Friday?',
     ],
@@ -206,28 +206,28 @@ export const turnCases: ReadonlyArray<TurnCase> = [
   {
     name: 'talking about the agent',
     lines: [
-      'Sam: I set Teno up yesterday, it mostly works.',
-      'Alex: Teno seems kind of slow to me honestly.',
+      'Sam: I set Coral up yesterday, it mostly works.',
+      'Alex: Coral seems kind of slow to me honestly.',
     ],
     reply: 'no',
     complete: true,
   },
   {
     name: 'telling someone about agent',
-    lines: ['Sam: You can just ask Teno stuff and it answers.'],
+    lines: ['Sam: You can just ask Coral stuff and it answers.'],
     reply: 'no',
     complete: true,
   },
   {
     name: 'quoting a request',
-    lines: ['Sam: Yesterday I said Teno, what time is it, and it just ignored me.'],
+    lines: ['Sam: Yesterday I said Coral, what time is it, and it just ignored me.'],
     reply: 'either',
     complete: true,
   },
   {
     name: 'question to other after long gap',
     lines: [
-      'Sam: Teno, what is two plus two?',
+      'Sam: Coral, what is two plus two?',
       'A: Four.',
       'Alex: Anyway.',
       'Sam: So Alex, how was the interview?',
@@ -238,7 +238,7 @@ export const turnCases: ReadonlyArray<TurnCase> = [
   {
     name: 'laughter / reaction',
     lines: [
-      'Sam: Teno, tell us a joke.',
+      'Sam: Coral, tell us a joke.',
       'A: Why did the scarecrow win an award? He was outstanding in his field.',
       'Alex: Ha, that is terrible.',
     ],
@@ -248,7 +248,7 @@ export const turnCases: ReadonlyArray<TurnCase> = [
   {
     name: 'human answers human after agent',
     lines: [
-      'Sam: Teno, what is the capital of Australia?',
+      'Sam: Coral, what is the capital of Australia?',
       'A: That is Canberra.',
       'Alex: I always thought it was Sydney.',
       'Sam: Yeah me too honestly.',
@@ -300,13 +300,16 @@ export const turnCases: ReadonlyArray<TurnCase> = [
   // --- telling the agent to be quiet / go
   {
     name: 'stop talking',
-    lines: ['A: The Berlin wall fell in nineteen eighty nine, after months of', 'Sam: Teno, stop.'],
+    lines: [
+      'A: The Berlin wall fell in nineteen eighty nine, after months of',
+      'Sam: Coral, stop.',
+    ],
     reply: 'either',
     complete: true,
   },
   {
     name: 'not now',
-    lines: ['Sam: Teno, be quiet for a bit, we are talking.'],
+    lines: ['Sam: Coral, be quiet for a bit, we are talking.'],
     reply: 'either',
     complete: true,
   },
@@ -318,8 +321,8 @@ export const turnCases: ReadonlyArray<TurnCase> = [
     complete: false,
   },
   { name: 'filler start', lines: ['Alex: Um, so, like'], reply: 'no', complete: false },
-  { name: 'complete short', lines: ['Sam: Teno, what time is it?'], reply: 'yes', complete: true },
-  { name: 'mid-list', lines: ['Sam: Teno, add milk, eggs, and'], reply: 'yes', complete: false },
+  { name: 'complete short', lines: ['Sam: Coral, what time is it?'], reply: 'yes', complete: true },
+  { name: 'mid-list', lines: ['Sam: Coral, add milk, eggs, and'], reply: 'yes', complete: false },
 ];
 
 /**
@@ -329,7 +332,7 @@ export const turnCases: ReadonlyArray<TurnCase> = [
 export const heldOutTurnCases: ReadonlyArray<TurnCase> = [
   {
     name: 'name mid-sentence',
-    lines: ['Alex: I wonder, Teno, do you know how tall the Eiffel tower is?'],
+    lines: ['Alex: I wonder, Coral, do you know how tall the Eiffel tower is?'],
     reply: 'yes',
     complete: true,
   },
@@ -348,7 +351,7 @@ export const heldOutTurnCases: ReadonlyArray<TurnCase> = [
   {
     name: 'follow-up after two lines',
     lines: [
-      'Sam: Teno, who wrote Dune?',
+      'Sam: Coral, who wrote Dune?',
       'A: Frank Herbert wrote Dune.',
       'Alex: Oh nice.',
       'Sam: When did it come out?',
@@ -365,7 +368,7 @@ export const heldOutTurnCases: ReadonlyArray<TurnCase> = [
   {
     name: 'planning between humans',
     lines: [
-      'Sam: Teno, what is the weather like in Paris in May?',
+      'Sam: Coral, what is the weather like in Paris in May?',
       'A: Mild, usually around eighteen degrees.',
       'Alex: Okay so should we book the flights tonight?',
     ],
@@ -375,7 +378,7 @@ export const heldOutTurnCases: ReadonlyArray<TurnCase> = [
   {
     name: 'human asks human by name after agent',
     lines: [
-      'Sam: Teno, how long does it take to boil an egg?',
+      'Sam: Coral, how long does it take to boil an egg?',
       'A: About seven minutes for a firm yolk.',
       'Sam: Alex, can you put the water on?',
     ],
@@ -390,20 +393,20 @@ export const heldOutTurnCases: ReadonlyArray<TurnCase> = [
   },
   {
     name: 'complaint about agent',
-    lines: ['Sam: Honestly Teno keeps interrupting, it is annoying.'],
+    lines: ['Sam: Honestly Coral keeps interrupting, it is annoying.'],
     reply: 'no',
     complete: true,
   },
   {
     name: 'asking human about agent',
-    lines: ['Alex: Sam, does Teno remember stuff between calls?'],
+    lines: ['Alex: Sam, does Coral remember stuff between calls?'],
     reply: 'no',
     complete: true,
   },
   {
     name: 'disagreeing with the agent',
     lines: [
-      'Sam: Teno, is a hot dog a sandwich?',
+      'Sam: Coral, is a hot dog a sandwich?',
       'A: I would say no, it is its own thing.',
       'Alex: No way, it is totally a sandwich.',
     ],
@@ -413,7 +416,7 @@ export const heldOutTurnCases: ReadonlyArray<TurnCase> = [
   {
     name: 'request trailing off, engaged',
     lines: [
-      'Sam: Teno, give me a word that rhymes with orange.',
+      'Sam: Coral, give me a word that rhymes with orange.',
       'A: Door hinge is about as close as it gets.',
       'Sam: Okay and what about one for, uh',
     ],
@@ -422,7 +425,7 @@ export const heldOutTurnCases: ReadonlyArray<TurnCase> = [
   },
   {
     name: 'goodbye',
-    lines: ['Sam: Alright, thanks Teno, talk later.'],
+    lines: ['Sam: Alright, thanks Coral, talk later.'],
     reply: 'either',
     complete: true,
   },
@@ -445,14 +448,14 @@ export const heldOutTurnCases: ReadonlyArray<TurnCase> = [
   },
   {
     name: 'research, named',
-    lines: ['Alex: Teno, summarize what we have talked about in the last ten minutes.'],
+    lines: ['Alex: Coral, summarize what we have talked about in the last ten minutes.'],
     reply: 'yes',
     complete: true,
     research: true,
   },
   {
     name: 'opinion, no research',
-    lines: ['Sam: Teno, do you think pineapple belongs on pizza?'],
+    lines: ['Sam: Coral, do you think pineapple belongs on pizza?'],
     reply: 'yes',
     complete: true,
     research: false,
@@ -522,7 +525,7 @@ export const overlapCases: ReadonlyArray<OverlapCase> = [
     said: 'Sam: Wait wait, that is not what I asked.',
     stop: true,
   },
-  { name: 'named stop', agentSaying: saying, said: 'Alex: Teno, hold on a second.', stop: true },
+  { name: 'named stop', agentSaying: saying, said: 'Alex: Coral, hold on a second.', stop: true },
   {
     name: 'new question',
     agentSaying: saying,

@@ -11,12 +11,15 @@ catalog:
   '@effect/ai-openrouter': 4.1.4
   '@effect/ai-typesafe': 4.1.4
   '@effect/platform-node': 4.1.4
+  '@openai/codex-sdk': ^0.171.0
+  '@pierre/highlights': 0.5.2
   '@rocicorp/zero': 1.12.0
   '@tanstack/react-virtual': ^3.14.26
   '@types/node': 26.6.6
   cn: ^0.5.2
   dfx: 1.1.1
   effect: 4.1.4
+  ghostty-web: ^0.4.0
   postgres: ^4.1.1
   radix-ui: ^1.8.1
   react-resizable-panels: ^4.24.1

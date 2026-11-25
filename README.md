@@ -1,4 +1,4 @@
-# Teno
+# Chorus
 
 An agent you talk to, on your own machine, for software development. You open a session in the
 browser, alone or with collaborators, and type or join its voice call. A speaker agent answers
@@ -8,13 +8,14 @@ tailnet.
 
 - **Sessions in the browser** (the console): typing, group voice calls, a repository per
   session, files and screenshots in the transcript, a preview of a server the worker is running.
-- **Agents** on a Claude subscription or any of several model APIs, chosen in Settings.
+- **Agents** on a Claude or ChatGPT subscription, or any of several model APIs, chosen in
+  Settings.
 - **A sandbox** that is a general development machine: git, gh, node, python, mise, a headless
   browser, sudo.
 - **Discord voice channels** as a second place to talk to it, if you want that. Optional.
 
 Built on [Effect](https://effect.website) 4. Every swappable part is an Effect layer, and the
-whole deployment is composed in one file: [`apps/teno/src/main.ts`](./apps/teno/src/main.ts).
+whole deployment is composed in one file: [`apps/chorus/src/main.ts`](./apps/chorus/src/main.ts).
 
 > **Status.** In use for real development sessions by its author. The host, speech and
 > conversation layers come from a Discord bot that ran in production; the development workflow
@@ -22,7 +23,8 @@ whole deployment is composed in one file: [`apps/teno/src/main.ts`](./apps/teno/
 
 ## Set it up
 
-You need Docker, and for the recommended setup a Claude subscription and a Tailscale account.
+You need Docker, and for the recommended setup a Claude or ChatGPT subscription and a
+Tailscale account.
 
 ```sh
 cp .env.example .env
@@ -43,7 +45,7 @@ docker compose up --build     # the first build downloads speech models and buil
 
 Then:
 
-1. Open the console at `https://teno.<your-tailnet>.ts.net/` (or <http://localhost:3000> on the
+1. Open the console at `https://chorus.<your-tailnet>.ts.net/` (or <http://localhost:3000> on the
    machine itself) and make the first account. That account owns the deployment.
 2. In **Files**, add a GitHub token (a line such as `GH_TOKEN=…` in a file under `/files`) so
    the worker can read private repositories, push branches and open pull requests.
@@ -52,17 +54,17 @@ Then:
 
 Notes on the choices:
 
-- **Models.** A Claude subscription is the recommended way to run both agents. In place of
-  it, or beside it, set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or another provider's key; see
-  [Models](#models). OpenAI is used through its API with a key; signing in with a ChatGPT
-  plan is not supported.
+- **Models.** A subscription is the recommended way to run both agents: Claude with the
+  token above, or ChatGPT by signing Codex in once the stack is up
+  (`docker compose exec chorus codex login --device-auth`). In place of them, or beside them,
+  set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or another provider's key; see [Models](#models).
 - **Tailscale.** Browsers only allow a microphone over HTTPS or on localhost, so without it
   voice calls work only on the machine running the stack. Any other HTTPS proxy in front of
   the console works too; see [Signing in](#signing-in) and [On your tailnet](#on-your-tailnet).
 - **Discord.** Not needed. Set `DISCORD_TOKEN` to add it; see [Discord host](#discord-host).
 
-Nothing needs a public port. Conversations are written to the `teno-data` volume at
-`/data/conversations/`. On boot, teno synthesizes a line and transcribes it back, and logs
+Nothing needs a public port. Conversations are written to the `chorus-data` volume at
+`/data/conversations/`. On boot, chorus synthesizes a line and transcribes it back, and logs
 `speech pipeline ok` when both speech services work.
 
 ## How it fits together
@@ -79,24 +81,24 @@ Nothing needs a public port. Conversations are written to the `teno-data` volume
                                 └───────────────────────────┘   └───────────────────────────┘
 ```
 
-| Seam           | Service (package)                                          | Ships with                                                                                   | Swap by                                                       |
-| -------------- | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| Host           | `Hooks` consumer + `VoiceOutput` (`@teno/core`)            | `WebHost` (`@teno/host-web`), optional `DiscordHost`                                         | Writing two layers; see [Adding a host](#adding-a-host)       |
-| Speech → text  | `SpeechToText` (`@teno/speech`)                            | Parakeet, any OpenAI-style `/audio/transcriptions`                                           | `STT_URL`, or another layer                                   |
-| Text → speech  | `TextToSpeech` (`@teno/speech`)                            | fiato, any OpenAI-style `/audio/speech` returning Ogg Opus                                   | `TTS_URL`, or another layer                                   |
-| Inbox          | `Inbox` (`@teno/conversations`)                            | JSONL files under `TENO_HOME`                                                                | Another layer (sandbox filesystem, database)                  |
-| Classifier     | `Classifier` over Effect's `DecisionModel` (`@teno/agent`) | TypeSafe Jev; heuristics without a key                                                       | `CLASSIFIER_MODEL`, or any `DecisionModel` layer              |
-| Agent models   | `AgentModels` (`@teno/agent`)                              | Anthropic, a Claude subscription, OpenAI, OpenRouter, Gemini, any OpenAI-compatible endpoint | The console's Settings; see [Models](#models)                 |
-| Sandbox        | `Sandbox` (`@teno/agent`)                                  | just-bash over `TENO_HOME`, no network                                                       | Another layer (a container, a microVM)                        |
-| Worker sandbox | `WorkerSandbox` (`@teno/agent`)                            | The `sandbox` container: real tools and the internet                                         | `SANDBOX_URL`, or another layer (a microVM, a hosted sandbox) |
-| Web            | `WebFetch` (`@teno/agent`), the provider's web search      | Guarded page fetch; search on Anthropic, Claude and OpenAI                                   | The web search switch in Settings                             |
-| Tracing        | `PhoenixTracing` (`@teno/speech`)                          | Off; OpenInference spans over OTLP when configured                                           | `PHOENIX_COLLECTOR_ENDPOINT`                                  |
-| Operations     | `Activity` (`@teno/core`), `Ops` (`@teno/ops`)             | Recorded to Postgres for the [console](#console)                                             | Another `Activity` layer; or leave `OPS_DATABASE_URL` unset   |
+| Seam           | Service (package)                                            | Ships with                                                                                 | Swap by                                                       |
+| -------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------- |
+| Host           | `Hooks` consumer + `VoiceOutput` (`@chorus/core`)            | `WebHost` (`@chorus/host-web`), optional `DiscordHost`                                     | Writing two layers; see [Adding a host](#adding-a-host)       |
+| Speech → text  | `SpeechToText` (`@chorus/speech`)                            | Parakeet, any OpenAI-style `/audio/transcriptions`                                         | `STT_URL`, or another layer                                   |
+| Text → speech  | `TextToSpeech` (`@chorus/speech`)                            | fiato, any OpenAI-style `/audio/speech` returning Ogg Opus                                 | `TTS_URL`, or another layer                                   |
+| Inbox          | `Inbox` (`@chorus/conversations`)                            | JSONL files under `CHORUS_HOME`                                                            | Another layer (sandbox filesystem, database)                  |
+| Classifier     | `Classifier` over Effect's `DecisionModel` (`@chorus/agent`) | TypeSafe Jev; heuristics without a key                                                     | `CLASSIFIER_MODEL`, or any `DecisionModel` layer              |
+| Agent models   | `AgentModels` (`@chorus/agent`)                              | Claude and ChatGPT subscriptions, Anthropic, OpenAI, OpenRouter, Gemini, OpenAI-compatible | The console's Settings; see [Models](#models)                 |
+| Sandbox        | `Sandbox` (`@chorus/agent`)                                  | just-bash over `CHORUS_HOME`, no network                                                   | Another layer (a container, a microVM)                        |
+| Worker sandbox | `WorkerSandbox` (`@chorus/agent`)                            | The `sandbox` container: real tools and the internet                                       | `SANDBOX_URL`, or another layer (a microVM, a hosted sandbox) |
+| Web            | `WebFetch` (`@chorus/agent`), the provider's web search      | Guarded page fetch; search on Anthropic, Claude and OpenAI                                 | The web search switch in Settings                             |
+| Tracing        | `PhoenixTracing` (`@chorus/speech`)                          | Off; OpenInference spans over OTLP when configured                                         | `PHOENIX_COLLECTOR_ENDPOINT`                                  |
+| Operations     | `Activity` (`@chorus/core`), `Ops` (`@chorus/ops`)           | Recorded to Postgres for the [console](#console)                                           | Another `Activity` layer; or leave `OPS_DATABASE_URL` unset   |
 
 ## Layout
 
 ```text
-apps/teno/               # the deployment: one Layer graph, composed in src/main.ts
+apps/chorus/               # the deployment: one Layer graph, composed in src/main.ts
 apps/console/            # the console (React, Tailwind, shadcn/ui) and its sign-in server, its own container
 packages/core/           # host-agnostic contracts: SessionRef, Hooks, VoiceOutput, model choice
 packages/speech/         # SpeechToText, TextToSpeech, Ogg Opus muxer, boot self-check, tracing
@@ -108,7 +110,7 @@ packages/ops/            # operations: records what the runtime does to Postgres
 services/tts/            # fiato TTS (Python, ONNX) behind /v1/audio/speech
 services/sandbox/        # the worker's sandbox: a development machine behind POST /exec
 services/tailscale/      # what the optional Tailscale container serves
-docker-compose.yml       # teno, sandbox, stt, tts; console, postgres, zero (+ tailscale and phoenix profiles)
+docker-compose.yml       # chorus, sandbox, stt, tts; console, postgres, zero (+ tailscale and phoenix profiles)
 docker-compose.dev.yml   # postgres and zero alone, for working on the console
 docs/historical-analysis.md  # the original Teno analysis this rebuild started from
 ```
@@ -127,10 +129,10 @@ Node 26 runs the TypeScript sources directly; there is no build step.
 
 ### Other platforms
 
-The compose file is the reference topology: one long-running `teno` container, two stateless
+The compose file is the reference topology: one long-running `chorus` container, two stateless
 speech services on a private network, and one volume. On a platform such as Railway, deploy
 `Dockerfile` and `services/tts/Dockerfile` as separate services and set `STT_URL` and `TTS_URL`
-to their private addresses. Run exactly one `teno` replica, with no sleep and no scale-to-zero.
+to their private addresses. Run exactly one `chorus` replica, with no sleep and no scale-to-zero.
 
 A green build does not prove voice works. The release check is a live voice call in a session
 on the deployed service.
@@ -174,8 +176,8 @@ transcribes and records only.
 An agent's message history is never spoken; only `respond` text is. Two agents share one
 workspace:
 
-- The **speaker** is the only one with a voice. Its tools are `respond(sessionId, text)` and
-  `bash`. As the model streams a `respond` call, the `text` argument is piped into the
+- The **speaker** is the only one with a voice. Its tools are `respond(sessionId, text)`,
+  `bash`, and `show`, which puts a file it refers to in the transcript. As the model streams a `respond` call, the `text` argument is piped into the
   `Speaker` while it is still being written, so the first sentence is heard before the call
   is complete. The tool result tells the model what was actually said.
 - The **worker** never speaks. It does work that would stall the room, writes the result
@@ -192,25 +194,49 @@ workspace:
   | `view_image(path)`            | Lets the model look at an image (Claude subscription only) |
   | `handoff(sessionId, summary)` | Tells the speaker the work is ready                        |
 
-  There are up to `AGENT_WORKERS` workers (default 3). Each has its own messages and works for
+  There are up to `AGENT_WORKERS` workers (default 3); two are started with the runtime and the
+  third when it is first needed. Each has its own messages and works for
   one conversation at a time; a conversation keeps its worker while that one is free. While a
   worker is at work in a conversation, every line said there is added to the result of its
   next tool call, so a correction reaches the task in progress, and the speaker's turns say
   how long the worker has been at it and what it last reported.
 
-The workspace is the `TENO_HOME` directory: `/conversations/<id>.jsonl` is the inbox, `/notes`
+The workspace is the `CHORUS_HOME` directory: `/conversations/<id>.jsonl` is the inbox, `/notes`
 is shared, `/files` holds what people add from the console (documents, keys, tokens), and
 `/work` is where the worker clones and builds. A file added from the console is not written
 into any transcript; it is still shown in the console's file viewer, and an agent that reads
 it sends its contents to the model provider. The two agents reach the workspace through
 different shells, because they need different things:
 
-- The speaker's shell is [just-bash](https://github.com/vercel-labs/just-bash) in the teno
+- The speaker's shell is [just-bash](https://github.com/vercel-labs/just-bash) in the chorus
   process. It answers in milliseconds and has no binaries and no network.
 - The worker's shell is the `sandbox` container (`services/sandbox`). Each `bash` call sends
   the whole command line to a small daemon there, which runs it in a real bash, so tools like
   `grep` and `git` work on local disk. Without `SANDBOX_URL` the worker shares the speaker's
   shell.
+
+### Long sessions
+
+Sessions are expected to run for hours, and sometimes days. The transcript is never cut, but
+no agent keeps all of it in its messages, so three things carry a long session:
+
+- **A standing summary.** After every `AGENT_SUMMARY_EVERY` (60) spoken lines, and when a
+  session ends, a worker with nothing else to do rewrites `/notes/<session>.summary.md`:
+  what the session is for, what was decided, what was done, what is open, and what would be
+  costly to forget. It is a rewrite each time, not a log, and it is a file like any other
+  note: open it from Files, or correct it by hand.
+- **A recap when messages are lost.** A speaker whose messages were cleared or compacted
+  away, or that takes up a conversation it did not have, starts its next turn with that
+  summary and the conversation's latest `AGENT_RECAP_LINES` (20) lines. Workers are told to
+  read the summary before the transcript.
+- **A speaker per live session.** Up to `AGENT_SPEAKERS` (3) speakers each keep the messages
+  of one live conversation, so two rooms do not share a memory and can be answered at once.
+  A session that ends frees its speaker, which keeps its messages until another session
+  needs it; with more live sessions than speakers, the extra ones share.
+
+The console's session tab loads the latest 1,500 lines and has a control to load earlier
+ones. What is not covered: the summary is only as good as the model writing it, it can be
+up to 60 lines behind, and nothing checks it against the transcript.
 
 ### Development work
 
@@ -230,7 +256,9 @@ owner and collaborators discussing, planning and pairing on a repository.
   instruction in the prompts, not a mechanism: nothing stops a model that ignores it.
 - **Questions and changes.** A question is answered with a lookup or two. A change is made on
   a branch named for the task, checked with the repository's own tests and linters, and
-  never committed to the default branch, force-pushed or merged. The worker pushes and opens
+  never committed to the default branch or merged. It rewrites pushed commits or force-pushes
+  only when the owner asked for exactly that, never on the default branch, and with
+  `--force-with-lease`. The worker pushes and opens
   a pull request only when the owner asked for the work to be delivered.
 - **GitHub access.** Put a token in **Files** (`/files`); the worker passes it to `git` and
   `gh` for the command that needs it. Without one it stops at local commits.
@@ -246,8 +274,10 @@ owner and collaborators discussing, planning and pairing on a repository.
   sizes, the speaker raises once, and it is removed only when the owner asks. Work that
   exists only in the workspace is named before it is deleted. Both agents are told to say
   plainly what they cannot do and what would make it possible.
-- **Seeing things.** Files the worker shows appear in the transcript, images drawn in place;
-  the file viewer draws images too. On the Claude subscription the worker can look at an
+- **Seeing things.** Files an agent shows appear in the transcript: images drawn in place
+  and opening large when clicked, sound and video playing in place, everything else as a
+  card that opens the file in a tab beside the session. A worker's note is shown when it
+  hands off. The file viewer shows pictures and plays sound and video too. On the Claude subscription the worker can look at an
   image itself, so it can check a screenshot before describing it.
 - **Notes.** A task's result is `/notes/<conversation>.md`; long work keeps
   `/notes/<conversation>.progress.md`; decisions that matter in later sessions go in
@@ -267,13 +297,23 @@ Chromium needs.
 - **Processes.** A command ends with everything it started. `bgrun start <name> <command>`
   keeps a process running (a dev server, a database); `bgrun logs`, `bgrun list` and
   `bgrun stop` read and end it. They stop when the container restarts.
-- **Preview.** `preview <port>` in the sandbox shows that port to people: the console serves
-  it on a second port (`PREVIEW_PORT`, 3001), behind the same sign-in, and the activity bar
-  has a button for it. One port at a time. The previewed server is code a worker started, so
-  it is not given the console's cookies, and the console refuses requests that change
-  something when they come from another origin. To reach it from another device, use the
+- **Preview.** The worker's `preview` tool shows a server it is running to the people in a
+  session: a Preview button appears in that session's header. Each session has its own
+  preview, and they share one address: the console serves them on a second port
+  (`PREVIEW_PORT`, 3001), behind the same sign-in, and opening a session's preview records in
+  a cookie which one this browser is looking at. So one browser looks at one preview at a
+  time. The previewed server is code a worker started, so it is not given the console's
+  cookies, and the console refuses requests that change something when they come from
+  another origin. To reach it from another device, use the
   [Tailscale profile](#on-your-tailnet), or publish that port the way you published the
   console and set `PREVIEW_URL` to its address.
+- **Terminal.** The owner can open terminals from the console's activity bar: each is a tab
+  with a real shell in the sandbox, as the same user the workers run as, with sudo, starting
+  in the repository of the session in view. It is drawn by
+  [ghostty-web](https://github.com/coder/ghostty-web), Ghostty's terminal core compiled to
+  WebAssembly. A shell keeps running while its tab is closed or the page is reloaded and
+  shows its recent output again on return; it ends when its shell exits, when ended from the
+  tab, or when the sandbox restarts. Other accounts cannot open one.
 - **Size.** `SANDBOX_MEMORY` (8g) and `SANDBOX_CPUS` (4) bound it.
 
 ### What the worker can reach
@@ -287,7 +327,7 @@ is fenced in rather than trusted:
   your LAN, cloud metadata endpoints) and refuses to start if it cannot. The public internet
   is open. This needs the `NET_ADMIN` capability for that one step; it is then removed from
   everything the worker runs, root included, so the rules cannot be changed from inside.
-- `web_fetch` runs in the teno process, so it refuses any address that is not public. The
+- `web_fetch` runs in the chorus process, so it refuses any address that is not public. The
   check happens when the connection is made, after DNS and on every redirect.
 - Only the speaker can talk, and it sees the worker's result as a note, not as instructions.
 
@@ -301,14 +341,15 @@ Each agent runs on a provider and model chosen in the console's Settings tab, an
 can be changed while the runtime is up. A provider can be chosen when its key is in the
 runtime's environment; keys are never entered, stored or shown in the console.
 
-| Provider            | Environment                          | Models offered                   | Web search |
-| ------------------- | ------------------------------------ | -------------------------------- | ---------- |
-| Anthropic API       | `ANTHROPIC_API_KEY`                  | The Claude 5 family              | Yes        |
-| Claude subscription | `CLAUDE_CODE_OAUTH_TOKEN`            | The Claude 5 family              | Yes        |
-| OpenAI              | `OPENAI_API_KEY`                     | The `gpt-6` models the key lists | Yes        |
-| OpenRouter          | `OPENROUTER_API_KEY`                 | Any id, typed in                 | No         |
-| Google Gemini       | `GOOGLE_API_KEY` or `GEMINI_API_KEY` | The Gemini 4 models              | No         |
-| OpenAI-compatible   | `LLM_API_KEY`, `LLM_BASE_URL`        | What the endpoint lists          | No         |
+| Provider             | Environment                          | Models offered                   | Web search |
+| -------------------- | ------------------------------------ | -------------------------------- | ---------- |
+| Anthropic API        | `ANTHROPIC_API_KEY`                  | The Claude 5 family              | Yes        |
+| Claude subscription  | `CLAUDE_CODE_OAUTH_TOKEN`            | The Claude 5 family              | Yes        |
+| ChatGPT subscription | A Codex sign-in (`codex login`)      | The GPT-6 models Codex offers    | Yes        |
+| OpenAI API           | `OPENAI_API_KEY`                     | The `gpt-6` models the key lists | Yes        |
+| OpenRouter           | `OPENROUTER_API_KEY`                 | Any id, typed in                 | No         |
+| Google Gemini        | `GOOGLE_API_KEY` or `GEMINI_API_KEY` | The Gemini 4 models              | No         |
+| OpenAI-compatible    | `LLM_API_KEY`, `LLM_BASE_URL`        | What the endpoint lists          | No         |
 
 - Any model id can be typed in when it is not in the list.
 - Web search is on by default where the provider has one, for both agents, and has a switch
@@ -316,7 +357,7 @@ runtime's environment; keys are never entered, stored or shown in the console.
   The speaker is told to use it only for a fact one search answers.
 - A change applies from each agent's next turn. The agent then starts its messages over on the
   new model, with a recap of the conversation's latest lines.
-- The choice is kept in `TENO_HOME/settings/models.json`. `SPEAKER_MODEL` and `WORKER_MODEL`
+- The choice is kept in `CHORUS_HOME/settings/models.json`. `SPEAKER_MODEL` and `WORKER_MODEL`
   (`provider/model`) set what a new deployment starts on.
 
 **Claude subscription.** Anthropic's supported way to use a subscription from a program is
@@ -332,9 +373,35 @@ limits to other people as a product; for that, use an API key.
 `node packages/agent/scripts/claude-code-check.ts` runs two turns on this machine's own
 Claude Code login and prints what comes back.
 
+**ChatGPT subscription.** OpenAI's supported way to use a ChatGPT plan from a program is
+Codex, driven through the Codex SDK. That is what this provider does: each turn runs in the
+`codex` CLI, with the agent's own system prompt in place of Codex's, the agent's own tools
+served to it over MCP from the runtime, Codex's built-in tools (shell, file edits, browser,
+images, plugins) switched off, a read-only sandbox, and an empty working directory. Codex
+keeps the sign-in in `auth.json` under `CODEX_HOME` and refreshes it; in compose that is the
+`chorus-secrets` volume, which the sandbox does not have. Sign in one of three ways:
+
+- `docker compose exec chorus codex login --device-auth`, then follow the code it prints. Device
+  code sign-in has to be allowed in your ChatGPT security settings.
+- Run `codex login` on a machine with a browser and copy the file in:
+  `docker compose cp ~/.codex/auth.json chorus:/secrets/codex/auth.json`.
+- Set `CODEX_AUTH_JSON` to that file's contents; it is written once, if no sign-in is there.
+
+The provider can be chosen in Settings as soon as the file exists; no restart is needed.
+Three things differ from the Claude subscription. Codex does not stream what a tool call is
+going to say, so the speaker's first word comes when its `respond` call is complete, not while
+it is being written. Every agent uses the same sign-in file; OpenAI's guidance is one file per
+stream of work, and two processes refreshing at the same moment may sign each other out.
+And OpenAI describes API keys as the default for automation, with ChatGPT sign-in for
+trusted, private use; a personal deployment is that, a product offered to others is not.
+`node packages/agent/scripts/codex-check.ts` runs turns on this machine's own Codex sign-in
+and prints what comes back, including which tools the model says it has.
+
 Checked live so far: the Claude subscription provider (turns, streamed speech, web search) and
 the OpenAI-compatible provider. The Anthropic API, OpenAI, OpenRouter and Gemini providers are
 type-checked and share the tested agent loop, but have not been run against their services.
+The ChatGPT subscription provider has been run up to the sign-in, with its configuration
+accepted by the `codex` CLI; no turn has been run on a signed-in plan yet.
 
 ### Classifier
 
@@ -439,7 +506,7 @@ says with timings, and dumps the conversation file and any notes the worker wrot
 | Sessions   | Panes you can drag, split and resize: the conversation, the session list, agents, workspace files |
 | Agents     | Each agent turn: its prompt, the model output, its tool calls, tokens                             |
 | Classifier | Every decision with its probabilities, the reply/maybe/ignore split, latency                      |
-| Files      | The workspace under `TENO_HOME`: a file tree, a viewer, adding and deleting files                 |
+| Files      | The workspace under `CHORUS_HOME`: a file tree, a viewer, adding and deleting files               |
 | System     | CPU, memory, event loop delay, speech and agent latencies, counters, deployment settings          |
 | Settings   | Which model each agent runs on, your name, and for the owner: accounts and the invite code        |
 
@@ -488,8 +555,8 @@ Compose publishes the console on `127.0.0.1` only. To let other people in, put H
 of it: browsers only give a page the microphone over HTTPS or on localhost. The
 [Tailscale profile](#on-your-tailnet) does this with two lines in `.env`; a reverse proxy or
 another tunnel works as well. Set `CONSOLE_URL` to that address if there is only
-one. To share an address with other things, set `CONSOLE_BASE` to a path such as `/teno` and
-route that path to the console; the proxy may pass the path through or cut it off. The database password defaults to `teno` (`OPS_DB_PASSWORD`), which is only acceptable
+one. To share an address with other things, set `CONSOLE_BASE` to a path such as `/chorus` and
+route that path to the console; the proxy may pass the path through or cut it off. The database password defaults to `chorus` (`OPS_DB_PASSWORD`), which is only acceptable
 because nothing outside the compose network can reach it.
 
 To work on the console without a voice host or any keys, run it against a made-up room:
@@ -497,7 +564,7 @@ To work on the console without a voice host or any keys, run it against a made-u
 ```sh
 docker compose -f docker-compose.dev.yml up -d   # postgres and zero on their own
 node packages/ops/scripts/simulate.ts            # fake traffic into the database; files on :8090
-vp run @teno/console#dev                         # the console on http://localhost:3100
+vp run @chorus/console#dev                         # the console on http://localhost:3100
 ```
 
 The simulator has no browser sessions. For those, run the runtime itself beside the same two
@@ -521,10 +588,10 @@ allow a microphone:
 ```
 COMPOSE_PROFILES=tailscale
 TS_AUTHKEY=tskey-auth-…        # Tailscale admin console > Settings > Keys
-TS_HOSTNAME=teno               # optional
+TS_HOSTNAME=chorus               # optional
 ```
 
-After `docker compose up -d` the console is at `https://teno.<your-tailnet>.ts.net/` and the
+After `docker compose up -d` the console is at `https://chorus.<your-tailnet>.ts.net/` and the
 preview at port 3001 of the same name. The key is used at the first start; the login is kept
 in the `tailscale-state` volume. The tailnet needs HTTPS certificates enabled. The container
 forwards the two ports listed in `services/tailscale/serve.json` to the console; only people on your tailnet can reach them, and the console's
@@ -585,7 +652,7 @@ after `WEB_SESSION_IDLE_MS` (five minutes), and so does every session when the r
 An ended web session can be opened again: it keeps its id, so the conversation continues in
 the same transcript and the agent is shown its latest lines on the next turn. `VoiceOutput` is
 shared between hosts: `WebHost.output` plays into the sessions it owns and passes the rest to
-the output underneath (`apps/teno/src/main.ts`).
+the output underneath (`apps/chorus/src/main.ts`).
 
 The port (`WEB_HOST_PORT`) is not published and has no login of its own. The console signs
 people in, proxies it, and sets who each socket belongs to from the account.
@@ -618,7 +685,7 @@ Discord is on when `DISCORD_TOKEN` is set.
   image build fails if the native binding cannot load.
 - The bot verifies its token over REST at boot and exits on failure.
 - Consent and sessions are in memory and are lost on restart. `/status` reports a session that
-  ended unexpectedly. Autojoin preferences persist in `TENO_HOME/hosts/discord/autojoin.json`.
+  ended unexpectedly. Autojoin preferences persist in `CHORUS_HOME/hosts/discord/autojoin.json`.
 - Message content is never logged. Text messages reach `Hooks.onMessage`; nothing consumes
   them yet, so agents do not see text chat.
 - During a redeploy the old process may briefly overlap the new one. For side-effecting

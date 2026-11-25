@@ -11,7 +11,7 @@ export class SpeechToText extends Context.Service<
       mime: 'audio/ogg',
     ) => Effect.Effect<string, UpstreamError>;
   }
->()('@teno/speech/SpeechToText') {
+>()('@chorus/speech/SpeechToText') {
   static readonly openAiCompatible = Layer.effect(
     SpeechToText,
     Effect.gen(function* () {

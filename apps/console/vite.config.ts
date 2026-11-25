@@ -9,16 +9,18 @@ import { defineConfig, type Plugin } from 'vite-plus';
  * first: `docker compose -f docker-compose.dev.yml up -d`, then a runtime or the simulator.
  */
 const gatewayPlugin = (): Plugin => ({
-  name: 'teno-gateway',
+  name: 'chorus-gateway',
   async configureServer(server) {
     const { makeGateway } = (await server.ssrLoadModule(
       '/server/gateway.ts',
     )) as typeof import('./server/gateway.ts');
     const gateway = await makeGateway({
-      databaseUrl: process.env.AUTH_DATABASE_URL ?? 'postgres://postgres:teno@127.0.0.1:5433/teno',
+      databaseUrl:
+        process.env.AUTH_DATABASE_URL ?? 'postgres://postgres:chorus@127.0.0.1:5433/chorus',
       ops: new URL(process.env.OPS_URL ?? 'http://127.0.0.1:8090'),
       zero: new URL(process.env.ZERO_URL ?? 'http://127.0.0.1:4848'),
       web: new URL(process.env.WEB_HOST_URL ?? 'http://127.0.0.1:8091'),
+      sandbox: process.env.SANDBOX_URL ? new URL(process.env.SANDBOX_URL) : undefined,
     });
     server.middlewares.use((req, res, next) => {
       gateway.request(req, res).then((handled) => handled || next(), next);

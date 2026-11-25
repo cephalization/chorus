@@ -7,7 +7,7 @@ import {
   VoiceOutputError,
   type RoomContext,
   type SessionRef,
-} from '@teno/core';
+} from '@chorus/core';
 import { Cause, Config, Context, Effect, Exit, Layer, Option, Queue, Scope, Stream } from 'effect';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { oggOpusDurationMs } from './ogg.ts';
@@ -114,7 +114,7 @@ const broadcast = (room: Room, message: ServerMessage) => {
 
 /** The live web sessions, shared by the output (which plays into them) and the server. */
 export class WebRooms extends Context.Service<WebRooms, Map<string, Room>>()(
-  '@teno/host-web/WebRooms',
+  '@chorus/host-web/WebRooms',
 ) {}
 
 /**

@@ -38,14 +38,14 @@ const program = Effect.gen(function* () {
   console.log(run);
 });
 
-const home = mkdtempSync(join(tmpdir(), 'teno-tools-'));
+const home = mkdtempSync(join(tmpdir(), 'chorus-tools-'));
 await Effect.runPromise(
   program.pipe(
     Effect.provide(WorkerEnvironment.pipe(Layer.provide(Sandbox.justBash))),
     Effect.provide(
       Layer.succeed(
         ConfigProvider.ConfigProvider,
-        ConfigProvider.fromEnv({ env: { TENO_HOME: home, ...process.env } }),
+        ConfigProvider.fromEnv({ env: { CHORUS_HOME: home, ...process.env } }),
       ),
     ),
     Effect.scoped,

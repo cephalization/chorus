@@ -12,6 +12,7 @@ import {
   MessagesSquare,
   Server,
   Settings,
+  SquareTerminal,
   type LucideIcon,
 } from 'lucide-react';
 import type { TabNode, WorkspaceModelInput } from 'react-resizable-panels';
@@ -23,6 +24,8 @@ export type Pane =
   | { readonly kind: 'agents' }
   | { readonly kind: 'agent'; readonly name: string }
   | { readonly kind: 'file'; readonly path: string }
+  /** A shell in the sandbox. `cwd` is where it starts, the first time it is opened. */
+  | { readonly kind: 'terminal'; readonly id: string; readonly cwd?: string | undefined }
   | { readonly kind: 'overview' | 'activity' | 'classifier' | 'system' | 'settings' };
 
 export type Kind = Pane['kind'];
@@ -33,6 +36,7 @@ export const ICONS: Record<Kind, LucideIcon> = {
   agents: Bot,
   agent: Bot,
   file: FileText,
+  terminal: SquareTerminal,
   overview: LayoutDashboard,
   activity: Activity,
   classifier: ListFilter,
@@ -46,6 +50,7 @@ const TITLES: Record<Kind, string> = {
   agents: 'Agents',
   agent: 'Agent',
   file: 'File',
+  terminal: 'Terminal',
   overview: 'Overview',
   activity: 'Activity',
   classifier: 'Classifier',
@@ -63,6 +68,8 @@ export const tabId = (pane: Pane): string => {
       return `agent:${pane.name}`;
     case 'file':
       return `file:${pane.path}`;
+    case 'terminal':
+      return `terminal:${pane.id}`;
     default:
       return pane.kind;
   }
@@ -75,6 +82,9 @@ const titleOf = (pane: Pane): string => {
       return pane.name;
     case 'file':
       return pane.path.split('/').at(-1) ?? pane.path;
+    case 'terminal':
+      // Named for where it started, so that several terminals can be told apart.
+      return pane.cwd ? `Terminal: ${pane.cwd.split('/').at(-1)}` : 'Terminal';
     default:
       return TITLES[pane.kind];
   }
@@ -95,6 +105,8 @@ export const pathOf = (pane: Pane): string => {
       return `/agents/${encodeURIComponent(pane.name)}`;
     case 'file':
       return `/files/${pane.path.split('/').map(encodeURIComponent).join('/')}`;
+    case 'terminal':
+      return `/terminals/${encodeURIComponent(pane.id)}`;
     case 'overview':
       return '/';
     case 'details':
@@ -122,6 +134,10 @@ export const paneOfPath = (pathname: string): Pane | undefined => {
       return first ? { kind: 'agent', name: first } : { kind: 'agents' };
     case 'files':
       return first ? { kind: 'file', path: rest.join('/') } : undefined;
+    case 'terminals':
+      return first && /^[A-Za-z0-9_-]{1,40}$/.test(first)
+        ? { kind: 'terminal', id: first }
+        : undefined;
     case 'details':
     case 'activity':
     case 'classifier':

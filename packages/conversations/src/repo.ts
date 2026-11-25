@@ -1,4 +1,4 @@
-import { ApiRoutes } from '@teno/core';
+import { ApiRoutes } from '@chorus/core';
 import { Effect, Layer, Option } from 'effect';
 import { Inbox, type ConversationEvent } from './inbox.ts';
 
@@ -49,7 +49,7 @@ export const SessionRepoRoute = Layer.effectDiscard(
       if (repo === undefined) {
         return { status: 400, body: { error: 'write the repository as owner/name' } };
       }
-      const name = request.header('x-teno-user-name');
+      const name = request.header('x-chorus-user-name');
       return Effect.runPromise(
         Effect.gen(function* () {
           const events = yield* inbox.read(sessionId);

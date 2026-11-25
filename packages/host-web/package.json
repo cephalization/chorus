@@ -1,5 +1,5 @@
 {
-  "name": "@teno/host-web",
+  "name": "@chorus/host-web",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -8,7 +8,7 @@
     "./protocol": "./src/protocol.ts"
   },
   "dependencies": {
-    "@teno/core": "workspace:*",
+    "@chorus/core": "workspace:*",
     "effect": "catalog:",
     "ws": "8.23.0"
   },

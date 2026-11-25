@@ -9,12 +9,12 @@ import { mkdir, mkdtemp, writeFile, appendFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { NodeRuntime } from '@effect/platform-node';
-import { InboxFeed, type ConversationEvent } from '@teno/conversations';
-import { Activity } from '@teno/core';
+import { InboxFeed, type ConversationEvent } from '@chorus/conversations';
+import { Activity } from '@chorus/core';
 import { ConfigProvider, Effect, Layer, PubSub } from 'effect';
 import { Ops } from '../src/index.ts';
 
-const home = await mkdtemp(join(tmpdir(), 'teno-sim-'));
+const home = await mkdtemp(join(tmpdir(), 'chorus-sim-'));
 await mkdir(join(home, 'conversations'), { recursive: true });
 await mkdir(join(home, 'notes'), { recursive: true });
 await writeFile(
@@ -26,10 +26,10 @@ const rand = (min: number, max: number) => min + Math.random() * (max - min);
 const pick = <A>(items: ReadonlyArray<A>) => items[Math.floor(Math.random() * items.length)]!;
 
 const script = [
-  { speaker: 'Sam', text: 'Teno, what is the tallest mountain in Portugal?', to: 0.95 },
+  { speaker: 'Sam', text: 'Coral, what is the tallest mountain in Portugal?', to: 0.95 },
   { speaker: 'Riley', text: 'I think we should book the flights this week.', to: 0.08 },
   { speaker: 'Sam', text: 'Yeah, prices go up in April.', to: 0.05 },
-  { speaker: 'Riley', text: 'Teno, can you note that I want a window seat?', to: 0.97 },
+  { speaker: 'Riley', text: 'Coral, can you note that I want a window seat?', to: 0.97 },
   { speaker: 'Sam', text: 'How long is the flight to Lisbon?', to: 0.55 },
   { speaker: 'Riley', text: 'Could you look up what the weather is like there in May?', to: 0.8 },
 ];
@@ -94,7 +94,7 @@ const program = Effect.gen(function* () {
         text: line.text,
         verdict: {
           complete: rand(0.8, 1),
-          namesAgent: line.text.includes('Teno') ? rand(0.9, 1) : rand(0, 0.1),
+          namesAgent: line.text.includes('Coral') ? rand(0.9, 1) : rand(0, 0.1),
           toAgent: line.to,
           toSomeoneElse: 1 - line.to,
           expectsResponse: rand(0.5, 1),
@@ -189,10 +189,10 @@ const Config = Layer.succeed(
   ConfigProvider.fromEnv({
     env: {
       OPS_PORT: '8090',
-      OPS_DATABASE_URL: 'postgres://postgres:teno@127.0.0.1:5433/teno',
+      OPS_DATABASE_URL: 'postgres://postgres:chorus@127.0.0.1:5433/chorus',
       LLM_API_KEY: 'sim',
       ...process.env,
-      TENO_HOME: home,
+      CHORUS_HOME: home,
     },
   }),
 );

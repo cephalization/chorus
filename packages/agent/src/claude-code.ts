@@ -32,7 +32,7 @@ export type ToolResult = {
  * A tool's result is a string. One that carries an image is written in this form, and taken
  * apart again before it reaches Claude Code, which receives the image as an image.
  */
-const IMAGE = '\u0001teno-image\u0001';
+const IMAGE = '\u0001chorus-image\u0001';
 export const imageResult = (mediaType: string, base64: string, text: string) =>
   `${IMAGE}${mediaType}\u0001${base64}\u0001${text}`;
 export const readToolResult = (text: string, failed: boolean): ToolResult => {
@@ -101,7 +101,7 @@ export type ClaudeCodeSession = {
   readonly alive: () => boolean;
 };
 
-const SERVER = 'teno';
+const SERVER = 'chorus';
 const PREFIX = `mcp__${SERVER}__`;
 /** Names as the rest of the runtime knows them. */
 const plain = (name: string) =>
@@ -145,7 +145,7 @@ type ResultBlock = {
 
 /** A directory of its own for Claude Code's files: nothing of the deployment's is in it. */
 const home = () => {
-  const dir = join(tmpdir(), 'teno-claude-code');
+  const dir = join(tmpdir(), 'chorus-claude-code');
   mkdirSync(join(dir, 'cwd'), { recursive: true });
   return dir;
 };
@@ -239,7 +239,7 @@ export const openClaudeCodeSession = (options: ClaudeCodeSessionOptions): Claude
       HOME: dir,
       CLAUDE_CONFIG_DIR: join(dir, 'config'),
       CLAUDE_CODE_OAUTH_TOKEN: options.token,
-      CLAUDE_AGENT_SDK_CLIENT_APP: 'teno/1.0.0',
+      CLAUDE_AGENT_SDK_CLIENT_APP: 'chorus/1.0.0',
       DISABLE_AUTOUPDATER: '1',
     },
     ...(options.effort ? { effort: options.effort } : {}),
@@ -406,4 +406,4 @@ export const openClaudeCodeSession = (options: ClaudeCodeSessionOptions): Claude
 /** How Claude Code sessions are opened. A test puts a scripted session here. */
 export const ClaudeCode = Context.Reference<{
   readonly open: (options: ClaudeCodeSessionOptions) => ClaudeCodeSession;
-}>('@teno/agent/ClaudeCode', { defaultValue: () => ({ open: openClaudeCodeSession }) });
+}>('@chorus/agent/ClaudeCode', { defaultValue: () => ({ open: openClaudeCodeSession }) });

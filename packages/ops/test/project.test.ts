@@ -3,7 +3,7 @@ import { batchStatements, insertStatement, makeProjector, type RuntimeRow } from
 
 const runtime = (): RuntimeRow => ({
   id: 'runtime',
-  agent: 'Teno',
+  agent: 'Coral',
   release: 'test',
   model: 'm',
   classifier: 'heuristics',

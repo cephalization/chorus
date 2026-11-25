@@ -5,6 +5,7 @@
 export const PROVIDER_IDS = [
   'anthropic',
   'claude',
+  'chatgpt',
   'openai',
   'openrouter',
   'google',
@@ -33,7 +34,7 @@ export type ModelSettings = { readonly [Role in AgentRole]: ModelChoice };
 export type ProviderInfo = {
   readonly id: ProviderId;
   readonly name: string;
-  /** The environment variable that makes it available. */
+  /** The environment variable, or the step, that makes it available. */
   readonly env: string;
   readonly configured: boolean;
   readonly webSearch: boolean;

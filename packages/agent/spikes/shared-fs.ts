@@ -13,7 +13,7 @@ console.log(
   (await speaker.exec('cat /notes/facts.md')).stdout.trim(),
 );
 
-const home = mkdtempSync(join(tmpdir(), 'teno-fs-'));
+const home = mkdtempSync(join(tmpdir(), 'chorus-fs-'));
 mkdirSync(join(home, 'conversations'));
 const disk = new ReadWriteFs({ root: home });
 const a = new Bash({ fs: disk, cwd: '/' });

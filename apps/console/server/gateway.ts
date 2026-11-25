@@ -23,6 +23,8 @@ export type GatewayOptions = {
   readonly ops: URL;
   readonly zero: URL;
   readonly web: URL;
+  /** The sandbox's daemon, for the terminals people open; without it there are none. */
+  readonly sandbox?: URL | undefined;
   /** The sandbox's preview listener, when the deployment has one. */
   readonly preview?: URL | undefined;
   /** The port this server answers the preview on, and its public address when that differs. */
@@ -34,8 +36,9 @@ export type Gateway = {
   /** Answers the request if it is one of the routes above; false means "serve a file". */
   readonly request: (req: IncomingMessage, res: ServerResponse) => Promise<boolean>;
   /**
-   * The preview: every request and WebSocket on the preview port, passed to whatever server
-   * the worker is showing from its sandbox, for signed-in people only.
+   * The preview: every request and WebSocket on the preview port, passed to the server a
+   * worker is showing from its sandbox for the session this browser opened, for signed-in
+   * people only.
    */
   readonly preview: {
     readonly request: (req: IncomingMessage, res: ServerResponse) => void;
@@ -54,21 +57,37 @@ const json = (res: ServerResponse, status: number, body: unknown) =>
 const identity = (req: IncomingMessage, user: User) => {
   const headers = { ...req.headers };
   delete headers.cookie;
-  headers['x-teno-user-id'] = user.id;
-  headers['x-teno-user-name'] = encodeURIComponent(user.name);
+  headers['x-chorus-user-id'] = user.id;
+  headers['x-chorus-user-name'] = encodeURIComponent(user.name);
   return headers;
 };
 
+/** The cookie that says which session's preview this browser is looking at. */
+const PREVIEW_COOKIE = 'chorus-preview';
+/** The address on the preview port that picks a session's preview: `?session=<id>`. */
+const PREVIEW_OPEN = '/__chorus/open';
+
+const previewSession = (req: IncomingMessage) => {
+  const found = new RegExp(`(?:^|;\\s*)${PREVIEW_COOKIE}=([A-Za-z0-9_-]{1,80})`).exec(
+    req.headers.cookie ?? '',
+  );
+  return found?.[1];
+};
+
 /**
- * The headers of a request to the previewed server: the console's own cookies are left out,
- * because that server is code a worker started, and other cookies (its own) pass through.
+ * The headers of a request to the previewed server: which session's preview it is for, and
+ * the browser's cookies without the console's own, because that server is code a worker
+ * started. Its own cookies pass through.
  */
 const previewHeaders = (req: IncomingMessage) => {
-  const headers = { ...req.headers };
+  const headers: IncomingMessage['headers'] = { ...req.headers };
+  delete headers['x-chorus-preview'];
+  const session = previewSession(req);
+  if (session) headers['x-chorus-preview'] = session;
   const kept = (headers.cookie ?? '')
     .split(';')
     .map((c) => c.trim())
-    .filter((c) => c && !/^(__Secure-|__Host-)?teno[.-]/i.test(c));
+    .filter((c) => c && !/^(__Secure-|__Host-)?chorus[.-]/i.test(c));
   if (kept.length) headers.cookie = kept.join('; ');
   else delete headers.cookie;
   return headers;
@@ -80,8 +99,12 @@ const previewHeaders = (req: IncomingMessage) => {
  * on this host under another port, and gets the same cookies) is refused. Requests with no
  * Origin are not from a page.
  */
-const sameOrigin = (req: IncomingMessage) => {
-  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return true;
+const sameOrigin = (req: IncomingMessage, sockets = false) => {
+  // A socket is opened with GET, and a browser sends cookies with it from any page on this
+  // host, so its origin is checked like that of a request that changes something.
+  if (!sockets && (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS')) {
+    return true;
+  }
   const origin = req.headers.origin;
   if (!origin) return true;
   const host = req.headers['x-forwarded-host'] ?? req.headers.host;
@@ -158,6 +181,9 @@ export const makeGateway = async (options: GatewayOptions): Promise<Gateway> => 
     if (url.pathname === '/api/console/status') {
       return json(res, 200, {
         hasUsers: await auth.hasUsers(),
+        // Whether the deployment has a sandbox for terminals; who may use them is checked
+        // when one is opened.
+        terminals: options.sandbox !== undefined,
         // Where the preview is: an address when one was configured, otherwise a port on this host.
         preview: options.preview
           ? { url: options.previewAddress ?? null, port: options.previewPort ?? null }
@@ -219,6 +245,23 @@ export const makeGateway = async (options: GatewayOptions): Promise<Gateway> => 
         json(res, 401, { error: 'sign in first' });
         return true;
       }
+      if (path === '/api/terminals' || path === '/api/terminals/kill') {
+        // A terminal is a shell in the sandbox with everything the workers have there,
+        // including the tokens people placed in the workspace: the owner's alone.
+        if (user.role !== 'owner') {
+          json(res, 403, { error: 'only the owner has terminals' });
+        } else if (!options.sandbox) {
+          json(res, 404, { error: 'this deployment has no sandbox' });
+        } else {
+          forward(req, res, options.sandbox, path.slice('/api'.length), {
+            'content-type': 'application/json',
+            ...(req.headers['content-length']
+              ? { 'content-length': req.headers['content-length'] }
+              : {}),
+          });
+        }
+        return true;
+      }
       const target = path.startsWith('/api/web/')
         ? options.web
         : path.startsWith('/api/')
@@ -238,6 +281,19 @@ export const makeGateway = async (options: GatewayOptions): Promise<Gateway> => 
             if (!user) {
               res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' });
               return void res.end('Sign in to the console first, then open the preview again.');
+            }
+            // Several sessions can each have a preview, on this one address. Opening one from
+            // its session records which, in a cookie, and every request after it goes there.
+            const url = new URL(req.url ?? '/', 'http://preview');
+            if (url.pathname === PREVIEW_OPEN) {
+              const session = url.searchParams.get('session') ?? '';
+              if (!/^[A-Za-z0-9_-]{1,80}$/.test(session)) return void res.writeHead(400).end();
+              res.writeHead(302, {
+                'set-cookie': `${PREVIEW_COOKIE}=${session}; Path=/; HttpOnly; SameSite=Lax`,
+                location: '/',
+                'cache-control': 'no-store',
+              });
+              return void res.end();
             }
             forward(req, res, target, req.url ?? '/', previewHeaders(req));
           },
@@ -260,11 +316,24 @@ export const makeGateway = async (options: GatewayOptions): Promise<Gateway> => 
     upgrade: (req, socket, head) => {
       const url = new URL(req.url ?? '/', 'http://console');
       const session = url.pathname.startsWith('/api/web/');
-      if (!session && !url.pathname.startsWith('/zero/')) return false;
+      const terminal = url.pathname === '/api/terminal';
+      if (!session && !terminal && !url.pathname.startsWith('/zero/')) return false;
+      if (!sameOrigin(req, true)) {
+        socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+        return true;
+      }
       void auth
         .user(req.headers)
         .then((user) => {
           if (!user) return void socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n');
+          if (terminal) {
+            if (user.role !== 'owner' || !options.sandbox) {
+              return void socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+            }
+            // Only what a socket needs goes on: the sandbox is not given the console's cookies.
+            const { cookie: _cookie, authorization: _auth, ...passed } = req.headers;
+            return tunnel(socket, head, options.sandbox, `/terminal${url.search}`, passed);
+          }
           if (session) {
             // Who joins a session is who is signed in, whatever the address said.
             url.searchParams.set('participant', user.id);

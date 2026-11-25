@@ -1,8 +1,8 @@
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ApiRoutes, Hooks, VoiceOutput, VoiceOutputError, unknownRoomContext } from '@teno/core';
-import { SpeechToText, TextToSpeech } from '@teno/speech';
+import { ApiRoutes, Hooks, VoiceOutput, VoiceOutputError, unknownRoomContext } from '@chorus/core';
+import { SpeechToText, TextToSpeech } from '@chorus/speech';
 import { ConfigProvider, Effect, Fiber, Layer, Scope, Stream } from 'effect';
 import { describe, expect, it } from 'vite-plus/test';
 import { ConversationsLive, Floor, Inbox, Speaker } from '../src/index.ts';
@@ -221,8 +221,8 @@ describe('Listener', () => {
 });
 
 describe('Inbox.files', () => {
-  it('appends one JSON line per event under TENO_HOME/conversations', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'teno-'));
+  it('appends one JSON line per event under CHORUS_HOME/conversations', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'chorus-'));
     const events = await Effect.runPromise(
       Effect.gen(function* () {
         const inbox = yield* Inbox;
@@ -230,7 +230,7 @@ describe('Inbox.files', () => {
         yield* inbox.append('a/../b', { type: 'session_ended', t: 2, reason: 'left' });
         expect(yield* inbox.read('missing')).toEqual([]);
         return yield* inbox.read('a/../b');
-      }).pipe(Effect.provide(Inbox.files), Effect.provide(config({ TENO_HOME: home }))),
+      }).pipe(Effect.provide(Inbox.files), Effect.provide(config({ CHORUS_HOME: home }))),
     );
     expect(events).toHaveLength(2);
     const text = readFileSync(join(home, 'conversations', 'a____b.jsonl'), 'utf8');
@@ -265,7 +265,7 @@ describe('session repository', () => {
             routes.find('/api/session-repo')!({
               method: 'PUT',
               url: new URL('http://ops/api/session-repo'),
-              header: (name) => (name === 'x-teno-user-name' ? 'Sam%20Lee' : undefined),
+              header: (name) => (name === 'x-chorus-user-name' ? 'Sam%20Lee' : undefined),
               json: () => Promise.resolve(body),
             }),
           );

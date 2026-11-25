@@ -195,11 +195,21 @@
 .prose-agent :is(code) {
   @apply bg-muted rounded-sm px-1 py-0.5 font-mono text-xs;
 }
-.prose-agent :is(pre) {
-  @apply bg-muted overflow-x-auto rounded-md p-3;
+/* A code block is one card: header and code share a background, and the code has no box of its own. */
+.prose-agent [data-markdown='code-block'] {
+  @apply bg-muted border-border my-2 rounded-md;
+}
+.prose-agent [data-markdown='code-header'] {
+  @apply border-border text-muted-foreground px-3 py-1.5 font-mono text-xs;
+}
+.prose-agent [data-markdown='code-header'] button:hover:not(:disabled) {
+  @apply text-foreground;
+}
+.prose-agent [data-markdown='code-block'] pre {
+  @apply m-0 rounded-none bg-transparent p-3 font-mono text-xs leading-relaxed;
 }
 .prose-agent :is(pre code) {
-  @apply bg-transparent p-0;
+  @apply rounded-none bg-transparent p-0;
 }
 .prose-agent :is(a) {
   @apply text-primary underline underline-offset-2;

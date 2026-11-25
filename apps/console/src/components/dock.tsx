@@ -143,7 +143,20 @@ export const Dock = <T,>({
       )}
       renderTab={(tab, props) => {
         return (
-          <div {...props} title={tab.title ?? tab.id}>
+          <div
+            {...props}
+            title={tab.title ?? tab.id}
+            // The middle button closes a tab, as it does in a browser. Pressing it would
+            // otherwise start the browser's own scrolling.
+            onMouseDown={(event) => {
+              if (event.button === 1) event.preventDefault();
+            }}
+            onAuxClick={(event) => {
+              if (event.button !== 1 || tab.disableClose) return;
+              event.preventDefault();
+              handle.current?.closeTab(tab.id);
+            }}
+          >
             {label(tab)}
             <TabCloseButton className="hover:bg-accent -mr-1 inline-flex size-4 shrink-0 items-center justify-center rounded-sm">
               <X className="size-3" />

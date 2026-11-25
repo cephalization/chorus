@@ -26,8 +26,8 @@ import {
 } from './store.ts';
 import { MAIN, NARROW, WIDE, paneOfPath, pathOf, tabId, tabOf, type Pane } from './tabs.ts';
 
-const ACTIVITY_KEY = 'teno-side-panel';
-const WIDTH_KEY = 'teno-side-width';
+const ACTIVITY_KEY = 'chorus-side-panel';
+const WIDTH_KEY = 'chorus-side-width';
 const ACTIVITIES: ReadonlyArray<Activity> = ['sessions', 'files', 'agents', 'monitor'];
 
 const saved = (key: string) => {
@@ -96,7 +96,7 @@ export const Shell = () => {
 
   const actions = useMemo<WorkspaceActions>(
     () => ({
-      open: (pane) => {
+      open: (pane, options) => {
         const handle = dock.current;
         if (!handle) return;
         const id = tabId(pane);
@@ -106,6 +106,40 @@ export const Shell = () => {
         if (existing) {
           handle.expandTabset(existing.tabsetId);
           handle.selectTab(id);
+        } else if (
+          options?.beside &&
+          isWide.current &&
+          tabs.some(({ tab }) => tab.id === options.beside)
+        ) {
+          // Next to the tab it was opened from. Tabs of this kind already open somewhere other
+          // than that tab's own tabset say where "next to it" is; otherwise its tabset is
+          // split, and what is opened this way afterwards joins the new half.
+          const home = tabs.find(({ tab }) => tab.id === options.beside)!.tabsetId;
+          const companion = tabs.find(
+            ({ tab, tabsetId }) => tab.data.kind === pane.kind && tabsetId !== home,
+          )?.tabsetId;
+          if (companion) {
+            handle.addTab(tabOf(pane), { tabsetId: companion });
+            handle.expandTabset(companion);
+          } else {
+            handle.addTab(tabOf(pane), { target: { region: 'right', tabsetId: home } });
+          }
+        } else if (
+          pane.kind === 'terminal' &&
+          isWide.current &&
+          !tabs.some(({ tab }) => tab.data.kind === 'terminal')
+        ) {
+          // The first terminal goes along the bottom: with the activity tab where there is
+          // one, otherwise in a new half under the middle. Later ones join it as tabs.
+          const below = tabs.find(({ tab }) => tab.data.kind === 'activity')?.tabsetId;
+          if (below) {
+            handle.addTab(tabOf(pane), { tabsetId: below });
+            handle.expandTabset(below);
+          } else if (tabsetIdsOf(model).includes(MAIN)) {
+            handle.addTab(tabOf(pane), { target: { region: 'bottom', tabsetId: MAIN } });
+          } else {
+            handle.addTab(tabOf(pane));
+          }
         } else {
           // Beside tabs of the same kind, or else in the middle.
           const kin = tabs.find(({ tab }) => tab.data.kind === pane.kind)?.tabsetId;
@@ -151,8 +185,9 @@ export const Shell = () => {
   const label = useCallback((tab: TabNode<Pane>) => <TabLabel tab={tab} />, []);
   const content = useCallback((tab: TabNode<Pane>) => <TabContent tab={tab} />, []);
   const keepMounted = useCallback(
-    // A session someone has joined stays connected while another tab covers it.
-    (tab: TabNode<Pane>) => tab.data.kind === 'session',
+    // A session someone has joined stays connected while another tab covers it, and so does
+    // a terminal, which would otherwise have to be drawn again from its recent output.
+    (tab: TabNode<Pane>) => tab.data.kind === 'session' || tab.data.kind === 'terminal',
     [],
   );
   const later = useCallback(() => void requestAnimationFrame(() => sync()), [sync]);
@@ -161,7 +196,7 @@ export const Shell = () => {
     <div className="h-full w-full" onPointerDownCapture={later} onFocusCapture={later}>
       <Dock<Pane>
         key={wide ? 'wide' : 'narrow'}
-        storageKey={wide ? 'teno-workspace-wide' : 'teno-workspace-narrow'}
+        storageKey={wide ? 'chorus-workspace-wide' : 'chorus-workspace-narrow'}
         defaultModel={wide ? WIDE : NARROW}
         handle={dock}
         label={label}

@@ -71,7 +71,7 @@ const boundedText = async (body: AsyncIterable<Uint8Array> | null) => {
 export class WebFetch extends Context.Service<
   WebFetch,
   { readonly fetch: (url: string) => Effect.Effect<Page, WebError> }
->()('@teno/agent/WebFetch') {
+>()('@chorus/agent/WebFetch') {
   static readonly layer = Layer.effect(
     WebFetch,
     Effect.gen(function* () {

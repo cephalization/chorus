@@ -1,4 +1,4 @@
-import { Hooks, type MessageInput } from '@teno/core';
+import { Hooks, type MessageInput } from '@chorus/core';
 import { Discord, DiscordREST } from 'dfx';
 import { DiscordGateway } from 'dfx/gateway';
 import { Cause, Effect, FiberMap, Layer, Queue } from 'effect';

@@ -14,7 +14,7 @@ export type FollowResult =
   | { readonly kind: 'busy'; readonly channelId: string }
   | { readonly kind: 'failed'; readonly reason: string };
 
-/** Who wants to be followed into voice. Kept on disk when TENO_HOME is set (survives deploys). */
+/** Who wants to be followed into voice. Kept on disk when CHORUS_HOME is set (survives deploys). */
 type Store = {
   readonly get: (guildId: string, userId: string) => Effect.Effect<boolean>;
   readonly set: (guildId: string, userId: string, on: boolean) => Effect.Effect<void>;
@@ -39,7 +39,7 @@ const memoryStore = (
   } satisfies Store;
 };
 
-/** `<TENO_HOME>/hosts/discord/autojoin.json`: a JSON array of `guildId:userId`. */
+/** `<CHORUS_HOME>/hosts/discord/autojoin.json`: a JSON array of `guildId:userId`. */
 const fileStore = (home: string) =>
   Effect.promise(async () => {
     const dir = join(home, 'hosts', 'discord');
@@ -71,7 +71,7 @@ export class AutoJoin extends Context.Service<
       channelId: string,
     ) => Effect.Effect<FollowResult>;
   }
->()('@teno/host-discord/AutoJoin') {
+>()('@chorus/host-discord/AutoJoin') {
   static readonly layer = Layer.effect(
     AutoJoin,
     Effect.gen(function* () {
@@ -79,7 +79,7 @@ export class AutoJoin extends Context.Service<
       const guilds = yield* GuildState;
       const sessions = yield* Sessions;
       const rest = yield* DiscordREST;
-      const home = yield* Config.String('TENO_HOME').pipe(Config.option);
+      const home = yield* Config.String('CHORUS_HOME').pipe(Config.option);
       const store = Option.isSome(home) ? yield* fileStore(home.value) : memoryStore();
 
       const follow = (

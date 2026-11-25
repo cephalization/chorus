@@ -84,7 +84,7 @@ export const muxOggOpus = (
   hv.setUint32(12, 48000, true); // input sample rate (informational)
   hv.setInt16(16, 0, true); // output gain
   head[18] = 0; // mapping family 0 (mono/stereo)
-  const vendor = ascii('teno');
+  const vendor = ascii('chorus');
   const tags = new Uint8Array(8 + 4 + vendor.length + 4);
   tags.set(ascii('OpusTags'), 0);
   new DataView(tags.buffer).setUint32(8, vendor.length, true);

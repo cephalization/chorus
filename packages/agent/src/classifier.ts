@@ -163,7 +163,7 @@ const words = (text: string) =>
 
 /**
  * Is the whole line an instruction to stop talking? True only when nothing is left but one of
- * `phrases` once the agent's name and filler words are removed, so "Teno, stop please" counts
+ * `phrases` once the agent's name and filler words are removed, so "Coral, stop please" counts
  * and "stop by the shop on the way" does not. No model is asked: this must be immediate.
  */
 export const isStopPhrase = (name: string, text: string, phrases: ReadonlyArray<string>) => {
@@ -174,7 +174,7 @@ export const isStopPhrase = (name: string, text: string, phrases: ReadonlyArray<
   return rest !== '' && phrases.some((phrase) => words(phrase).join(' ') === rest);
 };
 
-/** Does `text` mention the agent by name (tolerating a split like "te no")? */
+/** Does `text` mention the agent by name (tolerating a split like "co ral")? */
 export const addresses = (name: string, text: string) => {
   const squash = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
   return squash(text).includes(squash(name));
@@ -218,7 +218,7 @@ export class Classifier extends Context.Service<
       readonly said: TranscriptLine;
     }) => Effect.Effect<OverlapVerdict>;
   }
->()('@teno/agent/Classifier') {
+>()('@chorus/agent/Classifier') {
   /**
    * Classifier answered by whatever `DecisionModel` is provided (TypeSafe Jev in the template).
    * A slow or failed call falls back to the heuristics, so a classification never delays the conversation.

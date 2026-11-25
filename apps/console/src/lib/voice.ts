@@ -12,7 +12,7 @@ import {
   type ClientMessage,
   type ServerMessage,
   type VoiceCaller,
-} from '@teno/host-web/protocol';
+} from '@chorus/host-web/protocol';
 import { useSyncExternalStore } from 'react';
 import { at } from './base.ts';
 import { makePlayer } from './room.ts';
@@ -98,7 +98,7 @@ const TRAIL_FRAMES = 15;
 
 /** Collects the microphone into 20 ms frames on the audio thread. */
 const CAPTURE = `
-class TenoCapture extends AudioWorkletProcessor {
+class ChorusCapture extends AudioWorkletProcessor {
   constructor() { super(); this.frame = new Float32Array(${FRAME}); this.filled = 0; }
   process(inputs) {
     const input = inputs[0] && inputs[0][0];
@@ -113,7 +113,7 @@ class TenoCapture extends AudioWorkletProcessor {
     return true;
   }
 }
-registerProcessor('teno-capture', TenoCapture);
+registerProcessor('chorus-capture', ChorusCapture);
 `;
 
 type Live = {
@@ -305,7 +305,7 @@ export const joinCall = async (sessionId: string): Promise<void> => {
     });
     encoder.configure({ codec: 'opus', sampleRate: RATE, numberOfChannels: 1, bitrate: 32_000 });
 
-    const capture = new AudioWorkletNode(context, 'teno-capture', {
+    const capture = new AudioWorkletNode(context, 'chorus-capture', {
       numberOfInputs: 1,
       numberOfOutputs: 0,
       channelCount: 1,

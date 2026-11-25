@@ -7,7 +7,7 @@ export const toggleTheme = () => {
   const dark = !isDark();
   document.documentElement.classList.toggle('dark', dark);
   try {
-    localStorage.setItem('teno-theme', dark ? 'dark' : 'light');
+    localStorage.setItem('chorus-theme', dark ? 'dark' : 'light');
   } catch {
     // Private windows: the choice lasts for this page.
   }

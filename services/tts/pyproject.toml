@@ -1,5 +1,5 @@
 [project]
-name = "teno-tts"
+name = "chorus-tts"
 version = "0.0.0"
 description = "fiato TTS behind an OpenAI-style /v1/audio/speech endpoint"
 requires-python = ">=3.12,<3.13"

@@ -8,7 +8,7 @@ import { GuildState } from '../src/guild-state.ts';
 import { Sessions } from '../src/sessions.ts';
 
 beforeEach(() => {
-  delete process.env.TENO_HOME; // memory store
+  delete process.env.CHORUS_HOME; // memory store
 });
 
 /** The bot is in `botChannel` (or idle) with `occupancy` people counting itself. */

@@ -6,7 +6,7 @@
     <meta name="color-scheme" content="dark light" />
     <!-- The server replaces this when the console is served under a path (CONSOLE_BASE). -->
     <base href="/" />
-    <title>Teno Console</title>
+    <title>Chorus Console</title>
     <link
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230c0e12'/%3E%3Cg stroke='%2386efac' stroke-width='3' stroke-linecap='round'%3E%3Cpath d='M9 13v6M16 8v16M23 12v8'/%3E%3C/g%3E%3C/svg%3E"
@@ -14,7 +14,7 @@
     <script>
       // Before paint, so the page never flashes the wrong theme.
       try {
-        const saved = localStorage.getItem('teno-theme');
+        const saved = localStorage.getItem('chorus-theme');
         const dark = saved
           ? saved === 'dark'
           : !matchMedia('(prefers-color-scheme: light)').matches;

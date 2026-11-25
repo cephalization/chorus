@@ -16,7 +16,7 @@ import { DecisionBadge, type Tone } from '@/components/status';
 import { Table, TableBody, TableCell, TableRow } from '@/components/ui/table';
 import { clock, ms } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import type { TimelineData } from '@teno/ops/rows';
+import type { TimelineData } from '@chorus/ops/rows';
 import type { TimelineEvent } from '@/zero/schema';
 
 const TONE: Record<Tone, string> = {

@@ -1,5 +1,5 @@
 import { PassThrough } from 'node:stream';
-import { Hooks, type Handlers, type VoiceInput } from '@teno/core';
+import { Hooks, type Handlers, type VoiceInput } from '@chorus/core';
 import {
   Context,
   Deferred,

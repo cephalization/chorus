@@ -1,4 +1,8 @@
-import type { ClientMessage, CreateSessionResponse, ServerMessage } from '@teno/host-web/protocol';
+import type {
+  ClientMessage,
+  CreateSessionResponse,
+  ServerMessage,
+} from '@chorus/host-web/protocol';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useUser } from './auth.ts';
 import { at } from './base.ts';
@@ -16,7 +20,7 @@ export const useIdentity = (): Identity => {
 export type Listening = { readonly volume: number; readonly speed: number };
 export const SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const;
 
-const LISTENING_KEY = 'teno-listening';
+const LISTENING_KEY = 'chorus-listening';
 const listeningListeners = new Set<() => void>();
 let listening: Listening | undefined;
 

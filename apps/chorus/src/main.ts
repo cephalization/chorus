@@ -5,13 +5,13 @@ import {
   Sandbox,
   WorkerEnvironment,
   anyProviderConfigured,
-} from '@teno/agent';
-import { ConversationsLive, Inbox, InboxFeed, publishing } from '@teno/conversations';
-import { DiscordHost, discordCounters } from '@teno/host-discord';
-import { WebHost } from '@teno/host-web';
-import { Ops } from '@teno/ops';
-import { ApiRoutes } from '@teno/core';
-import { PhoenixTracing, SpeechSelfCheck, SpeechToText, TextToSpeech } from '@teno/speech';
+} from '@chorus/agent';
+import { ConversationsLive, Inbox, InboxFeed, publishing } from '@chorus/conversations';
+import { DiscordHost, discordCounters } from '@chorus/host-discord';
+import { WebHost } from '@chorus/host-web';
+import { Ops } from '@chorus/ops';
+import { ApiRoutes } from '@chorus/core';
+import { PhoenixTracing, SpeechSelfCheck, SpeechToText, TextToSpeech } from '@chorus/speech';
 import { Config, Effect, Layer, Option } from 'effect';
 
 /**
@@ -19,8 +19,8 @@ import { Config, Effect, Layer, Option } from 'effect';
  *
  *   host      where the conversations happen        WebHost, and DiscordHost with a token
  *   speech    speech to text, text to speech        any OpenAI-compatible STT / TTS
- *   inbox     where transcripts land for the agents JSONL files under TENO_HOME
- *   sandbox   the workspace the agents share        just-bash over TENO_HOME
+ *   inbox     where transcripts land for the agents JSONL files under CHORUS_HOME
+ *   sandbox   the workspace the agents share        just-bash over CHORUS_HOME
  *   worker    where the worker runs real tools      the sandbox service (SANDBOX_URL)
  *   web       how the agents look things up         guarded page fetch; their provider's search
  *   classifier decides which lines start a turn     TypeSafe Jev (heuristics without a key)

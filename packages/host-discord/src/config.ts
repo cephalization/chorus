@@ -57,7 +57,7 @@ export const botConfig = Config.all({
 });
 
 export class BotConfig extends Context.Service<BotConfig, BotConfigShape>()(
-  '@teno/host-discord/BotConfig',
+  '@chorus/host-discord/BotConfig',
 ) {
   static readonly layer = Layer.effect(BotConfig, Effect.map(botConfig, BotConfig.of));
   static readonly layerTest = (overrides: Partial<BotConfigShape> = {}) =>

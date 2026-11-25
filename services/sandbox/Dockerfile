@@ -57,7 +57,10 @@ ENV HOME=/data/.home \
     DEBIAN_FRONTEND=noninteractive \
     CI=1
 
-COPY server.mjs entrypoint.sh /opt/sandbox/
+COPY server.mjs entrypoint.sh pty-bridge.py /opt/sandbox/
+# The daemon's one dependency: WebSockets for the terminals people open from the console.
+RUN cd /opt/sandbox && NPM_CONFIG_PREFIX= npm_config_cache=/tmp/npm npm install --no-save --omit=dev ws@8 \
+  && rm -rf /tmp/npm
 COPY bin/ /usr/local/bin/
 VOLUME /data
 EXPOSE 8070 8071

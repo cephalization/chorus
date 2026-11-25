@@ -4,8 +4,8 @@
  *
  * Times are epoch milliseconds. Column names in Postgres are the snake_case of these.
  */
-import type { ConversationEvent } from '@teno/conversations';
-import type { ActivityEvent } from '@teno/core';
+import type { ConversationEvent } from '@chorus/conversations';
+import type { ActivityEvent } from '@chorus/core';
 
 /** The one row describing the running process. */
 export type RuntimeRow = {
@@ -23,7 +23,7 @@ export type RuntimeRow = {
   startedAt: number;
   /** Written every couple of seconds while the process is alive. */
   heartbeatAt: number;
-  /** Bumped when something under TENO_HOME changed. */
+  /** Bumped when something under CHORUS_HOME changed. */
   fsVersion: number;
   /** Host-supplied counters (packets, streams, …) since boot. */
   counters: Record<string, number>;
@@ -36,6 +36,8 @@ export type SessionRow = {
   spaceId: string | null;
   /** The GitHub repository the session is about, as `owner/name`. */
   repo: string | null;
+  /** The sandbox port a worker is showing to the people in this session, if any. */
+  previewPort: number | null;
   startedAt: number;
   endedAt: number | null;
   endReason: string | null;

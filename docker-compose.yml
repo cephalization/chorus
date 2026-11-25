@@ -3,23 +3,29 @@
 #
 # Every service is a seam. Point STT_URL / TTS_URL at hosted OpenAI-compatible endpoints and
 # drop the matching service; the runtime does not care where they live.
+# The project name is set here so that volumes keep their names whatever the directory is called.
+name: chorus
+
 services:
-  teno:
+  chorus:
     build: .
     env_file:
       - path: .env
         required: false
     environment:
-      TENO_HOME: /data
+      CHORUS_HOME: /data
       STT_URL: ${STT_URL:-http://stt:5092/v1}
       TTS_URL: ${TTS_URL:-http://tts:8000/v1}
       PORT: '8080'
       OPS_PORT: '8090'
       WEB_HOST_PORT: '8091'
-      OPS_DATABASE_URL: postgres://postgres:${OPS_DB_PASSWORD:-teno}@postgres:5432/teno
+      OPS_DATABASE_URL: postgres://postgres:${OPS_DB_PASSWORD:-chorus}@postgres:5432/chorus
       SANDBOX_URL: ${SANDBOX_URL:-http://sandbox:8070}
     volumes:
-      - teno-data:/data
+      - chorus-data:/data
+      # Sign-ins the runtime keeps and refreshes (Codex's, for a ChatGPT plan). Not the
+      # workspace: the sandbox must never see it.
+      - chorus-secrets:/secrets
     depends_on:
       stt:
         condition: service_started
@@ -48,7 +54,7 @@ services:
   # network this machine is on; microphones only work over HTTPS (or on localhost), so put a
   # TLS proxy or a tunnel in front for anyone who is not on this machine.
   #
-  # Three services make it live. teno records what happens into `postgres`; `zero` follows
+  # Three services make it live. chorus records what happens into `postgres`; `zero` follows
   # that database and keeps each open console in sync over one WebSocket; `console` serves the
   # app, keeps the accounts (in the same database), and is the only one of the three with a
   # published port. Drop all three (and OPS_DATABASE_URL) to run without a console: the runtime
@@ -58,16 +64,18 @@ services:
       context: .
       dockerfile: apps/console/Dockerfile
     environment:
-      OPS_URL: http://teno:8090
-      WEB_HOST_URL: http://teno:8091
+      OPS_URL: http://chorus:8090
+      WEB_HOST_URL: http://chorus:8091
       ZERO_URL: http://zero:4848
-      AUTH_DATABASE_URL: postgres://postgres:${OPS_DB_PASSWORD:-teno}@postgres:5432/teno
+      AUTH_DATABASE_URL: postgres://postgres:${OPS_DB_PASSWORD:-chorus}@postgres:5432/chorus
       CONSOLE_URL: ${CONSOLE_URL:-}
       CONSOLE_BASE: ${CONSOLE_BASE:-}
       # The preview: a second port that shows whichever server the worker is running in its
       # sandbox (`preview <port>` there), to signed-in people. PREVIEW_URL is its address when
       # that is not this host on PREVIEW_PORT, e.g. behind a proxy or a tunnel.
       SANDBOX_PREVIEW_URL: http://sandbox:8071
+      # The owner's terminals are shells in the sandbox, reached through the console.
+      SANDBOX_URL: http://sandbox:8070
       PREVIEW_PUBLIC_PORT: ${PREVIEW_PORT:-3001}
       PREVIEW_URL: ${PREVIEW_URL:-}
     depends_on:
@@ -88,7 +96,7 @@ services:
     image: tailscale/tailscale:stable
     environment:
       TS_AUTHKEY: ${TS_AUTHKEY:-}
-      TS_HOSTNAME: ${TS_HOSTNAME:-teno}
+      TS_HOSTNAME: ${TS_HOSTNAME:-chorus}
       TS_EXTRA_ARGS: ${TS_EXTRA_ARGS:-}
       TS_STATE_DIR: /var/lib/tailscale
       TS_SERVE_CONFIG: /config/serve.json
@@ -106,12 +114,12 @@ services:
     # Logical replication is how the sync server follows changes.
     command: postgres -c wal_level=logical
     environment:
-      POSTGRES_DB: teno
-      POSTGRES_PASSWORD: ${OPS_DB_PASSWORD:-teno}
+      POSTGRES_DB: chorus
+      POSTGRES_PASSWORD: ${OPS_DB_PASSWORD:-chorus}
     volumes:
       - ops-db:/var/lib/postgresql
     healthcheck:
-      test: pg_isready -U postgres -d teno
+      test: pg_isready -U postgres -d chorus
       interval: 5s
       start_period: 30s
     restart: unless-stopped
@@ -119,9 +127,9 @@ services:
   zero:
     image: rocicorp/zero:1.12.0
     environment:
-      ZERO_UPSTREAM_DB: postgres://postgres:${OPS_DB_PASSWORD:-teno}@postgres:5432/teno
+      ZERO_UPSTREAM_DB: postgres://postgres:${OPS_DB_PASSWORD:-chorus}@postgres:5432/chorus
       ZERO_REPLICA_FILE: /data/replica.db
-      ZERO_ADMIN_PASSWORD: ${OPS_DB_PASSWORD:-teno}
+      ZERO_ADMIN_PASSWORD: ${OPS_DB_PASSWORD:-chorus}
       # The console says which rows each named query reads; nothing else syncs.
       ZERO_QUERY_URL: http://console:3000/api/zero/query
       ZERO_ENABLE_CRUD_MUTATIONS: 'false'
@@ -145,7 +153,7 @@ services:
     cap_add:
       - NET_ADMIN
     volumes:
-      - teno-data:/data
+      - chorus-data:/data
     # Builds, test runners and a browser: this is a development machine's worth of work.
     pids_limit: 4096
     mem_limit: ${SANDBOX_MEMORY:-8g}
@@ -188,7 +196,8 @@ services:
     restart: unless-stopped
 
 volumes:
-  teno-data:
+  chorus-data:
+  chorus-secrets:
   ops-db:
   zero-data:
   tailscale-state:

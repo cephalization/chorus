@@ -11,6 +11,8 @@ export type FileInfo = {
 };
 
 const MAX_FILES = 5_000;
+/** A directory holding more than this, counting what is under it, is listed closed. */
+const MAX_IN_DIRECTORY = 400;
 const MAX_BYTES = 512 * 1024;
 
 /**
@@ -18,6 +20,18 @@ const MAX_BYTES = 512 * 1024;
  * installed dependencies, caches and build output. A listing shows each as one closed entry.
  */
 const COLLAPSED = new Set([
+  // The sandbox user's home directory, and what tool installers put in a home directory.
+  '.home',
+  '.local',
+  '.config',
+  '.npm-global',
+  '.cargo',
+  '.rustup',
+  '.mix',
+  '.hex',
+  // Elixir's installed dependencies and build output.
+  'deps',
+  '_build',
   '.git',
   'node_modules',
   '.pnpm-store',
@@ -41,36 +55,44 @@ const COLLAPSED = new Set([
 
 /**
  * Every file under `root`, as paths relative to it. The `COLLAPSED` directories are listed as
- * themselves, not walked. `under` lists one directory of the root instead, which is how the
- * contents of a collapsed directory are read, one level of collapsing at a time.
+ * themselves, not walked, and so is any directory that would add more than `MAX_IN_DIRECTORY`
+ * entries: a large repository shows its top levels, and each big directory inside it as one
+ * closed entry. `under` lists one directory of the root instead, which is how the contents of
+ * a collapsed directory are read, one level of collapsing at a time.
  */
 export const listFiles = async (root: string, under = ''): Promise<FileInfo[]> => {
   const base = await realpath(root).catch(() => root);
   const start = await realpath(resolve(base, under.replace(/^\/+/, ''))).catch(() => undefined);
   if (!start || (start !== base && !start.startsWith(base + sep))) return [];
-  const out: FileInfo[] = [];
   const at = (full: string) => relative(base, full).split(sep).join('/');
-  const walk = async (dir: string): Promise<void> => {
+  const closed = async (full: string): Promise<FileInfo | undefined> => {
+    const info = await stat(full).catch(() => undefined);
+    return info && { path: `${at(full)}/`, size: 0, mtime: info.mtimeMs, collapsed: true };
+  };
+  /** The entries of `dir`, or undefined when there are more than `limit` of them. */
+  const walk = async (dir: string, limit: number): Promise<FileInfo[] | undefined> => {
+    const out: FileInfo[] = [];
     const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
     for (const entry of entries) {
-      if (out.length >= MAX_FILES) return;
       const full = join(dir, entry.name);
-      if (entry.isDirectory() && !COLLAPSED.has(entry.name)) {
-        await walk(full);
-        continue;
+      if (entry.isDirectory()) {
+        const inside = COLLAPSED.has(entry.name) ? undefined : await walk(full, MAX_IN_DIRECTORY);
+        if (inside) out.push(...inside);
+        else {
+          const info = await closed(full);
+          if (info) out.push(info);
+        }
+      } else if (entry.isFile()) {
+        const info = await stat(full).catch(() => undefined);
+        if (info) out.push({ path: at(full), size: info.size, mtime: info.mtimeMs });
       }
-      if (!entry.isDirectory() && !entry.isFile()) continue;
-      const info = await stat(full).catch(() => undefined);
-      if (!info) continue;
-      out.push(
-        entry.isDirectory()
-          ? { path: `${at(full)}/`, size: 0, mtime: info.mtimeMs, collapsed: true }
-          : { path: at(full), size: info.size, mtime: info.mtimeMs },
-      );
+      if (out.length > limit) return undefined;
     }
+    return out;
   };
-  await walk(start);
-  return out.sort((a, b) => a.path.localeCompare(b.path));
+  // The directory asked for is always listed, however much is in it, up to the overall cap.
+  const out = (await walk(start, Number.POSITIVE_INFINITY)) ?? [];
+  return out.sort((a, b) => a.path.localeCompare(b.path)).slice(0, MAX_FILES);
 };
 
 /** A fingerprint of the tree that changes when any file is added, removed, or written. */
@@ -119,24 +141,43 @@ export const readFileUnder = async (
   }
 };
 
-/** Image types a browser may be given to draw in place. SVG is left out: it can carry script. */
-const IMAGE_TYPES: Record<string, string> = {
+/**
+ * Types a browser may be given to show or play in place: pictures, sound and video. SVG and
+ * HTML are left out: they can carry script, and this is served from the console's origin.
+ */
+const INLINE_TYPES: Record<string, string> = {
   png: 'image/png',
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
   gif: 'image/gif',
   webp: 'image/webp',
+  avif: 'image/avif',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  oga: 'audio/ogg',
+  opus: 'audio/ogg',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  flac: 'audio/flac',
+  weba: 'audio/webm',
+  mp4: 'video/mp4',
+  m4v: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
 };
 
 /**
- * Where one file under `root` is on disk, for sending its bytes as they are. `image` is its
- * media type when it is an image a browser can draw. Undefined under the same conditions as
+ * Where one file under `root` is on disk, for sending its bytes as they are. `inline` is its
+ * media type when a browser can show or play it in place. Undefined under the same conditions as
  * {@link readFileUnder}.
  */
 export const locateFileUnder = async (
   root: string,
   path: string,
-): Promise<{ full: string; size: number; name: string; image: string | undefined } | undefined> => {
+): Promise<
+  { full: string; size: number; name: string; inline: string | undefined } | undefined
+> => {
   try {
     const base = await realpath(root);
     const full = await realpath(resolve(base, path.replace(/^\/+/, '')));
@@ -148,7 +189,7 @@ export const locateFileUnder = async (
       full,
       size: info.size,
       name,
-      image: IMAGE_TYPES[name.split('.').pop()?.toLowerCase() ?? ''],
+      inline: INLINE_TYPES[name.split('.').pop()?.toLowerCase() ?? ''],
     };
   } catch {
     return undefined;

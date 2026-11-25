@@ -26,8 +26,18 @@ const url = (path: string) => at(`/api/file?path=${encodeURIComponent(path)}`);
 /** The file's own bytes: what an `<img>` or a download link points at. */
 export const rawUrl = (path: string) => at(`/api/file/raw?path=${encodeURIComponent(path)}`);
 
+/** How the console shows a file that is not text, by its name; undefined when it cannot. */
+export const mediaKind = (path: string): 'image' | 'audio' | 'video' | undefined =>
+  /\.(png|jpe?g|gif|webp|avif)$/i.test(path)
+    ? 'image'
+    : /\.(mp3|wav|ogg|oga|opus|m4a|aac|flac|weba)$/i.test(path)
+      ? 'audio'
+      : /\.(mp4|m4v|webm|mov)$/i.test(path)
+        ? 'video'
+        : undefined;
+
 /** Whether the console draws this file as a picture. */
-export const isImage = (path: string) => /\.(png|jpe?g|gif|webp)$/i.test(path);
+export const isImage = (path: string) => mediaKind(path) === 'image';
 
 export const readFile = (path: string) => fetch(url(path)).then(answer<FileContent>);
 

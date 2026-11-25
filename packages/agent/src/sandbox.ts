@@ -71,10 +71,10 @@ export class Sandbox extends Context.Service<
     /** Run a shell command. Each call is a fresh shell; only the filesystem persists. */
     readonly exec: (command: string, options?: ExecOptions) => Effect.Effect<ExecResult>;
   }
->()('@teno/agent/Sandbox') {
+>()('@chorus/agent/Sandbox') {
   /**
    * just-bash: a bash interpreter in this process with no binaries and no network, rooted at
-   * TENO_HOME (so `/conversations` is the inbox). It cannot reach outside that directory.
+   * CHORUS_HOME (so `/conversations` is the inbox). It cannot reach outside that directory.
    *
    * Commands run one at a time across all agents: concurrent writes through just-bash's
    * disk-backed filesystem never settle (measured with just-bash 3.6.1).
@@ -82,7 +82,7 @@ export class Sandbox extends Context.Service<
   static readonly justBash = Layer.effect(
     Sandbox,
     Effect.gen(function* () {
-      const home = resolve(yield* Config.String('TENO_HOME').pipe(Config.withDefault('.teno')));
+      const home = resolve(yield* Config.String('CHORUS_HOME').pipe(Config.withDefault('.chorus')));
       const timeoutMs = yield* Config.Int('SANDBOX_TIMEOUT_MS').pipe(Config.withDefault(10_000));
       const maxOutput = yield* Config.Int('SANDBOX_MAX_OUTPUT').pipe(Config.withDefault(8_000));
       yield* Effect.promise(() => mkdir(resolve(home, 'notes'), { recursive: true }));
@@ -122,7 +122,7 @@ export class Sandbox extends Context.Service<
  * needs real tools (git, package managers, compilers) and the network. Both see the same files.
  */
 export class WorkerSandbox extends Context.Service<WorkerSandbox, Sandbox['Service']>()(
-  '@teno/agent/WorkerSandbox',
+  '@chorus/agent/WorkerSandbox',
 ) {
   /**
    * A sandbox service over HTTP (`services/sandbox`): `POST <url>/exec` runs the whole command

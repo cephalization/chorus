@@ -1,4 +1,6 @@
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { AnthropicClient, AnthropicLanguageModel, AnthropicTool } from '@effect/ai-anthropic';
 import { OpenAiClient, OpenAiLanguageModel, OpenAiTool } from '@effect/ai-openai';
@@ -8,7 +10,7 @@ import {
 } from '@effect/ai-openai-compat';
 import { OpenRouterClient, OpenRouterLanguageModel } from '@effect/ai-openrouter';
 import { TypeSafeClient, TypeSafeDecisionModel } from '@effect/ai-typesafe';
-import { Activity } from '@teno/core';
+import { Activity } from '@chorus/core';
 import {
   EFFORTS,
   PROVIDER_IDS,
@@ -19,7 +21,7 @@ import {
   type ModelChoice,
   type ModelSettings,
   type ProviderId,
-} from '@teno/core/models';
+} from '@chorus/core/models';
 import { Config, Context, Data, Effect, Layer, Option, Redacted } from 'effect';
 import { LanguageModel, type Tool } from 'effect/ai';
 import { FetchHttpClient } from 'effect/http';
@@ -37,7 +39,7 @@ import { Classifier } from './classifier.ts';
  *
  * A provider is available when its key is in the environment. Keys are never stored or shown:
  * the choice of provider and model is the only thing that changes at run time, and it is kept
- * in `TENO_HOME/settings/models.json`.
+ * in `CHORUS_HOME/settings/models.json`.
  */
 export {
   EFFORTS,
@@ -50,7 +52,7 @@ export {
   type ModelSettings,
   type ProviderId,
   type ProviderInfo,
-} from '@teno/core/models';
+} from '@chorus/core/models';
 
 export class ModelSettingsError extends Data.TaggedError('ModelSettingsError')<{
   reason: string;
@@ -79,6 +81,17 @@ export type Engine =
       readonly webSearch: boolean;
       readonly effort?: Effort | undefined;
       readonly token: Redacted.Redacted<string>;
+    }
+  | {
+      /** Codex, driven through the Codex SDK on a ChatGPT plan. */
+      readonly kind: 'codex';
+      readonly key: string;
+      readonly label: string;
+      readonly model: string;
+      readonly webSearch: boolean;
+      readonly effort?: Effort | undefined;
+      /** CODEX_HOME: where the ChatGPT sign-in is kept. */
+      readonly home: string;
     };
 
 const CLAUDE_MODELS = [
@@ -86,6 +99,15 @@ const CLAUDE_MODELS = [
   'claude-haiku-5-5',
   'claude-opus-5-5',
   'claude-fable-5-2',
+];
+/** What Codex offers a ChatGPT plan (the Codex models page, November 2026). */
+const CHATGPT_MODELS = [
+  'gpt-6.2-sol',
+  'gpt-6.2-astra',
+  'gpt-6.1-sol',
+  'gpt-6.1-terra',
+  'gpt-6-astra',
+  'gpt-6-luna',
 ];
 const GOOGLE_MODELS = ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-carbon'];
 
@@ -95,6 +117,10 @@ const environment = Config.all({
   anthropic: secret('ANTHROPIC_API_KEY'),
   anthropicUrl: Config.String('ANTHROPIC_BASE_URL').pipe(Config.option),
   claude: secret('CLAUDE_CODE_OAUTH_TOKEN'),
+  // The ChatGPT sign-in is a file Codex keeps and refreshes, not a key: `auth.json` in this
+  // directory. CODEX_AUTH_JSON is that file's contents, written there once if it is missing.
+  codexHome: Config.String('CODEX_HOME').pipe(Config.withDefault(join(homedir(), '.codex'))),
+  codexAuth: secret('CODEX_AUTH_JSON'),
   openai: secret('OPENAI_API_KEY'),
   openaiUrl: Config.String('OPENAI_BASE_URL').pipe(Config.withDefault('https://api.openai.com/v1')),
   openrouter: secret('OPENROUTER_API_KEY'),
@@ -118,7 +144,7 @@ const environment = Config.all({
   compatibleReasoning: Config.String('LLM_REASONING_EFFORT').pipe(Config.withDefault('none')),
   speaker: Config.String('SPEAKER_MODEL').pipe(Config.option),
   worker: Config.String('WORKER_MODEL').pipe(Config.option),
-  home: Config.String('TENO_HOME').pipe(Config.withDefault('.teno')),
+  home: Config.String('CHORUS_HOME').pipe(Config.withDefault('.chorus')),
 });
 
 type Environment = Config.Success<typeof environment>;
@@ -129,6 +155,9 @@ const keyOf = (env: Environment, id: ProviderId): Redacted.Redacted<string> | un
       return Option.getOrUndefined(env.anthropic);
     case 'claude':
       return Option.getOrUndefined(env.claude);
+    case 'chatgpt':
+      // Signed in when Codex's own credentials file is there.
+      return existsSync(join(env.codexHome, 'auth.json')) ? Redacted.make('auth.json') : undefined;
     case 'openai':
       return Option.getOrUndefined(env.openai);
     case 'openrouter':
@@ -151,7 +180,13 @@ const DESCRIPTIONS: Record<
     webSearch: true,
     note: 'Runs Claude Code through the Claude Agent SDK on the plan of whoever made the token (claude setup-token).',
   },
-  openai: { name: 'OpenAI', env: 'OPENAI_API_KEY', webSearch: true },
+  chatgpt: {
+    name: 'ChatGPT subscription',
+    env: 'a Codex sign-in (codex login)',
+    webSearch: true,
+    note: 'Runs Codex through the Codex SDK on the ChatGPT plan that is signed in. Replies start a little later than on other providers: Codex does not stream what the agent is about to say.',
+  },
+  openai: { name: 'OpenAI API', env: 'OPENAI_API_KEY', webSearch: true },
   openrouter: { name: 'OpenRouter', env: 'OPENROUTER_API_KEY', webSearch: false },
   google: { name: 'Google Gemini', env: 'GOOGLE_API_KEY', webSearch: false },
   compatible: { name: 'OpenAI-compatible endpoint', env: 'LLM_API_KEY', webSearch: false },
@@ -196,7 +231,7 @@ export class AgentModels extends Context.Service<
       next: Partial<Record<AgentRole, unknown>>,
     ) => Effect.Effect<ModelSettings, ModelSettingsError>;
   }
->()('@teno/agent/AgentModels') {
+>()('@chorus/agent/AgentModels') {
   /** One fixed `LanguageModel` for both agents, taken from the context. For tests and demos. */
   static readonly fromLanguageModel = Layer.effect(
     AgentModels,
@@ -220,7 +255,7 @@ export class AgentModels extends Context.Service<
     }),
   );
 
-  /** Providers from the environment, the choice from `TENO_HOME/settings/models.json`. */
+  /** Providers from the environment, the choice from `CHORUS_HOME/settings/models.json`. */
   static readonly layer = Layer.effect(
     AgentModels,
     Effect.gen(function* () {
@@ -228,7 +263,25 @@ export class AgentModels extends Context.Service<
       const activity = yield* Activity;
       const scope = yield* Effect.scope;
       const file = join(resolve(env.home), 'settings', 'models.json');
-      const configured = PROVIDER_IDS.filter((id) => keyOf(env, id) !== undefined);
+      // The sign-in file handed over in the environment is put where Codex looks, once.
+      const authFile = join(env.codexHome, 'auth.json');
+      const handed = Option.getOrUndefined(env.codexAuth);
+      if (handed && !existsSync(authFile)) {
+        yield* Effect.sync(() => {
+          mkdirSync(env.codexHome, { recursive: true });
+          writeFileSync(authFile, Redacted.value(handed));
+          chmodSync(authFile, 0o600);
+        }).pipe(
+          Effect.catchDefect((error) =>
+            Effect.logWarning('could not write the Codex sign-in to CODEX_HOME', String(error)),
+          ),
+        );
+      }
+      /** Providers that can be used now. The ChatGPT sign-in can appear while running. */
+      const configured = {
+        includes: (id: ProviderId) => keyOf(env, id) !== undefined,
+        first: () => PROVIDER_IDS.find((id) => keyOf(env, id) !== undefined),
+      };
 
       const defaultModel = (provider: ProviderId, role: AgentRole) => {
         switch (provider) {
@@ -236,6 +289,9 @@ export class AgentModels extends Context.Service<
           case 'claude':
             // The speaker's first word is what people wait for; the worker can take longer.
             return role === 'speaker' ? 'claude-haiku-5-5' : 'claude-sonnet-5-5';
+          case 'chatgpt':
+            // Terra is described as the fast one, Sol as the everyday one.
+            return role === 'speaker' ? 'gpt-6.1-terra' : 'gpt-6.2-sol';
           case 'openai':
             return role === 'speaker' ? 'gpt-6-mini' : 'gpt-6';
           case 'openrouter':
@@ -254,7 +310,9 @@ export class AgentModels extends Context.Service<
         model,
         webSearch: DESCRIPTIONS[provider].webSearch,
         // OpenAI's models reason before answering unless told otherwise.
-        ...(provider === 'openai' && role === 'speaker' ? { effort: 'low' as const } : {}),
+        ...((provider === 'openai' || provider === 'chatgpt') && role === 'speaker'
+          ? { effort: 'low' as const }
+          : {}),
       });
 
       /** A stored or submitted choice, kept only if it names an available provider and a model. */
@@ -264,7 +322,7 @@ export class AgentModels extends Context.Service<
         const provider = v.provider as ProviderId;
         if (!PROVIDER_IDS.includes(provider)) return `${role}: unknown provider`;
         if (!configured.includes(provider)) {
-          return `${role}: ${DESCRIPTIONS[provider].name} is not set up (${DESCRIPTIONS[provider].env} is not in the environment)`;
+          return `${role}: ${DESCRIPTIONS[provider].name} is not set up (needs ${DESCRIPTIONS[provider].env})`;
         }
         const model = typeof v.model === 'string' ? v.model.trim().slice(0, 200) : '';
         if (!model) return `${role}: no model id`;
@@ -285,7 +343,7 @@ export class AgentModels extends Context.Service<
         if (parsed && configured.includes(parsed.provider)) {
           return choiceFor(parsed.provider, parsed.model, role);
         }
-        const provider = configured[0] ?? 'compatible';
+        const provider = configured.first() ?? 'compatible';
         return choiceFor(provider, defaultModel(provider, role), role);
       };
 
@@ -341,6 +399,16 @@ export class AgentModels extends Context.Service<
                 webSearch: choice.webSearch,
                 effort: choice.effort,
                 token: apiKey,
+              });
+            case 'chatgpt':
+              return Effect.succeed<Engine>({
+                kind: 'codex',
+                key,
+                label,
+                model: choice.model,
+                webSearch: choice.webSearch,
+                effort: choice.effort,
+                home: env.codexHome,
               });
             case 'anthropic': {
               const layer = AnthropicLanguageModel.layer({
@@ -459,11 +527,13 @@ export class AgentModels extends Context.Service<
         const base =
           id === 'anthropic' || id === 'claude'
             ? CLAUDE_MODELS
-            : id === 'google'
-              ? GOOGLE_MODELS
-              : id === 'compatible'
-                ? [env.compatibleModel]
-                : [];
+            : id === 'chatgpt'
+              ? CHATGPT_MODELS
+              : id === 'google'
+                ? GOOGLE_MODELS
+                : id === 'compatible'
+                  ? [env.compatibleModel]
+                  : [];
         const current = ROLES.flatMap((role) =>
           settings[role].provider === id ? [settings[role].model] : [],
         );

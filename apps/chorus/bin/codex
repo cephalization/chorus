@@ -1,0 +1,11 @@
+#!/bin/sh
+# The codex CLI the runtime's Codex SDK uses, by name, for signing in by hand:
+#   docker compose exec chorus codex login --device-auth
+# The sign-in is written to CODEX_HOME as a file, where the runtime reads and refreshes it.
+bin=$(find /app/node_modules/.pnpm -path '*node_modules/@openai/codex/bin/codex.js' | head -1)
+if [ -z "$bin" ]; then
+  echo "codex: the @openai/codex package is not installed in this image" >&2
+  exit 1
+fi
+[ -w "${HOME:-/nonexistent}" ] || export HOME=/tmp
+exec node "$bin" -c 'cli_auth_credentials_store="file"' "$@"

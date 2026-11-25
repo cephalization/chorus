@@ -43,7 +43,7 @@ const Overlap = Decision.make({
 });
 
 const cases = [
-  ['addressed question', [{ speaker: 'Sam', text: 'Teno, what year did the Berlin wall fall?' }]],
+  ['addressed question', [{ speaker: 'Sam', text: 'Coral, what year did the Berlin wall fall?' }]],
   [
     'side talk',
     [
@@ -51,13 +51,13 @@ const cases = [
       { speaker: 'Alex', text: 'Yeah, this morning.' },
     ],
   ],
-  ['trailing off', [{ speaker: 'Sam', text: 'Hey Teno, so I was wondering if you could, um' }]],
+  ['trailing off', [{ speaker: 'Sam', text: 'Hey Coral, so I was wondering if you could, um' }]],
   [
     'research',
     [
       {
         speaker: 'Sam',
-        text: 'Teno can you find the latest Node release notes and tell me what changed?',
+        text: 'Coral can you find the latest Node release notes and tell me what changed?',
       },
     ],
   ],
@@ -67,7 +67,7 @@ const program = Effect.gen(function* () {
   for (const [name, transcript] of cases) {
     const t = Date.now();
     const r = yield* DecisionModel.decide(Turn, {
-      input: { agent: 'Teno', occupants: 3, transcript },
+      input: { agent: 'Coral', occupants: 3, transcript },
     });
     const a = r.answers;
     console.log(
@@ -82,7 +82,7 @@ const program = Effect.gen(function* () {
     const t = Date.now();
     const r = yield* DecisionModel.decide(Overlap, {
       input: {
-        agent: 'Teno',
+        agent: 'Coral',
         agentSaying: 'The Berlin wall fell in nineteen eighty nine, after',
         said: { speaker: 'Sam', text },
       },

@@ -1,15 +1,35 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { AudioLines, ChevronRight, FileText, Images, Keyboard } from 'lucide-react';
+import {
+  AudioLines,
+  ChevronRight,
+  FileAudio,
+  FileText,
+  FileVideo,
+  Images,
+  Keyboard,
+  Maximize2,
+  PanelRightOpen,
+  X,
+} from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { DecisionBadge, ToneBadge } from '@/components/status';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { VerdictBars } from '@/components/verdict';
 import { clock, initials, ms } from '@/lib/format';
-import { isImage, rawUrl } from '@/lib/files';
+import { isImage, mediaKind, rawUrl } from '@/lib/files';
 import { cn } from '@/lib/utils';
 import { useWorkspace } from '@/workspace/store';
+import { tabId } from '@/workspace/tabs';
 import type { Classification, Line } from '@/zero/schema';
 
 export type TranscriptLine = Line & { readonly classifications: ReadonlyArray<Classification> };
@@ -19,6 +39,135 @@ const hue = (id: string) => {
   let h = 0;
   for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
   return HUES[h % HUES.length]!;
+};
+
+/**
+ * One picture, large, over the page. The buttons in its corner fill the screen with it and
+ * open it as a file in a tab.
+ */
+const ImagePreview = ({
+  path,
+  onClose,
+  onOpenFile,
+}: {
+  path: string | undefined;
+  onClose: () => void;
+  onOpenFile: (path: string) => void;
+}) => {
+  const frame = useRef<HTMLDivElement>(null);
+  // Kept while the dialog closes, so the picture does not vanish before it has faded out.
+  const shown = useRef(path);
+  if (path) shown.current = path;
+  const current = shown.current;
+  const fullscreen = () => {
+    const el = frame.current;
+    // Phones have no fullscreen for a picture: there it opens by itself in a new tab.
+    if (el?.requestFullscreen) void el.requestFullscreen().catch(() => undefined);
+    else if (current) window.open(rawUrl(current), '_blank', 'noopener');
+  };
+  return (
+    <Dialog open={path !== undefined} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent
+        showCloseButton={false}
+        className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 p-0 sm:max-w-5xl"
+      >
+        <DialogHeader className="flex-row items-center gap-2 border-b py-2 pr-2 pl-4">
+          <DialogTitle className="min-w-0 flex-1 truncate font-mono text-sm font-normal">
+            {current ? `/${current}` : ''}
+          </DialogTitle>
+          <DialogDescription className="sr-only">
+            A picture shown in the conversation.
+          </DialogDescription>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-8"
+            title="Open the file in a tab"
+            onClick={() => current && onOpenFile(current)}
+          >
+            <FileText />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-8"
+            title="Fullscreen"
+            onClick={fullscreen}
+          >
+            <Maximize2 />
+          </Button>
+          <DialogClose asChild>
+            <Button variant="ghost" size="icon" className="size-8" title="Close">
+              <X />
+            </Button>
+          </DialogClose>
+        </DialogHeader>
+        <div
+          ref={frame}
+          className="bg-muted/30 flex min-h-0 flex-1 items-center justify-center overflow-auto p-4 fullscreen:bg-black fullscreen:p-0"
+        >
+          {current && (
+            <img
+              src={rawUrl(current)}
+              alt={current}
+              className="max-h-full max-w-full object-contain"
+            />
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+};
+
+/** What kind of file a path names, in a word, for its card. */
+const fileKind = (path: string) => {
+  const media = mediaKind(path);
+  if (media === 'audio') return 'Audio';
+  if (media === 'video') return 'Video';
+  if (/\.(md|markdown)$/i.test(path)) return path.startsWith('notes/') ? 'Note' : 'Document';
+  if (/\.(log|txt)$/i.test(path)) return 'Text';
+  if (/\.(diff|patch)$/i.test(path)) return 'Diff';
+  if (/\.(json|ya?ml|toml|csv)$/i.test(path)) return 'Data';
+  return 'File';
+};
+
+/**
+ * A file an agent referred to, as a card: what it is, its name, and where it lives. Sound and
+ * video play in the card. Clicking it opens the file beside the conversation.
+ */
+const FileCard = ({ path, onOpen }: { path: string; onOpen: () => void }) => {
+  const media = mediaKind(path);
+  const at = path.lastIndexOf('/');
+  const name = path.slice(at + 1);
+  const folder = `/${path.slice(0, Math.max(at, 0))}`;
+  const Icon = media === 'audio' ? FileAudio : media === 'video' ? FileVideo : FileText;
+  return (
+    <div className="bg-muted/40 overflow-hidden rounded-md border">
+      <button
+        type="button"
+        title={`Open /${path} beside this conversation`}
+        onClick={onOpen}
+        className="hover:bg-accent/60 focus-visible:ring-ring/50 flex w-full items-center gap-3 px-3 py-2 text-left outline-none focus-visible:ring-[3px]"
+      >
+        <span className="bg-background text-muted-foreground flex size-8 shrink-0 items-center justify-center rounded-md border">
+          <Icon className="size-4" />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-medium">{name}</span>
+          <span className="text-muted-foreground block truncate text-xs">
+            {fileKind(path)} · <span className="font-mono">{folder}</span>
+          </span>
+        </span>
+        <PanelRightOpen className="text-muted-foreground size-4 shrink-0" />
+      </button>
+      {media === 'audio' && (
+        <audio src={rawUrl(path)} controls preload="none" className="w-full border-t" />
+      )}
+      {media === 'video' && (
+        <video src={rawUrl(path)} controls preload="metadata" className="w-full border-t" />
+      )}
+    </div>
+  );
 };
 
 /** Files an agent showed: pictures drawn in place, anything else as a link. Each opens its file. */
@@ -36,8 +185,21 @@ const Shown = ({ line, agent }: { line: TranscriptLine; agent: string }) => {
     }
   }, [line.text]);
   const name = (path: string) => path.split('/').pop() ?? path;
+  /** A file opens in a tab next to this conversation's, so both stay in view. */
+  const openBeside = (path: string) =>
+    open({ kind: 'file', path }, { beside: tabId({ kind: 'session', id: line.sessionId }) });
+  /** The picture being looked at in the preview, if any. */
+  const [looking, setLooking] = useState<string>();
   return (
     <div className="flex gap-3 px-4 py-2">
+      <ImagePreview
+        path={looking}
+        onClose={() => setLooking(undefined)}
+        onOpenFile={(path) => {
+          setLooking(undefined);
+          openBeside(path);
+        }}
+      />
       <Avatar className="size-7">
         <AvatarFallback className="bg-primary/15 text-primary text-xs">
           <Images className="size-3.5" />
@@ -51,14 +213,14 @@ const Shown = ({ line, agent }: { line: TranscriptLine; agent: string }) => {
           </span>
         </div>
         {shown.caption && <p className="text-sm leading-relaxed wrap-anywhere">{shown.caption}</p>}
-        <div className="mt-2 grid grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] gap-2">
+        <div className="mt-2 grid grid-cols-[repeat(auto-fill,minmax(14rem,1fr))] gap-2">
           {shown.paths.map((path) =>
             isImage(path) ? (
               <button
                 key={path}
                 type="button"
-                title={`Open /${path}`}
-                onClick={() => open({ kind: 'file', path })}
+                title={`Look at ${name(path)}`}
+                onClick={() => setLooking(path)}
                 className="bg-muted/40 hover:border-ring focus-visible:ring-ring/50 overflow-hidden rounded-md border text-left outline-none focus-visible:ring-[3px]"
               >
                 <img
@@ -72,16 +234,7 @@ const Shown = ({ line, agent }: { line: TranscriptLine; agent: string }) => {
                 </span>
               </button>
             ) : (
-              <Button
-                key={path}
-                variant="outline"
-                size="sm"
-                className="justify-start font-mono text-xs"
-                onClick={() => open({ kind: 'file', path })}
-              >
-                <FileText />
-                <span className="truncate">{name(path)}</span>
-              </Button>
+              <FileCard key={path} path={path} onOpen={() => openBeside(path)} />
             ),
           )}
         </div>

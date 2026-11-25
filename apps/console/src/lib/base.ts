@@ -1,6 +1,6 @@
 /**
  * Where the console is served from. Usually the top of its address, but it can be put under a
- * path (CONSOLE_BASE=/teno) to share an address with other things. The server writes that
+ * path (CONSOLE_BASE=/chorus) to share an address with other things. The server writes that
  * path into the page's <base> element; everything the browser asks for goes through `at`.
  */
 export const BASE = new URL(document.baseURI).pathname.replace(/\/+$/, '');

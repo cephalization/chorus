@@ -43,7 +43,7 @@ const nameOf = (m: MemberLike) => m.nick || m.user?.global_name || m.user?.usern
 
 /** Gateway-fed per-guild voice state (dfx doesn't cache voice states). */
 export class GuildState extends Context.Service<GuildState, GuildStateShape>()(
-  '@teno/host-discord/GuildState',
+  '@chorus/host-discord/GuildState',
 ) {
   static readonly layer = Layer.effect(
     GuildState,

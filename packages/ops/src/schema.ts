@@ -39,6 +39,7 @@ create table if not exists session (
   last_activity double precision not null
 );
 alter table session add column if not exists repo text;
+alter table session add column if not exists preview_port integer;
 create index if not exists session_started on session (started_at);
 
 create table if not exists line (

@@ -10,8 +10,8 @@ import { schema } from './schema.ts';
  */
 /**
  * The sync client refuses a server address with more than one path segment, so under a base
- * path (/teno) it cannot be told `/teno/zero`. It is given `/zero`, and the sockets it opens
- * to this origin's `/zero/…` are opened at `/teno/zero/…` instead.
+ * path (/chorus) it cannot be told `/chorus/zero`. It is given `/zero`, and the sockets it opens
+ * to this origin's `/zero/…` are opened at `/chorus/zero/…` instead.
  */
 if (BASE) {
   const Native = window.WebSocket;

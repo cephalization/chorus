@@ -6,7 +6,7 @@
 FROM ghcr.io/voidzero-dev/vite-plus:1.6.0 AS build
 WORKDIR /app
 COPY --chown=vp:vp package.json pnpm-lock.yaml pnpm-workspace.yaml .node-version ./
-COPY --chown=vp:vp apps/teno/package.json apps/teno/
+COPY --chown=vp:vp apps/chorus/package.json apps/chorus/
 COPY --chown=vp:vp apps/console/package.json apps/console/
 COPY --chown=vp:vp packages/agent/package.json packages/agent/
 COPY --chown=vp:vp packages/core/package.json packages/core/
@@ -15,7 +15,7 @@ COPY --chown=vp:vp packages/conversations/package.json packages/conversations/
 COPY --chown=vp:vp packages/host-discord/package.json packages/host-discord/
 COPY --chown=vp:vp packages/host-web/package.json packages/host-web/
 COPY --chown=vp:vp packages/ops/package.json packages/ops/
-RUN vp install --frozen-lockfile --filter @teno/console...
+RUN vp install --frozen-lockfile --filter @chorus/console...
 COPY --chown=vp:vp apps/console apps/console
 # Row and protocol types shared with the runtime.
 COPY --chown=vp:vp packages/ops/src packages/ops/src

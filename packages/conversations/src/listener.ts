@@ -1,5 +1,5 @@
-import { Activity, type Handlers, type VoiceInput } from '@teno/core';
-import { SpeechToText, muxOggOpus, opusPacketSamples } from '@teno/speech';
+import { Activity, type Handlers, type VoiceInput } from '@chorus/core';
+import { SpeechToText, muxOggOpus, opusPacketSamples } from '@chorus/speech';
 import { Cause, Effect, Stream } from 'effect';
 import { conversationConfig } from './config.ts';
 import { Floor } from './floor.ts';

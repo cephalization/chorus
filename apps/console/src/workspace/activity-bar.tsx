@@ -6,14 +6,14 @@ import {
   Gauge,
   LogOut,
   MessagesSquare,
-  MonitorPlay,
   Moon,
   RotateCcw,
   Settings,
+  SquareTerminal,
   Sun,
   type LucideIcon,
 } from 'lucide-react';
-import { useEffect, useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { dropAllDatabases } from '@rocicorp/zero';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import {
@@ -25,13 +25,13 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { auth, previewAddress, useUser } from '@/lib/auth';
+import { auth, useUser } from '@/lib/auth';
 import { at } from '@/lib/base';
 import { initials } from '@/lib/format';
 import { toggleTheme, useDark } from '@/lib/theme';
 import { cn } from '@/lib/utils';
 import { queries } from '@/zero/queries';
-import { useWorkspace, type Activity } from './store.ts';
+import { useFocus, useWorkspace, type Activity } from './store.ts';
 
 const ACTIVITIES: ReadonlyArray<{ id: Activity; label: string; icon: LucideIcon }> = [
   { id: 'sessions', label: 'Sessions', icon: MessagesSquare },
@@ -132,11 +132,12 @@ export const ActivityBar = ({
   horizontal?: boolean;
 }) => {
   const { show, reset, open } = useWorkspace();
+  const user = useUser();
+  // A new terminal starts in the repository of the session in view.
+  const focus = useFocus();
+  const [focused] = useQuery(queries.sessions.byId({ id: focus.sessionId ?? '' }));
+  const repo = focused?.repo ?? undefined;
   const dark = useDark();
-  const [preview, setPreview] = useState<string>();
-  useEffect(() => {
-    void previewAddress().then(setPreview, () => undefined);
-  }, []);
   const [live] = useQuery(queries.sessions.live());
   const [agents] = useQuery(queries.agents());
   const counts: Partial<Record<Activity, number>> = {
@@ -164,13 +165,24 @@ export const ActivityBar = ({
         </BarButton>
       ))}
       <div className="flex-1" />
-      {preview && (
+      {user.owner && (
         <BarButton
-          label="Open the preview: the server the worker is showing"
+          label={
+            repo
+              ? `New terminal in the sandbox, in ${repo.split('/')[1]}`
+              : 'New terminal in the sandbox'
+          }
           horizontal={horizontal}
-          onClick={() => window.open(preview, '_blank', 'noopener')}
+          onClick={() =>
+            open({
+              kind: 'terminal',
+              id: crypto.randomUUID().slice(0, 8),
+              // Where the workers keep this session's repository, when it has one.
+              ...(repo ? { cwd: `/work/repos/${repo.split('/')[1]}` } : {}),
+            })
+          }
         >
-          <MonitorPlay />
+          <SquareTerminal />
         </BarButton>
       )}
       <BarButton label="Reset the tab layout" horizontal={horizontal} onClick={reset}>

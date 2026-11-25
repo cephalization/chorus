@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Hooks, unknownRoomContext, type SessionEndReason, type SessionRef } from '@teno/core';
+import { Hooks, unknownRoomContext, type SessionEndReason, type SessionRef } from '@chorus/core';
 import {
   Cause,
   Context,
@@ -40,7 +40,7 @@ export type JoinResult =
  * maxQueuedPackets: per-speaker queue (~20ms per packet) before the stream is dropped as a
  * gap. Opus packets are <= 1275 bytes, so 50 packets (~1s) also bounds memory to < 64 KiB.
  */
-export const VoiceLimits = Context.Reference('@teno/host-discord/VoiceLimits', {
+export const VoiceLimits = Context.Reference('@chorus/host-discord/VoiceLimits', {
   defaultValue: () => ({ maxStreamsPerGuild: 10, maxQueuedPackets: 50, connectTimeoutMs: 20_000 }),
 });
 
@@ -76,7 +76,7 @@ export class Sessions extends Context.Service<
     readonly hasConsent: (guildId: string, userId: string) => boolean;
     readonly setConsent: (guildId: string, userId: string, on: boolean) => Effect.Effect<void>;
   }
->()('@teno/host-discord/Sessions') {
+>()('@chorus/host-discord/Sessions') {
   static readonly layer = Layer.effect(
     Sessions,
     Effect.gen(function* () {

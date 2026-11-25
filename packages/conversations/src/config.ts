@@ -22,5 +22,10 @@ export const conversationConfig = Config.all({
   yieldMs: Config.Int('VOICE_YIELD_MS').pipe(Config.withDefault(1_200)),
   /** Longest the agent holds ready speech waiting for a gap before speaking anyway. */
   floorWaitMs: Config.Int('VOICE_FLOOR_WAIT_MS').pipe(Config.withDefault(6_000)),
+  /**
+   * Longest that speech nobody asked for just now (a worker's result, its progress) waits for
+   * people to stop talking. It is not dropped when someone talks; past this it is.
+   */
+  newsWaitMs: Config.Int('VOICE_NEWS_WAIT_MS').pipe(Config.withDefault(45_000)),
 });
 export type ConversationConfig = Config.Success<typeof conversationConfig>;

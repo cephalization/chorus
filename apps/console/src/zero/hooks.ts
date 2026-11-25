@@ -1,6 +1,6 @@
 import { useQuery } from '@rocicorp/zero/react';
 import { useMemo } from 'react';
-import type { Metric } from '@teno/ops/rows';
+import type { Metric } from '@chorus/ops/rows';
 import { percentile } from '@/lib/format';
 import { queries } from './queries.ts';
 

@@ -8,8 +8,11 @@ import type { Pane } from './tabs.ts';
 export type Activity = 'sessions' | 'files' | 'agents' | 'monitor';
 
 export type WorkspaceActions = {
-  /** Select the tab showing this, adding it first when it is not open. */
-  readonly open: (pane: Pane) => void;
+  /**
+   * Select the tab showing this, adding it first when it is not open. With `beside`, a tab
+   * that is not open yet is added next to that tab, to its right, so that both are in view.
+   */
+  readonly open: (pane: Pane, options?: { readonly beside?: string | undefined }) => void;
   readonly close: (tabId: string) => void;
   /** Put every tab back where a new browser would have it. */
   readonly reset: () => void;

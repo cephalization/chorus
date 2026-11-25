@@ -1,4 +1,4 @@
-import { VoiceOutput, VoiceOutputError } from '@teno/core';
+import { VoiceOutput, VoiceOutputError } from '@chorus/core';
 import { Context, Effect, Layer } from 'effect';
 import type { VoiceLink } from './voice.ts';
 
@@ -9,7 +9,7 @@ export class Playback extends Context.Service<
     readonly register: (sessionId: string, link: VoiceLink) => Effect.Effect<void>;
     readonly unregister: (sessionId: string) => Effect.Effect<void>;
   }
->()('@teno/host-discord/Playback') {
+>()('@chorus/host-discord/Playback') {
   /** Provides both the registry (for Sessions) and VoiceOutput (for features). */
   static readonly layer = Layer.effectContext(
     Effect.sync(() => {

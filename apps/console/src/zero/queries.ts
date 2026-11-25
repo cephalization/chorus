@@ -34,7 +34,7 @@ export const queries = defineQueries({
 
   /** The latest lines of one conversation, newest first, each with its classifications. */
   lines: defineQuery(
-    z.object({ sessionId: z.string(), limit: z.number().int().min(1).max(2000) }),
+    z.object({ sessionId: z.string(), limit: z.number().int().min(1).max(50_000) }),
     ({ args: { sessionId, limit } }) =>
       zql.line
         .where('sessionId', sessionId)

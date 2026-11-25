@@ -1,5 +1,5 @@
 {
-  "name": "@teno/ops",
+  "name": "@chorus/ops",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -11,8 +11,8 @@
     "simulate": "node scripts/simulate.ts"
   },
   "dependencies": {
-    "@teno/conversations": "workspace:*",
-    "@teno/core": "workspace:*",
+    "@chorus/conversations": "workspace:*",
+    "@chorus/core": "workspace:*",
     "effect": "catalog:",
     "postgres": "catalog:"
   },

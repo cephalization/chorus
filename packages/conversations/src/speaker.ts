@@ -1,5 +1,5 @@
-import { Activity, VoiceOutput, type VoiceOutputError } from '@teno/core';
-import { OI, TextToSpeech, kind, type SpeechOptions, type UpstreamError } from '@teno/speech';
+import { Activity, VoiceOutput, type VoiceOutputError } from '@chorus/core';
+import { OI, TextToSpeech, kind, type SpeechOptions, type UpstreamError } from '@chorus/speech';
 import {
   Cause,
   Context,
@@ -21,6 +21,11 @@ import { hasWords, sentences, speakable } from './text.ts';
 export type SayOptions = SpeechOptions & {
   /** Hold the first word at least this long (generation and synthesis proceed meanwhile). */
   readonly waitMs?: number | undefined;
+  /**
+   * The words are news the room has not asked for just now (a worker's result). They wait for
+   * people to stop talking, up to `newsWaitMs`, where a reply would be dropped.
+   */
+  readonly news?: boolean | undefined;
 };
 
 export type SayResult = {
@@ -60,7 +65,7 @@ export class Speaker extends Context.Service<
     /** The session is over: stop and release its bookkeeping. */
     readonly close: (sessionId: string) => Effect.Effect<void>;
   }
->()('@teno/conversations/Speaker') {
+>()('@chorus/conversations/Speaker') {
   static readonly layer = Layer.effect(
     Speaker,
     Effect.gen(function* () {
@@ -79,22 +84,28 @@ export class Speaker extends Context.Service<
        * Hold until `readyAt` and a gap in the conversation. Returns who took the floor if someone
        * talked for `yieldMs` (what the agent was about to say was decided before they spoke).
        */
-      const awaitFloor = (sessionId: string, readyAt: number) =>
+      const awaitFloor = (sessionId: string, readyAt: number, news: boolean) =>
         Effect.gen(function* () {
-          const giveUpAt = Math.max(readyAt, Date.now()) + cfg.floorWaitMs;
+          const start = Math.max(readyAt, Date.now());
+          const giveUpAt = start + cfg.floorWaitMs;
+          const newsUntil = start + cfg.newsWaitMs;
           while (true) {
             let held = false;
+            let talker: string | undefined;
             if (cfg.yieldMs > 0) {
               for (const [id, f] of floor.talking(sessionId)) {
                 if (!floor.holdsFloor(sessionId, id)) continue;
-                if (f.voicedMs >= cfg.yieldMs) return Option.some(f.name);
+                if (f.voicedMs >= cfg.yieldMs) talker = f.name;
                 if (f.voicedMs >= 200) held = true;
               }
             }
             const now = Date.now();
+            // A reply is dropped for someone who talks: it answered what was said before them.
+            // News is still news after they finish, so it waits for them.
+            if (talker !== undefined && (!news || now >= newsUntil)) return Option.some(talker);
             if (!held && now >= readyAt) return Option.none<string>();
             // No gap for a while: speak anyway rather than lose the words.
-            if (now >= giveUpAt) return Option.none<string>();
+            if (talker === undefined && now >= giveUpAt) return Option.none<string>();
             yield* Effect.sleep('50 millis');
           }
         });
@@ -146,7 +157,7 @@ export class Speaker extends Context.Service<
           return Stream.runForEach(clips, ([text, audio]) =>
             Effect.gen(function* () {
               if (progress.spoken.length === 0) {
-                const taker = yield* awaitFloor(sessionId, readyAt);
+                const taker = yield* awaitFloor(sessionId, readyAt, options?.news === true);
                 if (Option.isSome(taker)) return yield* new FloorTaken({ by: taker.value });
               }
               progress.spoken.push(text);

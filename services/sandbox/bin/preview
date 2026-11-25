@@ -1,17 +1,30 @@
 #!/usr/bin/env node
-// Choose which local port people see when they open the preview from the console.
+// Choose which local port people see when they open a conversation's preview in the console.
 const api = `http://127.0.0.1:${process.env.SANDBOX_PORT ?? 8070}/preview`;
-const [arg] = process.argv.slice(2);
-const show = ({ port }) =>
-  console.log(port ? `the preview shows port ${port}` : 'nothing is being previewed');
+const usage = `usage:
+  preview <port> --for <conversation id>   show the server on that port for the conversation
+  preview off --for <conversation id>      stop showing it
+  preview                                  list what is being shown`;
+const args = process.argv.slice(2);
+const at = args.indexOf('--for');
+const session = at >= 0 ? args[at + 1] : undefined;
+const [what] = args.filter((_, i) => at < 0 || (i !== at && i !== at + 1));
+const show = ({ previews }) => {
+  const all = Object.entries(previews);
+  console.log(
+    all.length
+      ? all.map(([id, port]) => `${id}  port ${port}`).join('\n')
+      : 'nothing is being previewed',
+  );
+};
 
-if (arg === undefined) {
+if (what === undefined && !session) {
   show(await (await fetch(api)).json());
-} else if (arg === 'off' || /^\d+$/.test(arg)) {
+} else if (session && (what === 'off' || /^\d+$/.test(what ?? ''))) {
   const res = await fetch(api, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ port: arg === 'off' ? null : Number(arg) }),
+    body: JSON.stringify({ session, port: what === 'off' ? null : Number(what) }),
   });
   const answer = await res.json();
   if (!res.ok) {
@@ -20,6 +33,6 @@ if (arg === undefined) {
   }
   show(answer);
 } else {
-  console.error('usage: preview <port> | preview off | preview');
+  console.error(usage);
   process.exit(2);
 }
