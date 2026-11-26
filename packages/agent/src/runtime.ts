@@ -11,7 +11,18 @@ import { PAGE_STYLE_GUIDE } from '@chorus/core/page-style';
 import { mkdir, readdir, readFile, stat, statfs, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { realpath } from 'node:fs/promises';
-import { Cause, Config, Effect, FiberMap, Layer, Option, Scope, Semaphore, Stream } from 'effect';
+import {
+  Cause,
+  Config,
+  Effect,
+  Exit,
+  FiberMap,
+  Layer,
+  Option,
+  Scope,
+  Semaphore,
+  Stream,
+} from 'effect';
 import {
   makePageWriter,
   makeSpeakerAgent,
@@ -70,8 +81,13 @@ export const agentConfig = Config.all({
   summaryEvery: Config.Int('AGENT_SUMMARY_EVERY').pipe(Config.withDefault(60)),
   /** How much of the standing summary an agent is given when it takes a conversation up. */
   summaryMaxChars: Config.Int('AGENT_SUMMARY_MAX_CHARS').pipe(Config.withDefault(6_000)),
-  /** How many workers there can be: each works for one conversation at a time. */
-  workerCount: Config.Int('AGENT_WORKERS').pipe(Config.withDefault(3)),
+  /**
+   * The most workers there can be, each working for one conversation at a time. 0 is no limit:
+   * a worker is started whenever work is asked for and every existing one is busy.
+   */
+  workerCount: Config.Int('AGENT_WORKERS').pipe(Config.withDefault(0)),
+  /** A worker with nothing to do for this long is stopped. One worker is always kept. */
+  workerIdleMinutes: Config.Number('AGENT_WORKER_IDLE_MINUTES').pipe(Config.withDefault(10)),
   /** The speaker is given a worker's progress report at most this often per conversation. */
   progressGapMs: Config.Int('AGENT_PROGRESS_GAP_MS').pipe(Config.withDefault(45_000)),
   /** Free space on the workspace's disk below which a turn says the disk is low. */
@@ -363,6 +379,7 @@ export const AgentRuntime = Layer.effectDiscard(
         maxSteps: cfg.maxSteps,
         maxHistory: cfg.maxHistory,
         show: (sessionId, paths, caption, open) => show(sessionId, paths, caption, open),
+        showSession: (sessionId, target) => showSession(sessionId, target),
         openView: (sessionId, what, target) => openView(sessionId, what, target),
         moveLines: (sessionId, to, since, until) => moveBySpeaker(sessionId, to, since, until),
         page: (request) => page(request),
@@ -525,12 +542,20 @@ export const AgentRuntime = Layer.effectDiscard(
       );
 
     /**
-     * The workers. One is made the first time work is asked for, and another when work is asked
-     * for in a conversation while every existing one is busy, up to `workerCount`. A worker
-     * keeps its own messages, so a conversation goes back to the worker that has its work.
+     * The workers. One is started with the runtime, and another whenever work is asked for in a
+     * conversation while every existing one is busy (up to `workerCount`, when that is set). A
+     * worker keeps its own messages, so a conversation goes back to the worker that has its
+     * work. A worker that has had nothing to do for `workerIdleMinutes` is stopped, and its
+     * messages go with it; the conversation's files and standing summary remain.
      */
     type Slot = {
       readonly agent: WorkerAgent;
+      /** Its position in the names: 0 is `worker`, 1 is `worker-2`. Reused after a stop. */
+      readonly index: number;
+      /** Closing this stops the worker. */
+      readonly scope: Scope.Closeable;
+      /** When it last had nothing left to do. */
+      idleSince: number;
       /** Turns running or waiting on this worker. */
       turns: number;
       /** The conversation it last worked for. */
@@ -726,6 +751,33 @@ export const AgentRuntime = Layer.effectDiscard(
         }`;
       });
 
+    /** Put a card for another session in a conversation's transcript. */
+    const showSession = (sessionId: string, target: string) =>
+      Effect.gen(function* () {
+        const events = yield* inbox.read(sessionId).pipe(Effect.orElseSucceed(() => []));
+        if (events.length === 0) return `No such conversation: ${sessionId}`;
+        const k = known.get(target);
+        if (!k) return `No such session: ${target}`;
+        if (target === sessionId) return 'That is the session the people are already in.';
+        const recent = events
+          .slice(-SHOWN_WITHIN_LINES)
+          .some(
+            (e) =>
+              (e.type === 'session_shown' || e.type === 'session_opened') && e.sessionId === target,
+          );
+        if (recent) {
+          return 'Its card is already among the latest lines of the conversation; nothing was added.';
+        }
+        yield* inbox
+          .append(sessionId, {
+            type: 'session_shown',
+            t: Date.now(),
+            sessionId: target,
+            title: k.title,
+          })
+          .pipe(Effect.orElseSucceed(() => undefined));
+        return `A card for "${k.title}" is in the conversation.`;
+      });
     /** Open a conversation's preview, or another session, beside it for the person who asked. */
     const openView = (sessionId: string, what: 'preview' | 'session', target: string | undefined) =>
       Effect.gen(function* () {
@@ -762,7 +814,7 @@ export const AgentRuntime = Layer.effectDiscard(
       });
     const realHome = realpath(resolve(cfg.home)).catch(() => resolve(cfg.home));
 
-    const makeWorker = (index: number) =>
+    const makeWorker = (index: number, within: Scope.Scope) =>
       makeWorkerAgent({
         name: index === 0 ? 'worker' : `worker-${index + 1}`,
         role: 'worker',
@@ -775,7 +827,44 @@ export const AgentRuntime = Layer.effectDiscard(
         show,
         preview,
         page: (request) => page(request),
-      }).pipe(Scope.provide(scope), Effect.provide(services));
+      }).pipe(Scope.provide(within), Effect.provide(services));
+    /** May another worker be started? */
+    const room = () => cfg.workerCount <= 0 || slots.length < cfg.workerCount;
+    /** Start one more worker, under the lowest name not in use. Call with the permit held. */
+    const addWorker = Effect.gen(function* () {
+      let index = 0;
+      while (slots.some((s) => s.index === index)) index++;
+      const own = yield* Scope.fork(scope);
+      const slot: Slot = {
+        agent: yield* makeWorker(index, own),
+        index,
+        scope: own,
+        turns: 0,
+        last: undefined,
+        idleSince: Date.now(),
+      };
+      slots.push(slot);
+      return slot;
+    });
+    /** One turn fewer on a worker. */
+    const release = (slot: Slot) => {
+      if (--slot.turns === 0) slot.idleSince = Date.now();
+    };
+    /** Stop the workers that have gone unused, longest unused first, keeping one. */
+    const stopIdle = picking.withPermit(
+      Effect.gen(function* () {
+        const before = Date.now() - cfg.workerIdleMinutes * 60_000;
+        const unused = slots
+          .filter((s) => s.turns === 0 && s.idleSince <= before)
+          .sort((a, b) => a.idleSince - b.idleSince);
+        for (const slot of unused) {
+          if (slots.length <= 1) break;
+          slots.splice(slots.indexOf(slot), 1);
+          yield* Scope.close(slot.scope, Exit.void);
+          activity.emit({ type: 'agent_stopped', t: Date.now(), agent: slot.agent.name });
+        }
+      }),
+    );
 
     /**
      * The standing summary of each conversation: a file a worker rewrites as the conversation
@@ -819,20 +908,14 @@ export const AgentRuntime = Layer.effectDiscard(
           Effect.gen(function* () {
             const idle = slots.filter((s) => s.turns === 0);
             const mine = idle.find((s) => s.last === sessionId) ?? idle[0];
-            if (mine) return mine;
-            if (slots.length >= Math.max(1, cfg.workerCount)) return undefined;
-            const made: Slot = {
-              agent: yield* makeWorker(slots.length),
-              turns: 0,
-              last: undefined,
-            };
-            slots.push(made);
-            return made;
+            const slot = mine ?? (room() ? yield* addWorker : undefined);
+            // Counted while the permit is held, so the worker is not stopped before it starts.
+            if (slot) slot.turns++;
+            return slot;
           }),
         );
         if (!slot) return;
         summarizing.add(sessionId);
-        slot.turns++;
         const file = resolve(cfg.home, summaryPath(sessionId));
         const before = yield* Effect.promise(() =>
           stat(file).then(
@@ -860,7 +943,7 @@ export const AgentRuntime = Layer.effectDiscard(
             ),
             Effect.ensuring(
               Effect.sync(() => {
-                slot.turns--;
+                release(slot);
                 summarizing.delete(sessionId);
               }),
             ),
@@ -873,31 +956,33 @@ export const AgentRuntime = Layer.effectDiscard(
         );
       });
 
-    // Claude Code takes a few seconds to start: two workers are made now, not in front of the
-    // first requests, so that a second conversation (or a summary) does not wait for one.
-    for (let i = 0; i < Math.min(2, Math.max(1, cfg.workerCount)); i++) {
-      slots.push({ agent: yield* makeWorker(i), turns: 0, last: undefined });
-    }
+    // Claude Code takes a few seconds to start: one worker is made now and kept, so the first
+    // request does not wait for it.
+    yield* picking.withPermit(addWorker);
+    yield* Effect.forkScoped(
+      Effect.sleep('1 minute').pipe(
+        Effect.andThen(stopIdle),
+        Effect.catchCause(() => Effect.void),
+        Effect.forever,
+      ),
+    );
 
-    /** The worker for a conversation's next turn. */
+    /** The worker for a conversation's next turn, with that turn counted on it. */
     const pick = (sessionId: string) =>
       picking.withPermit(
         Effect.gen(function* () {
           const mine = jobs.get(sessionId)?.slot ?? slots.find((s) => s.last === sessionId);
-          const idle = slots.find((s) => s.turns === 0);
-          // Its own worker while that one is at work on it or free; otherwise any free one.
-          if (mine && (jobs.has(sessionId) || mine.turns === 0)) return mine;
-          if (idle) return idle;
-          if (slots.length < Math.max(1, cfg.workerCount)) {
-            const slot: Slot = {
-              agent: yield* makeWorker(slots.length),
-              turns: 0,
-              last: undefined,
-            };
-            slots.push(slot);
-            return slot;
-          }
-          return slots.reduce((least, s) => (s.turns < least.turns ? s : least));
+          // Its own worker while that one is at work on it or free; otherwise any free one,
+          // then a new one. Only at the limit does a conversation wait behind another.
+          const slot =
+            mine && (jobs.has(sessionId) || mine.turns === 0)
+              ? mine
+              : (slots.find((s) => s.turns === 0) ??
+                (room()
+                  ? yield* addWorker
+                  : slots.reduce((least, s) => (s.turns < least.turns ? s : least))));
+          slot.turns++;
+          return slot;
         }),
       );
 
@@ -912,7 +997,6 @@ export const AgentRuntime = Layer.effectDiscard(
     ): Effect.Effect<void> =>
       Effect.gen(function* () {
         const slot = yield* pick(sessionId);
-        slot.turns++;
         slot.last = sessionId;
         const fresh = !jobs.has(sessionId);
         const job: Job = jobs.get(sessionId) ?? {
@@ -937,7 +1021,7 @@ export const AgentRuntime = Layer.effectDiscard(
         }
         const done = (failed: boolean) =>
           Effect.suspend(() => {
-            slot.turns--;
+            release(slot);
             if (--job.turns > 0 || jobs.get(sessionId) !== job) return Effect.void;
             jobs.delete(sessionId);
             // A turn that ended without a handoff still ends the row people are watching.

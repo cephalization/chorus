@@ -307,6 +307,12 @@ export type ActivityEvent =
       readonly worker: string;
     }
   | {
+      /** A worker was stopped after going unused. One of the same name may be started later. */
+      readonly type: 'agent_stopped';
+      readonly t: number;
+      readonly agent: string;
+    }
+  | {
       /** Who is in a session's voice call now: participant id to display name. */
       readonly type: 'presence';
       readonly t: number;

@@ -1,4 +1,5 @@
 /** The panel beside the activity bar: a list to pick from. Picking opens a tab. */
+import { STATUS, atWork } from '@/lib/agents';
 import { useQuery } from '@rocicorp/zero/react';
 import { MAIN_SESSION_ID } from '@chorus/host-web/protocol';
 import type { SessionWork } from '@chorus/ops/rows';
@@ -79,7 +80,8 @@ const Row = ({
     <Item
       size="sm"
       asChild
-      className={cn(current ? 'bg-accent' : focus.open.has(id) && 'bg-accent/40')}
+      // Full width: a row that sits in a wrapper of its own would otherwise be as wide as its text.
+      className={cn('w-full', current ? 'bg-accent' : focus.open.has(id) && 'bg-accent/40')}
     >
       <button type="button" className="text-left" onClick={() => open(pane)}>
         <ItemMedia>{media}</ItemMedia>
@@ -305,8 +307,6 @@ const FilesSide = () => {
   );
 };
 
-const STATUS = { idle: 'idle', thinking: 'generating', tool: 'running a tool' } as const;
-
 const AgentsSide = () => {
   const { open } = useWorkspace();
   const runtime = useRuntime();
@@ -327,10 +327,7 @@ const AgentsSide = () => {
               key={agent.name}
               pane={{ kind: 'agent', name: agent.name }}
               media={
-                <Dot
-                  tone={agent.status === 'idle' ? 'muted' : 'info'}
-                  pulse={agent.status !== 'idle'}
-                />
+                <Dot tone={atWork(agent.status) ? 'info' : 'muted'} pulse={atWork(agent.status)} />
               }
               title={<span className="capitalize">{agent.name}</span>}
               description={

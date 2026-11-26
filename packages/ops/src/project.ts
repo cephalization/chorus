@@ -261,6 +261,14 @@ export const makeProjector = (options: ProjectorOptions) => {
       case 'session_opened':
         line(live, e.t, 'session', JSON.stringify({ sessionId: e.sessionId, title: e.title }));
         break;
+      case 'session_shown':
+        line(
+          live,
+          e.t,
+          'session',
+          JSON.stringify({ sessionId: e.sessionId, title: e.title, linked: true }),
+        );
+        break;
       case 'archived':
         s.archivedAt = e.t;
         line(
@@ -594,6 +602,9 @@ export const makeProjector = (options: ProjectorOptions) => {
         }
         break;
       }
+      case 'agent_stopped':
+        agent(event.agent, event.t).status = 'stopped';
+        break;
       case 'agent_done': {
         const a = agent(event.agent, event.t);
         a.status = 'idle';

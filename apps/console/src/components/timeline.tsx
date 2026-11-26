@@ -92,6 +92,8 @@ const describe = (row: TimelineEvent): [LucideIcon, Tone, ReactNode] => {
           ];
         case 'session_opened':
           return [DoorOpen, 'info', <>The agent opened the session {quote(f.title)}</>];
+        case 'session_shown':
+          return [DoorOpen, 'muted', <>The agent showed the session {quote(f.title)}</>];
         case 'archived':
           return [DoorOpen, 'muted', <>The session was archived</>];
         case 'reopened':
@@ -146,6 +148,8 @@ const describe = (row: TimelineEvent): [LucideIcon, Tone, ReactNode] => {
           {e.name} {e.failed ? 'failed' : 'result'}
         </>,
       ];
+    case 'agent_stopped':
+      return [Bot, 'muted', <>{e.agent} was stopped after going unused</>];
     case 'agent_done':
       return [
         Bot,

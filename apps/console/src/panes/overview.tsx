@@ -1,3 +1,4 @@
+import { atWork } from '@/lib/agents';
 import { useQuery } from '@rocicorp/zero/react';
 import { Bot, Radio } from 'lucide-react';
 import { Blank, BlankItem } from '@/components/blank';
@@ -224,12 +225,12 @@ export const Overview = () => {
                       </ItemContent>
                       <ItemActions>
                         <ToneBadge
-                          tone={agent.status === 'idle' ? 'muted' : 'info'}
+                          tone={atWork(agent.status) ? 'info' : 'muted'}
                           className="gap-1.5"
                         >
                           <Dot
-                            tone={agent.status === 'idle' ? 'muted' : 'info'}
-                            pulse={agent.status !== 'idle'}
+                            tone={atWork(agent.status) ? 'info' : 'muted'}
+                            pulse={atWork(agent.status)}
                           />
                           {agent.status}
                         </ToneBadge>

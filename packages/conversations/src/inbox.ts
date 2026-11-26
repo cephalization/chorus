@@ -61,6 +61,13 @@ export type ConversationEvent =
       readonly title: string;
     }
   | {
+      /** The agent put another session in front of the people here, as a card that opens it. */
+      readonly type: 'session_shown';
+      readonly t: number;
+      readonly sessionId: string;
+      readonly title: string;
+    }
+  | {
       /**
        * A piece of work by a worker for this conversation, as it goes: `started` (with what
        * was asked and by whom), `progress` (the worker's report), `told` (a line said here was

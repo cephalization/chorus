@@ -131,7 +131,10 @@ export const WorkRow = ({ line }: { line: Line }) => {
  */
 export const SessionCard = ({ line }: { line: Line }) => {
   const { open } = useWorkspace();
-  const card = useMemo(() => parse<{ sessionId: string; title: string }>(line.text), [line.text]);
+  const card = useMemo(
+    () => parse<{ sessionId: string; title: string; linked?: boolean }>(line.text),
+    [line.text],
+  );
   const [session] = useQuery(queries.sessions.byId({ id: card?.sessionId ?? '' }));
   if (!card) return null;
   const work = session?.work;
@@ -174,7 +177,9 @@ export const SessionCard = ({ line }: { line: Line }) => {
         <span className="text-muted-foreground mt-1 block text-sm leading-relaxed wrap-anywhere">
           {work?.text
             ? work.text
-            : 'A session was opened for this work. Open it to follow along or to talk there.'}
+            : card.linked
+              ? 'Open it to read it or to talk there.'
+              : 'A session was opened for this work. Open it to follow along or to talk there.'}
         </span>
       </button>
     </div>

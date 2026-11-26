@@ -140,7 +140,8 @@ export type ClassificationRow = {
 
 export type AgentRow = {
   readonly name: string;
-  status: 'idle' | 'thinking' | 'tool';
+  /** `stopped`: a worker that was shut down after going unused. */
+  status: 'idle' | 'thinking' | 'tool' | 'stopped';
   turns: number;
   failed: number;
   interrupted: number;

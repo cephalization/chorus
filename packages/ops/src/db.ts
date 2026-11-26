@@ -99,7 +99,8 @@ export const openDb = (url: string): OpsDb => {
       // A process that died mid-call never wrote the endings.
       await sql`update session set ended_at = last_activity, end_reason = 'restart', speaking = null where ended_at is null`;
       await sql`update turn set ended_at = started_at, outcome = 'interrupted' where outcome is null`;
-      await sql`update agent set status = 'idle' where status <> 'idle'`;
+      // The first worker is started with the runtime; the others exist only once work needs them.
+      await sql`update agent set status = case when name like 'worker-%' then 'stopped' else 'idle' end`;
     },
     agents: async () => {
       const rows = await sql`select * from agent`;

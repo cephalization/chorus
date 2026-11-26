@@ -1278,6 +1278,7 @@ describe('AgentRuntime', () => {
       'respond',
       'bash',
       'show',
+      'show_session',
       'open_view',
       'move_lines',
       'page',
@@ -1352,7 +1353,7 @@ describe('AgentRuntime', () => {
         ),
       ),
     );
-    // The speaker and the two workers started with the runtime each opened a session before
+    // The speaker and the worker started with the runtime each opened a session before
     // any turn, with their own tools and web search.
     const workerTools = [
       'bash',
@@ -1365,8 +1366,7 @@ describe('AgentRuntime', () => {
       'handoff',
     ];
     expect(opened.map((o) => o.tools.map((t) => t.name))).toEqual([
-      ['respond', 'bash', 'show', 'open_view', 'move_lines', 'page'],
-      workerTools,
+      ['respond', 'bash', 'show', 'show_session', 'open_view', 'move_lines', 'page'],
       workerTools,
     ]);
     expect(opened[0]!.webSearch).toBe(true);

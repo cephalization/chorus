@@ -1,3 +1,4 @@
+import { STATUS, atWork } from '@/lib/agents';
 import { useQuery } from '@rocicorp/zero/react';
 import { Bot } from 'lucide-react';
 import { useState } from 'react';
@@ -19,14 +20,7 @@ import { compact } from '@/lib/format';
 import { Ago } from '@/lib/time';
 import { useRuntime } from '@/zero/hooks';
 import { queries } from '@/zero/queries';
-import type { Agent } from '@/zero/schema';
 import { useWorkspace } from '@/workspace/store';
-
-const STATUS: Record<Agent['status'], string> = {
-  idle: 'idle',
-  thinking: 'generating',
-  tool: 'running a tool',
-};
 
 const Turns = ({ agent }: { agent: string }) => {
   const { open } = useWorkspace();
@@ -89,7 +83,7 @@ export const AgentsPane = () => {
           >
             <button type="button" onClick={() => setPicked(a.name)} className="text-left">
               <ItemMedia>
-                <Dot tone={a.status === 'idle' ? 'muted' : 'info'} pulse={a.status !== 'idle'} />
+                <Dot tone={atWork(a.status) ? 'info' : 'muted'} pulse={atWork(a.status)} />
               </ItemMedia>
               <ItemContent className="min-w-0">
                 <ItemTitle className="capitalize">{a.name}</ItemTitle>

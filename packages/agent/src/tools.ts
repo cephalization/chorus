@@ -105,6 +105,18 @@ export const OpenView = Tool.make('open_view', {
   success: Schema.String,
 });
 
+export const ShowSession = Tool.make('show_session', {
+  description:
+    "Put another session in front of the people in a conversation: a card appears in its transcript with the session's name and where its work stands, and opens that session when pressed. Use it whenever you speak of another session, so that people can tell which one you mean and get to it. A session that is only named aloud cannot be found by the people listening.",
+  parameters: Schema.Struct({
+    sessionId: Schema.String.annotate({ description: 'The conversation the people are in.' }),
+    target: Schema.String.annotate({
+      description: 'The id of the session to show (your turn lists the open sessions).',
+    }),
+  }),
+  success: Schema.String,
+});
+
 export const MoveLines = Tool.make('move_lines', {
   description:
     'Move lines that were said in one conversation into the session they belong to, when a person says they were about other work ("that was about the preview work"). The lines leave this transcript, with a marker where they were, and appear in the other session at the times they were said. Only the owner, or the person who said every one of the lines, can ask for this.',
@@ -171,7 +183,15 @@ export const ViewImage = Tool.make('view_image', {
   success: Schema.String,
 });
 
-export const SpeakerTools = Toolkit.make(Respond, Shell, Show, OpenView, MoveLines, MakePage);
+export const SpeakerTools = Toolkit.make(
+  Respond,
+  Shell,
+  Show,
+  ShowSession,
+  OpenView,
+  MoveLines,
+  MakePage,
+);
 /** What every worker has. A provider's built-in tools (web search, …) are added per deployment. */
 export const WorkerTools = Toolkit.make(
   WorkerShell,

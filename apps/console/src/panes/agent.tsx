@@ -1,3 +1,4 @@
+import { STATUS, atWork } from '@/lib/agents';
 import { useQuery } from '@rocicorp/zero/react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { Bot, Search } from 'lucide-react';
@@ -14,12 +15,6 @@ import { compact, ms, percentile } from '@/lib/format';
 import { useRuntime } from '@/zero/hooks';
 import { queries } from '@/zero/queries';
 import type { Agent } from '@/zero/schema';
-
-const STATUS: Record<Agent['status'], string> = {
-  idle: 'idle',
-  thinking: 'generating',
-  tool: 'running a tool',
-};
 
 /**
  * One agent's turns, newest first. Each reads as steps in the agent's own words, with the
@@ -99,7 +94,7 @@ export const AgentPane = ({ name }: { name: string }) => {
       </Blank>
     );
   }
-  const busy = agent.status !== 'idle';
+  const busy = atWork(agent.status);
   const took = recent.flatMap((t) => (t.endedAt == null ? [] : [t.endedAt - t.startedAt]));
   const facts: Array<[string, string]> = [
     ['turns', compact(agent.turns)],

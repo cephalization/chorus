@@ -194,8 +194,11 @@ workspace:
   | `view_image(path)`            | Lets the model look at an image (Claude subscription only) |
   | `handoff(sessionId, summary)` | Tells the speaker the work is ready                        |
 
-  There are up to `AGENT_WORKERS` workers (default 3); two are started with the runtime and the
-  third when it is first needed. Each has its own messages and works for
+  One worker is started with the runtime and kept. Another is started whenever work is asked
+  for while every existing one is busy, and a worker with nothing to do for
+  `AGENT_WORKER_IDLE_MINUTES` (default 10) is stopped; its messages go with it, and the
+  conversation's files and summary remain. There is no limit on how many run at once unless
+  `AGENT_WORKERS` sets one. Each has its own messages and works for
   one conversation at a time; a conversation keeps its worker while that one is free. While a
   worker is at work in a conversation, every line said there is added to the result of its
   next tool call, so a correction reaches the task in progress, and the speaker's turns say
@@ -263,6 +266,9 @@ transcript, voice call, workers and summary.
 - **Asked for means opened.** When a person asks to see something, it opens beside the
   conversation for that person: a file (`show` with `open`), the preview or another session
   (`open_view`). Files shown as part of work stay as cards.
+- **Sessions as cards.** When the speaker talks about another session, it puts a card for that
+  session in the transcript (`show_session`): its name and where its work stands, opening the
+  session when pressed.
 - **Generated pages.** The speaker and the workers can have a page made (`page`): they pass
   the facts and a description, and a third agent, the page writer, answers with one HTML page.
   It has no tools, and its model is chosen in Settings (the speaker's unless another is

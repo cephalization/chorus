@@ -1,4 +1,5 @@
 /** One line along the bottom: whether the data is current, and what is running now. */
+import { STATUS, atWork } from '@/lib/agents';
 import { useConnectionState, useQuery } from '@rocicorp/zero/react';
 import { Mic, MicOff, PhoneOff } from 'lucide-react';
 import type { ReactNode } from 'react';
@@ -87,8 +88,6 @@ const Call = () => {
   );
 };
 
-const STATUS = { idle: 'idle', thinking: 'generating', tool: 'running a tool' } as const;
-
 export const StatusBar = () => {
   const { open, show } = useWorkspace();
   const runtime = useRuntime();
@@ -112,17 +111,19 @@ export const StatusBar = () => {
         <Dot tone={live.length ? 'live' : 'muted'} pulse={live.length > 0} />
         {live.length} live
       </button>
-      {agents.map((agent) => (
-        <button
-          key={agent.name}
-          type="button"
-          className={button}
-          onClick={() => open({ kind: 'agent', name: agent.name })}
-        >
-          <Dot tone={agent.status === 'idle' ? 'muted' : 'info'} pulse={agent.status !== 'idle'} />
-          {agent.name} {STATUS[agent.status]}
-        </button>
-      ))}
+      {agents
+        .filter((agent) => agent.status !== 'stopped')
+        .map((agent) => (
+          <button
+            key={agent.name}
+            type="button"
+            className={button}
+            onClick={() => open({ kind: 'agent', name: agent.name })}
+          >
+            <Dot tone={atWork(agent.status) ? 'info' : 'muted'} pulse={atWork(agent.status)} />
+            {agent.name} {STATUS[agent.status]}
+          </button>
+        ))}
       <div className="flex-1" />
       {runtime && (
         <span className={`${cell} hidden sm:flex`}>

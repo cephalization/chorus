@@ -508,6 +508,8 @@ export const makeSpeakerAgent = Effect.fnUntraced(function* (
       caption: string | undefined,
       open: boolean,
     ) => Effect.Effect<string>;
+    /** Put a card for another session in a conversation's transcript. */
+    readonly showSession: (sessionId: string, target: string) => Effect.Effect<string>;
     /** Open a conversation's preview, or another session, for the person who asked. */
     readonly openView: (
       sessionId: string,
@@ -576,6 +578,7 @@ export const makeSpeakerAgent = Effect.fnUntraced(function* (
       bash: shell(sandbox),
       show: ({ sessionId, paths, caption, open }) =>
         options.show(sessionId, paths, caption, open === true),
+      show_session: ({ sessionId, target }) => options.showSession(sessionId, target),
       open_view: ({ sessionId, what, target }) => options.openView(sessionId, what, target),
       move_lines: ({ sessionId, toSessionId, since, until }) =>
         options.moveLines(sessionId, toSessionId, since, until),
