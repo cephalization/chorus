@@ -557,6 +557,129 @@ describe('AgentRuntime', () => {
     expect(third).not.toContain('forty thousand');
   });
 
+  const asksForWork = Layer.succeed(
+    Classifier,
+    Classifier.of({
+      turn: () =>
+        Effect.succeed({
+          complete: 1,
+          namesAgent: 1,
+          toSomeoneElse: 0,
+          answersAgent: 0,
+          onAgentTopic: 1,
+          toAgent: 1,
+          expectsResponse: 1,
+          needsResearch: 1,
+        }),
+      overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
+      about: () => Effect.succeed(0),
+    }),
+  );
+
+  it('tells a worker starting work which notes and earlier work the conversation has', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'chorus-'));
+    mkdirSync(join(home, 'notes'));
+    writeFileSync(join(home, 'notes/s.md'), 'The licence is MIT.');
+    writeFileSync(join(home, 'notes/s-clone.md'), 'Cloned under /work/repos/app.');
+    writeFileSync(join(home, 'notes/s.summary.md'), '# Summary of the licence question');
+    writeFileSync(join(home, 'notes/sx.md'), 'Another conversation.');
+    const worker: string[] = [];
+    const model = Layer.effect(
+      LanguageModel.LanguageModel,
+      LanguageModel.make({
+        generateText: () => Effect.succeed([]),
+        streamText: ({ prompt }) => {
+          if (!JSON.stringify(prompt.content[0]).includes('background worker for')) {
+            return Stream.fromIterable([finish('stop')]);
+          }
+          worker.push(JSON.stringify(prompt.content.at(-1)));
+          return Stream.fromIterable(
+            worker.length === 1
+              ? call('w1', 'handoff', { sessionId: 's', summary: 'Done.', notePath: '/notes/s.md' })
+              : [finish('stop')],
+          );
+        },
+      }),
+    );
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const inbox = yield* Inbox;
+        yield* Effect.sleep('20 millis');
+        yield* inbox.append('s', {
+          type: 'work',
+          t: Date.now() - 60_000,
+          id: 'old',
+          state: 'started',
+          ask: 'What licence is it under?',
+        });
+        yield* inbox.append('s', {
+          type: 'work',
+          t: Date.now() - 50_000,
+          id: 'old',
+          state: 'finished',
+          text: 'It is MIT.',
+          note: '/notes/s.md',
+        });
+        yield* inbox.append('s', say('Sam', 'Coral, check the licence of its dependencies'));
+        yield* Effect.sleep('300 millis');
+      }).pipe(Effect.provide(stack(model, home, [], 0, { classifier: asksForWork }))),
+    );
+    const first = worker[0]!;
+    expect(first).toContain('needs work');
+    expect(first).toContain('/notes/s.md');
+    expect(first).toContain('/notes/s-clone.md');
+    // Another conversation's note, and the summary as a note, are not listed.
+    expect(first).not.toContain('/notes/sx.md');
+    expect(first).toContain('What licence is it under?');
+    expect(first).toContain('It is MIT.');
+    // This worker has not worked here before, so it is given the summary.
+    expect(first).toContain('Summary of the licence question');
+  });
+
+  it('tells a worker that repeats a command to stop, and the speaker when work ends unfinished', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'chorus-'));
+    mkdirSync(join(home, 'notes'));
+    const speaker: string[] = [];
+    const worker: string[] = [];
+    const model = Layer.effect(
+      LanguageModel.LanguageModel,
+      LanguageModel.make({
+        generateText: () => Effect.succeed([]),
+        streamText: ({ prompt }) => {
+          const last = JSON.stringify(prompt.content.at(-1));
+          if (!JSON.stringify(prompt.content[0]).includes('background worker for')) {
+            speaker.push(last);
+            return Stream.fromIterable([finish('stop')]);
+          }
+          worker.push(last);
+          // The same command three times, then nothing more: no handoff.
+          return Stream.fromIterable(
+            worker.length <= 3
+              ? call(`w${worker.length}`, 'bash', { command: 'echo same' })
+              : [finish('stop')],
+          );
+        },
+      }),
+    );
+    const events = await Effect.runPromise(
+      Effect.gen(function* () {
+        const inbox = yield* Inbox;
+        yield* Effect.sleep('20 millis');
+        yield* inbox.append('s', say('Sam', 'Coral, port the whole app'));
+        yield* Effect.sleep('600 millis');
+        return yield* inbox.read('s');
+      }).pipe(Effect.provide(stack(model, home, [], 0, { classifier: asksForWork }))),
+    );
+    expect(worker[2]).not.toContain('same command');
+    expect(worker[3]).toContain('same command 3 times');
+    const work = events.flatMap((e) => (e.type === 'work' ? [e] : []));
+    expect(work.at(-1)).toMatchObject({
+      state: 'finished',
+      text: 'The worker ended without a report.',
+    });
+    expect(speaker.some((p) => p.includes('ended without handing off a result'))).toBe(true);
+  });
+
   it('gives a busy worker what is said, reports its progress, and shows its files', async () => {
     const home = mkdtempSync(join(tmpdir(), 'chorus-'));
     mkdirSync(join(home, 'notes'));

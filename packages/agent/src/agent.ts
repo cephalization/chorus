@@ -440,7 +440,19 @@ const makeLoop = Effect.fnUntraced(function* (options: AgentOptions, tools: Tool
         }
       }),
     );
-  return { run, reset };
+  /**
+   * On a plain model connection the messages are cleared once they pass `maxHistory`: true
+   * when that is close. Claude Code and Codex compact their own conversations.
+   */
+  const nearlyFull = Effect.suspend(() =>
+    chat
+      ? Effect.map(
+          Ref.get(chat.history),
+          (history) => history.content.length > options.maxHistory * 0.8,
+        )
+      : Effect.succeed(false),
+  );
+  return { run, reset, nearlyFull };
 });
 
 const shell =
@@ -646,6 +658,13 @@ const unfinished = (task: string) =>
     `The task: ${task}`,
   ].join('\n');
 
+const SAVE_STATE =
+  'Your messages will soon be cleared to save space. Write where this task stands to your note under /notes now: what is done, what is left, and how to carry on. You will then be told to continue from your files.';
+/** The same command with the same output this many times in a row is reported to the worker. */
+const STUCK_AFTER = 3;
+const STUCK =
+  'You have run this same command {n} times in a row with the same result. Try something different. If you cannot get further, write what you tried and what is in the way to your note, and call handoff saying plainly that you are stuck and what you need from a person.';
+
 const IMAGE_TYPES: Record<string, string> = {
   png: 'image/png',
   jpg: 'image/jpeg',
@@ -701,13 +720,42 @@ export const makeWorkerAgent = Effect.fnUntraced(function* (
   const web = yield* WebFetch;
   const models = yield* AgentModels;
   const told: Array<{ readonly line: string; readonly wantsWork: boolean }> = [];
-  /** Add what the worker has been told since its last tool call to this tool's result. */
+  /** Whether the worker's messages are about to be cleared, once the loop exists. */
+  let nearlyFull: Effect.Effect<boolean> = Effect.succeed(false);
+  let warnedFull = false;
+  /**
+   * Add to a tool's result what the worker has been told since its last tool call, and, when
+   * its messages are about to be cleared, that it should write down where the task stands.
+   */
   const withNews = <E, R>(result: Effect.Effect<string, E, R>) =>
-    Effect.map(result, (text) => {
+    Effect.gen(function* () {
+      let text = yield* result;
+      const full = yield* nearlyFull;
+      if (full && !warnedFull) {
+        text += `\n\n(${SAVE_STATE})`;
+      }
+      warnedFull = full;
       if (told.length === 0) return text;
       const lines = told.splice(0).map((t) => t.line);
       return `${text}\n\n(Said in the conversation while you were working. Take it into account now; it does not end your task.)\n${lines.join('\n')}`;
     });
+  /**
+   * The same command with the same output, several times running, is a worker going round in
+   * a circle: it is told so, and how to report that it is stuck.
+   */
+  let lastRun = '';
+  let sameRuns = 0;
+  const noticingRepeats =
+    (command: string) =>
+    <E, R>(result: Effect.Effect<string, E, R>) =>
+      Effect.map(result, (text) => {
+        const run = `${command}\n${text}`;
+        sameRuns = run === lastRun ? sameRuns + 1 : 1;
+        lastRun = run;
+        return sameRuns >= STUCK_AFTER && sameRuns % STUCK_AFTER === 0
+          ? `${text}\n\n(${STUCK.replace('{n}', String(sameRuns))})`
+          : text;
+      });
   const viewImage = (path: string) =>
     Effect.gen(function* () {
       const engine = yield* models.engine(options.role);
@@ -728,7 +776,7 @@ export const makeWorkerAgent = Effect.fnUntraced(function* (
   const loop = yield* makeLoop(
     options,
     withHandlers(WorkerTools, {
-      bash: (params) => withNews(shell(sandbox)(params)),
+      bash: (params) => withNews(noticingRepeats(params.command)(shell(sandbox)(params))),
       web_fetch: ({ url }) =>
         withNews(
           web.fetch(url).pipe(
@@ -772,6 +820,7 @@ export const makeWorkerAgent = Effect.fnUntraced(function* (
         Effect.as(options.handoff(sessionId, summary, notePath), 'The speaker has been told.'),
     }),
   );
+  nearlyFull = loop.nearlyFull;
   return {
     name: options.name,
     tell: (line, wantsWork) => void told.push({ line, wantsWork }),

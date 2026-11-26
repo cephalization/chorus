@@ -198,7 +198,16 @@ workspace:
   for while every existing one is busy, and a worker with nothing to do for
   `AGENT_WORKER_IDLE_MINUTES` (default 10) is stopped; its messages go with it, and the
   conversation's files and summary remain. There is no limit on how many run at once unless
-  `AGENT_WORKERS` sets one. Each has its own messages and works for
+  `AGENT_WORKERS` sets one. A worker starting a piece of work is given the notes already
+  written for that conversation and the work done in it before, and the standing summary
+  when it does not have the conversation in its own messages. Work has no time limit as a
+  whole; one shell command has (two minutes unless the worker asks for more, ten at most). A
+  worker that runs the same command three times with the same result is told to try something
+  else or to hand off saying it is stuck, and when work ends with no handoff the speaker says
+  that it did not finish. Claude Code and Codex compact their own conversations; on a plain
+  model connection a worker is told to write down where the task stands before its messages
+  are cleared.
+  Each has its own messages and works for
   one conversation at a time; a conversation keeps its worker while that one is free. While a
   worker is at work in a conversation, every line said there is added to the result of its
   next tool call, so a correction reaches the task in progress, and the speaker's turns say

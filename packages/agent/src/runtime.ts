@@ -986,6 +986,86 @@ export const AgentRuntime = Layer.effectDiscard(
         }),
       );
 
+    /**
+     * What already exists for a conversation, for a worker starting a piece of work there: the
+     * notes written for it, the work done in it before, and (for a worker that does not have
+     * the conversation in its own messages) the standing summary. Without this a worker knows
+     * only the new line, and looks up or clones again what an earlier task already did.
+     */
+    const earlier = (sessionId: string, jobId: string, continuing: boolean) =>
+      Effect.gen(function* () {
+        const home = resolve(cfg.home);
+        const parts: string[] = [];
+        const notes = yield* Effect.promise(async () => {
+          const names = await readdir(join(home, 'notes')).catch(() => [] as string[]);
+          const mine = names.filter(
+            (name) =>
+              (name.startsWith(`${sessionId}.`) || name.startsWith(`${sessionId}-`)) &&
+              `notes/${name}` !== summaryPath(sessionId),
+          );
+          const found = await Promise.all(
+            mine.map(async (name) => {
+              const s = await stat(join(home, 'notes', name)).catch(() => undefined);
+              return s ? { name, at: s.mtimeMs, directory: s.isDirectory() } : undefined;
+            }),
+          );
+          return found.filter((f) => f !== undefined).sort((a, b) => b.at - a.at);
+        });
+        const ago = (t: number) => {
+          const m = Math.round((Date.now() - t) / 60_000);
+          return m < 60
+            ? `${m} min ago`
+            : m < 2880
+              ? `${Math.round(m / 60)} h ago`
+              : `${Math.round(m / 1440)} days ago`;
+        };
+        if (notes.length) {
+          parts.push(
+            `Notes already written for this conversation, newest first (read the ones that bear on the task before looking anything up again):\n${notes
+              .slice(0, 20)
+              .map((n) => `- /notes/${n.name}${n.directory ? '/' : ''} (${ago(n.at)})`)
+              .join('\n')}`,
+          );
+        }
+        const events = yield* inbox.read(sessionId).pipe(Effect.orElseSucceed(() => []));
+        const works = new Map<
+          string,
+          { t: number; ask?: string; result?: string; note?: string }
+        >();
+        for (const e of events) {
+          if (e.type !== 'work' || e.id === jobId) continue;
+          const w = works.get(e.id) ?? { t: e.t };
+          if (e.state === 'started') w.ask = e.ask;
+          if (e.state === 'finished' || e.state === 'failed') {
+            w.result = `${e.state === 'failed' ? 'Did not finish. ' : ''}${e.text ?? ''}`;
+            w.note = e.note;
+          }
+          works.set(e.id, w);
+        }
+        const done = [...works.values()].filter((w) => w.ask && w.result !== undefined).slice(-5);
+        if (done.length) {
+          parts.push(
+            `Work done in this conversation before:\n${done
+              .map(
+                (w) =>
+                  `- (${ago(w.t)}) Asked: ${JSON.stringify(w.ask)}. Result: ${JSON.stringify(w.result)}${w.note ? ` Note: ${w.note}` : ''}`,
+              )
+              .join('\n')}`,
+          );
+        }
+        if (!continuing) {
+          const summary = yield* Effect.promise(() =>
+            readNote(home, summaryPath(sessionId), cfg.summaryMaxChars),
+          );
+          if (summary) {
+            parts.push(
+              `You do not have this conversation in your own messages. Its standing summary (/${summaryPath(sessionId)}):\n${summary}`,
+            );
+          }
+        }
+        return parts.length ? `\n\n${parts.join('\n\n')}` : '';
+      });
+
     /** Give a worker a turn for a conversation. `request` is what was asked, for the speaker. */
     const startWork = (
       sessionId: string,
@@ -997,6 +1077,7 @@ export const AgentRuntime = Layer.effectDiscard(
     ): Effect.Effect<void> =>
       Effect.gen(function* () {
         const slot = yield* pick(sessionId);
+        const continuing = slot.last === sessionId;
         slot.last = sessionId;
         const fresh = !jobs.has(sessionId);
         const job: Job = jobs.get(sessionId) ?? {
@@ -1024,21 +1105,42 @@ export const AgentRuntime = Layer.effectDiscard(
             release(slot);
             if (--job.turns > 0 || jobs.get(sessionId) !== job) return Effect.void;
             jobs.delete(sessionId);
-            // A turn that ended without a handoff still ends the row people are watching.
             if (job.finished && !failed) return Effect.void;
+            // A turn that ended without a handoff still ends the row people are watching, and
+            // the speaker is told: otherwise people wait for a result that is not coming.
+            const text = failed
+              ? 'The worker stopped with an error.'
+              : (job.progress?.text ?? 'The worker ended without a report.');
             return workEvent(sessionId, {
               id: job.id,
               state: failed ? 'failed' : 'finished',
-              text: failed
-                ? 'The worker stopped with an error.'
-                : (job.progress?.text ?? 'The worker ended without a report.'),
-            });
+              text,
+            }).pipe(
+              Effect.andThen(
+                FiberMap.run(
+                  work,
+                  `unfinished:${sessionId}:${job.id}`,
+                )(
+                  speak(
+                    sessionId,
+                    `The background work on ${JSON.stringify(job.request)} ended without handing off a result${
+                      failed ? ': the worker stopped with an error' : ''
+                    }.${
+                      job.progress ? ` Its last report: ${JSON.stringify(job.progress.text)}.` : ''
+                    } Say in a sentence that it did not finish and how far it got. Anything it wrote is under /notes and /work; asking again continues from there.`,
+                    { recap: recap(sessionId), news: true },
+                  ),
+                ),
+              ),
+              Effect.asVoid,
+            );
           });
+        const before = fresh ? yield* earlier(sessionId, job.id, continuing) : '';
         yield* FiberMap.run(
           work,
           `${sessionId}:${key}`,
         )(
-          slot.agent.runTurn(message).pipe(
+          slot.agent.runTurn(message + before).pipe(
             Effect.onExit((exit) =>
               done(exit._tag === 'Failure' && !Cause.hasInterruptsOnly(exit.cause)),
             ),
