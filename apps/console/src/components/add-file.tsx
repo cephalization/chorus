@@ -1,4 +1,4 @@
-import { FilePlus } from 'lucide-react';
+import { FilePlus, TriangleAlert } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import {
@@ -15,20 +15,25 @@ import { Input } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/spinner';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
-import { UPLOAD_FOLDER, joinPath, putFile } from '@/lib/files';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { LooksLikeCredential, UPLOAD_FOLDER, joinPath, putFile } from '@/lib/files';
+import { useWorkspace } from '@/workspace/store';
 
 type Mode = 'upload' | 'write';
 
 /**
- * Put files into the workspace: picked from this computer, or typed in. What is typed here goes
- * to the file and nowhere else, which is how a token reaches the agents without being said in
- * a session.
+ * Put files into the workspace: picked from this computer, or typed in. A file that looks like
+ * a credential is not written at first: the person is told who could read it and pointed to
+ * the secrets, and can still add it as a file.
  */
 export const AddFile = ({ onAdded }: { onAdded?: (path: string) => void }) => {
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<Mode>('upload');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  /** Set when the runtime held a file back because it looks like a credential. */
+  const [credential, setCredential] = useState<string>();
+  const { open: openTab } = useWorkspace();
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -52,11 +57,15 @@ export const AddFile = ({ onAdded }: { onAdded?: (path: string) => void }) => {
     setError(undefined);
     try {
       let last = '';
-      for (const [path, content] of items) last = (await putFile(path, content)).path;
+      for (const [path, content] of items) {
+        last = (await putFile(path, content, credential !== undefined)).path;
+      }
       setOpen(false);
+      setCredential(undefined);
       onAdded?.(last);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (e instanceof LooksLikeCredential) setCredential(e.reason);
+      else setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
@@ -68,6 +77,7 @@ export const AddFile = ({ onAdded }: { onAdded?: (path: string) => void }) => {
       onOpenChange={(next) => {
         setOpen(next);
         setError(undefined);
+        setCredential(undefined);
       }}
     >
       <DialogTrigger asChild>
@@ -81,8 +91,8 @@ export const AddFile = ({ onAdded }: { onAdded?: (path: string) => void }) => {
           <DialogHeader>
             <DialogTitle>Add a file to the workspace</DialogTitle>
             <DialogDescription>
-              Agents read the workspace from their shell. A file added here is not written into any
-              transcript. A file with the same path is replaced.
+              Agents read the workspace from their shell, and everyone signed in can open it. A file
+              with the same path is replaced. Tokens and keys go in Settings, as secrets.
             </DialogDescription>
           </DialogHeader>
           <Tabs value={mode} onValueChange={(next) => setMode(next as Mode)} className="gap-6">
@@ -118,7 +128,7 @@ export const AddFile = ({ onAdded }: { onAdded?: (path: string) => void }) => {
                     <Input
                       id="add-file-name"
                       name="name"
-                      placeholder="github-token"
+                      placeholder="notes.md"
                       className="font-mono"
                       spellCheck={false}
                       autoComplete="off"
@@ -138,12 +148,35 @@ export const AddFile = ({ onAdded }: { onAdded?: (path: string) => void }) => {
                 </FieldGroup>
               </TabsContent>
               {error && <FieldError>{error}</FieldError>}
+              {credential && (
+                <Alert>
+                  <TriangleAlert />
+                  <AlertTitle>This looks like {credential}</AlertTitle>
+                  <AlertDescription>
+                    A file here can be opened by everyone signed in and read by every agent. A
+                    secret is kept encrypted, is never shown again, and reaches only the commands
+                    that name it. Nothing has been written yet.
+                  </AlertDescription>
+                </Alert>
+              )}
             </FieldGroup>
           </Tabs>
           <DialogFooter>
-            <Button type="submit" disabled={busy}>
+            {credential && (
+              <Button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  setCredential(undefined);
+                  openTab({ kind: 'settings' });
+                }}
+              >
+                Add it as a secret in Settings
+              </Button>
+            )}
+            <Button type="submit" variant={credential ? 'outline' : 'default'} disabled={busy}>
               {busy && <Spinner />}
-              Add
+              {credential ? 'Add as a file anyway' : 'Add'}
             </Button>
           </DialogFooter>
         </form>

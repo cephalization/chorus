@@ -1,5 +1,6 @@
 # The worker's sandbox: a general development machine with the shared workspace and the
-# internet. It holds no secrets, and nothing in it is trusted by the runtime. Commands run as
+# internet. It holds no secrets of its own (a command gets the ones it named, in its
+# environment), and nothing in it is trusted by the runtime. Commands run as
 # the `agent` user, which has sudo; what the container can reach is limited from outside it
 # (see entrypoint.sh), not by what the user inside may do.
 FROM node:26-bookworm-slim
@@ -56,6 +57,14 @@ ENV HOME=/data/.home \
     GIT_TERMINAL_PROMPT=0 \
     DEBIAN_FRONTEND=noninteractive \
     CI=1
+
+# git asks gh for GitHub credentials, and gh answers from GH_TOKEN in the command's
+# environment (a secret the worker named for that command): nothing is stored. SSH addresses
+# of github.com are fetched over HTTPS, because the sandbox has no SSH key.
+RUN git config --system credential.https://github.com.helper '!gh auth git-credential' \
+  && git config --system credential.https://gist.github.com.helper '!gh auth git-credential' \
+  && git config --system url.https://github.com/.insteadOf git@github.com: \
+  && git config --system --add url.https://github.com/.insteadOf ssh://git@github.com/
 
 COPY server.mjs entrypoint.sh pty-bridge.py /opt/sandbox/
 # The daemon's one dependency: WebSockets for the terminals people open from the console.

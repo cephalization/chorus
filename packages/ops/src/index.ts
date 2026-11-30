@@ -18,11 +18,26 @@ import {
 } from './files.ts';
 import { makeProjector, type OpsEvent } from './project.ts';
 import type { RuntimeRow } from './rows.ts';
+import {
+  SecretStore,
+  credentialReason,
+  findCredentials,
+  moveCredentials,
+  secretsLayer,
+  type SecretUser,
+} from './secrets.ts';
 
 export * from './rows.ts';
 export { makeProjector, type Batch, type OpsEvent, type Projector } from './project.ts';
 export { batchStatements, insertStatement, openDb, type OpsDb } from './db.ts';
 export { schemaSql } from './schema.ts';
+export {
+  SecretStore,
+  makeSecretStore,
+  memoryRows,
+  secretsLayer,
+  type SecretStoreService,
+} from './secrets.ts';
 export {
   listFiles,
   readFileUnder,
@@ -229,8 +244,15 @@ export type OpsOptions = {
  *   GET    /api/file?path=    one file's contents
  *   GET    /api/file/raw?path=  the file's bytes: pictures, sound and video inline (with Range),
  *                             anything else as a download
- *   PUT    /api/file?path=    write a file (the request body is its contents)
+ *   PUT    /api/file?path=    write a file (the request body is its contents); one under files/ that
+ *                             looks like a credential is refused with 409 unless &anyway=1
  *   DELETE /api/file?path=    delete a file
+ *   GET    /api/secrets       the secrets by name (never a value), and, for the owner, the
+ *                             files under /files that look like credentials
+ *   PUT    /api/secrets       { name, value?, shared? }: add one, or change one of your own
+ *   DELETE /api/secrets?name= delete one
+ *   POST   /api/secrets/move  { path, shared }: the owner moves a file's NAME=value lines
+ *                             into the store and the file is deleted
  *   anything in `ApiRoutes`   routes other features add, such as /api/models
  */
 const server = (options: OpsOptions) =>
@@ -240,6 +262,7 @@ const server = (options: OpsOptions) =>
       const ops = yield* OpsStore;
       const feed = yield* InboxFeed;
       const routes = Option.getOrUndefined(yield* Effect.serviceOption(ApiRoutes));
+      const secrets = Option.getOrUndefined(yield* Effect.serviceOption(SecretStore));
 
       if (ops.recording) {
         yield* Effect.forkScoped(
@@ -288,29 +311,75 @@ const server = (options: OpsOptions) =>
       const handle = async (req: IncomingMessage, res: ServerResponse) => {
         const url = new URL(req.url ?? '/', 'http://ops');
         const path = url.searchParams.get('path') ?? '';
+        const header = (name: string) => {
+          const value = req.headers[name];
+          return Array.isArray(value) ? value[0] : value;
+        };
+        const body = async () => {
+          const chunks: Buffer[] = [];
+          let size = 0;
+          for await (const chunk of req as AsyncIterable<Buffer>) {
+            size += chunk.length;
+            if (size > 65_536) throw new Error('body too large');
+            chunks.push(chunk);
+          }
+          return chunks.length
+            ? (JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown)
+            : {};
+        };
         const route = routes?.find(url.pathname);
         if (route) {
-          const answer = await route({
-            method: req.method ?? 'GET',
-            url,
-            header: (name) => {
-              const value = req.headers[name];
-              return Array.isArray(value) ? value[0] : value;
-            },
-            json: async () => {
-              const chunks: Buffer[] = [];
-              let size = 0;
-              for await (const chunk of req as AsyncIterable<Buffer>) {
-                size += chunk.length;
-                if (size > 65_536) throw new Error('body too large');
-                chunks.push(chunk);
-              }
-              return chunks.length
-                ? (JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown)
-                : {};
-            },
-          });
+          const answer = await route({ method: req.method ?? 'GET', url, header, json: body });
           return json(res, answer.status, answer.body);
+        }
+        if (url.pathname === '/api/secrets' || url.pathname === '/api/secrets/move') {
+          if (!secrets) return json(res, 404, { error: 'this deployment has no secret store' });
+          // The console says who is asking, from the signed-in account.
+          const who: SecretUser = {
+            id: header('x-chorus-user-id') ?? '',
+            name: decodeURIComponent(header('x-chorus-user-name') ?? '') || 'Someone',
+            owner: header('x-chorus-user-owner') === '1',
+          };
+          const listing = async () => ({
+            ready: secrets.ready(),
+            secrets: secrets.list(),
+            found: who.owner ? await findCredentials(ops.home) : [],
+          });
+          if (url.pathname === '/api/secrets/move') {
+            if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' });
+            if (!who.owner) return json(res, 403, { error: 'only the owner can move a file' });
+            const input = (await body()) as { path?: unknown; shared?: unknown };
+            const moved = await moveCredentials(
+              ops.home,
+              typeof input.path === 'string' ? input.path : '',
+              input.shared === true,
+              who,
+              secrets,
+            );
+            if (!moved.ok) return json(res, moved.status, { error: moved.error });
+            ops.publish({ type: 'fs', t: Date.now() });
+            return json(res, 200, { ...(await listing()), moved: moved.value });
+          }
+          if (req.method === 'GET') return json(res, 200, await listing());
+          if (req.method === 'PUT') {
+            const input = (await body()) as { name?: unknown; value?: unknown; shared?: unknown };
+            const put = await secrets.put(
+              {
+                name: typeof input.name === 'string' ? input.name : '',
+                value: typeof input.value === 'string' && input.value ? input.value : undefined,
+                shared: typeof input.shared === 'boolean' ? input.shared : undefined,
+              },
+              who,
+            );
+            if (!put.ok) return json(res, put.status, { error: put.error });
+            return json(res, 200, await listing());
+          }
+          if (req.method === 'DELETE') {
+            const gone = await secrets.remove(url.searchParams.get('name') ?? '', who);
+            if (!gone.ok) return json(res, gone.status, { error: gone.error });
+            return json(res, 200, await listing());
+          }
+          return json(res, 405, { error: 'method not allowed' });
         }
         if (url.pathname === '/api/file' && req.method === 'PUT') {
           const chunks: Buffer[] = [];
@@ -320,7 +389,23 @@ const server = (options: OpsOptions) =>
             if (size > MAX_UPLOAD_BYTES) return json(res, 413, { error: 'file too large' });
             chunks.push(chunk);
           }
-          const written = await writeFileUnder(ops.home, path, Buffer.concat(chunks));
+          const content = Buffer.concat(chunks);
+          // A credential placed as a file can be read by every agent and everyone signed in:
+          // the person is told, and offered the secret store, before it is written.
+          const reason =
+            url.searchParams.get('anyway') === '1' || !/^\/?files\//.test(path)
+              ? undefined
+              : credentialReason(
+                  path.split('/').pop() ?? '',
+                  content.length <= 65_536 ? content.toString('utf8') : '',
+                );
+          if (reason) {
+            return json(res, 409, {
+              error: `This looks like ${reason}. A file here can be read by every agent and by everyone signed in.`,
+              credential: reason,
+            });
+          }
+          const written = await writeFileUnder(ops.home, path, content);
           if (!written) return json(res, 400, { error: 'that path cannot be written' });
           ops.publish({ type: 'fs', t: Date.now() });
           return json(res, 200, written);
@@ -376,7 +461,9 @@ const server = (options: OpsOptions) =>
         }
         if (url.pathname === '/api/file') {
           const file = await readFileUnder(ops.home, path);
-          return file ? json(res, 200, file) : json(res, 404, { error: 'not found' });
+          if (!file) return json(res, 404, { error: 'not found' });
+          // A secret's value that a command wrote into a file is not shown in the console.
+          return json(res, 200, secrets ? { ...file, content: secrets.scrub(file.content) } : file);
         }
         json(res, 404, { error: 'not found' });
       };
@@ -412,5 +499,7 @@ export const Ops = {
     Activity,
     Effect.map(OpsStore, (ops) => ({ emit: ops.publish })),
   ).pipe(Layer.provideMerge(store)),
+  /** The secret store: `SecretStore` for the server here, `Secrets` for the agents. */
+  secrets: secretsLayer,
   server,
 };

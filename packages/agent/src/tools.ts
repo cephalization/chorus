@@ -15,7 +15,7 @@ export const Respond = Tool.make('respond', {
 
 export const Shell = Tool.make('bash', {
   description:
-    'Run a shell command in the shared workspace. /conversations/<id>.jsonl are live transcripts; /notes is shared with the other agents, and /files holds what people placed for you. Standard text tools (cat, tail, grep, sed, jq) are available. There is no network here and no other programs: do not try to fetch a page or clone a repository, the background worker does that.',
+    'Run a shell command in the shared workspace. /conversations/<id>.jsonl are live transcripts; /notes is shared with the other agents, and /files holds documents people placed for you. Standard text tools (cat, tail, grep, sed, jq) are available. There is no network here and no other programs: do not try to fetch a page or clone a repository, the background worker does that.',
   parameters: Schema.Struct({ command: Schema.String }),
   success: Schema.String,
 });
@@ -40,9 +40,15 @@ export const Handoff = Tool.make('handoff', {
 /** The worker's shell: same name as the speaker's, so the model's habits carry over. */
 export const WorkerShell = Tool.make('bash', {
   description:
-    'Run a command in your sandbox: a real Linux development machine (Debian) with internet access, where you have sudo. Installed: git, gh, node, npm, pnpm, yarn, python3, uv, mise, build tools, curl, ripgrep, jq, and the system libraries a headless Chromium needs. Each call is a fresh shell starting in /work; files persist, shell state does not, and whatever a command leaves running is killed when it returns. To keep a process running (a dev server, a watcher), start it with `bgrun start <name> <command>`, then read it with `bgrun logs <name>` and end it with `bgrun stop <name>`; use the same for anything that may hang or run for minutes, so that you can read its output while it runs. Repositories are checked out under /work/repos/<name> and throwaway files go under /work/scratch. /conversations/<id>.jsonl are live transcripts and /notes is shared with the other agents, and /files holds what people placed for you. Output is truncated when long, so filter it. A command that times out returns what it had printed by then.',
+    'Run a command in your sandbox: a real Linux development machine (Debian) with internet access, where you have sudo. Installed: git, gh, node, npm, pnpm, yarn, python3, uv, mise, build tools, curl, ripgrep, jq, and the system libraries a headless Chromium needs. Each call is a fresh shell starting in /work; files persist, shell state does not, and whatever a command leaves running is killed when it returns. To keep a process running (a dev server, a watcher), start it with `bgrun start <name> <command>`, then read it with `bgrun logs <name>` and end it with `bgrun stop <name>`; use the same for anything that may hang or run for minutes, so that you can read its output while it runs. Repositories are checked out under /work/repos/<name> and throwaway files go under /work/scratch. /conversations/<id>.jsonl are live transcripts and /notes is shared with the other agents, and /files holds documents people placed for you. Output is truncated when long, so filter it. A command that times out returns what it had printed by then. Credentials people added are secrets with names: name the ones a command needs in `secrets` and each is in the environment of that command under its name (GH_TOKEN for gh and git); their values are removed from the output.',
   parameters: Schema.Struct({
     command: Schema.String,
+    secrets: Schema.optional(
+      Schema.Array(Schema.String).annotate({
+        description:
+          'Names of secrets to put in the environment of this one command, e.g. ["GH_TOKEN"]. Only the ones the command needs.',
+      }),
+    ),
     timeoutSeconds: Schema.optional(
       Schema.Number.annotate({ description: 'Give up after this long. Default 120, maximum 600.' }),
     ),

@@ -2,7 +2,14 @@ import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Floor, Inbox, InboxFeed, Speaker, publishing } from '@chorus/conversations';
-import { Activity, SessionMaker, VoiceOutput, type ActivityEvent } from '@chorus/core';
+import {
+  Activity,
+  Secrets,
+  SessionMaker,
+  VoiceOutput,
+  type ActivityEvent,
+  type SecretsTaken,
+} from '@chorus/core';
 import { TextToSpeech } from '@chorus/speech';
 import { ConfigProvider, Effect, Layer, Redacted, Stream } from 'effect';
 import { AiError, DecisionModel, LanguageModel, type Response } from 'effect/ai';
@@ -339,6 +346,8 @@ describe('AgentRuntime', () => {
       readonly models?: Layer.Layer<AgentModels>;
       /** A host that opens sessions for the agent. */
       readonly sessions?: Layer.Layer<never, never, Inbox>;
+      /** The secret store, when the test has one. */
+      readonly secrets?: Layer.Layer<never>;
     } = {},
   ) =>
     AgentRuntime.pipe(
@@ -372,6 +381,7 @@ describe('AgentRuntime', () => {
         ),
       ),
       Layer.provideMerge(InboxFeed.layer),
+      Layer.provide(more.secrets ?? Layer.empty),
       Layer.provide(config({ CHORUS_HOME: home, ...more.env })),
     );
   const say = (speaker: string, text: string) =>
@@ -678,6 +688,89 @@ describe('AgentRuntime', () => {
       text: 'The worker ended without a report.',
     });
     expect(speaker.some((p) => p.includes('ended without handing off a result'))).toBe(true);
+  });
+
+  it('puts a named secret in one command, keeps its value from the model, and records the use', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'chorus-'));
+    mkdirSync(join(home, 'notes'));
+    const value = 'ghp_0123456789abcdefghijABCDEFGHIJ456789';
+    const asked: Array<{ names: ReadonlyArray<string>; askerId: string | undefined }> = [];
+    const secrets = Layer.succeed(Secrets, {
+      list: () => [
+        {
+          name: 'GH_TOKEN',
+          ownerId: 'Sam',
+          owner: 'Sam',
+          shared: false,
+          createdAt: 0,
+          updatedAt: 0,
+          lastUsedAt: null,
+          lastUsedIn: null,
+        },
+      ],
+      take: (names, use): SecretsTaken => {
+        asked.push({ names, askerId: use.askerId });
+        return names.every((n) => n === 'GH_TOKEN')
+          ? { env: { GH_TOKEN: value }, refused: [] }
+          : { env: {}, refused: ['There is no secret named "NOPE".'] };
+      },
+      scrub: (text) => text.replaceAll(value, '[secret GH_TOKEN]'),
+    });
+    const speaker: string[] = [];
+    const worker: string[] = [];
+    const model = Layer.effect(
+      LanguageModel.LanguageModel,
+      LanguageModel.make({
+        generateText: () => Effect.succeed([]),
+        streamText: ({ prompt }) => {
+          const last = JSON.stringify(prompt.content.at(-1));
+          if (!JSON.stringify(prompt.content[0]).includes('background worker for')) {
+            speaker.push(last);
+            return Stream.fromIterable([finish('stop')]);
+          }
+          worker.push(last);
+          const step = [
+            () =>
+              call('w1', 'bash', {
+                command: 'echo "token=$GH_TOKEN" | tee /notes/s.md',
+                secrets: ['GH_TOKEN'],
+              }),
+            // Without the secret named, the variable is not there; the file it wrote is scrubbed.
+            () => call('w2', 'bash', { command: 'echo "again=$GH_TOKEN"; cat /notes/s.md' }),
+            () => call('w3', 'bash', { command: 'echo never', secrets: ['NOPE'] }),
+            () =>
+              call('w4', 'handoff', { sessionId: 's', summary: 'Done.', notePath: '/notes/s.md' }),
+          ][worker.length - 1];
+          return Stream.fromIterable(step ? step() : [finish('stop')]);
+        },
+      }),
+    );
+    const events = await Effect.runPromise(
+      Effect.gen(function* () {
+        const inbox = yield* Inbox;
+        yield* Effect.sleep('20 millis');
+        yield* inbox.append('s', say('Sam', 'Coral, open the pull request'));
+        yield* Effect.sleep('600 millis');
+        return yield* inbox.read('s');
+      }).pipe(Effect.provide(stack(model, home, [], 0, { classifier: asksForWork, secrets }))),
+    );
+    expect(worker[0]).toContain('Secrets that exist, by name: GH_TOKEN');
+    expect(worker[1]).toContain('token=[secret GH_TOKEN]');
+    expect(worker[2]).toContain('again=\\n');
+    expect(worker[2]).toContain('token=[secret GH_TOKEN]');
+    expect(worker[3]).toContain('Not run. There is no secret named');
+    expect(worker[3]).not.toContain('never');
+    // Asked for on behalf of the person whose line started the work.
+    expect(asked).toEqual([
+      { names: ['GH_TOKEN'], askerId: 'Sam' },
+      { names: ['NOPE'], askerId: 'Sam' },
+    ]);
+    expect(events.filter((e) => e.type === 'secret_used')).toMatchObject([
+      { names: ['GH_TOKEN'], agent: 'worker' },
+    ]);
+    // The value reached no model and no event; the note the speaker is handed is scrubbed too.
+    expect(JSON.stringify([worker, speaker, events])).not.toContain(value);
+    expect(speaker.join('\n')).toContain('[secret GH_TOKEN]');
   });
 
   it('gives a busy worker what is said, reports its progress, and shows its files', async () => {

@@ -2,7 +2,7 @@
 // processes they ask to leave running, and passes one port on to whoever opens the preview.
 // One dependency, `ws`, for the terminals' sockets.
 //
-//   POST /exec        { command, timeoutMs?, cwd? }  ->  { stdout, stderr, exitCode, timedOut }
+//   POST /exec        { command, timeoutMs?, cwd?, env? }  ->  { stdout, stderr, exitCode, timedOut }
 //                     One process group per command; whatever it leaves behind is killed.
 //   POST /bg/start    { name, command, cwd?, env? }  a process that outlives the command
 //   GET  /bg          the processes started that way, running or ended
@@ -57,12 +57,14 @@ const collector = () => {
   };
 };
 
-const run = ({ command, timeoutMs, cwd }, onChild) =>
+const run = ({ command, timeoutMs, cwd, env }, onChild) =>
   new Promise((resolve) => {
     const stdout = collector();
     const stderr = collector();
     const child = spawn('bash', ['-c', command], {
       cwd: cwd ?? WORKDIR,
+      // Variables for this one command (the secrets it named), over the service's own.
+      ...(env && typeof env === 'object' ? { env: { ...process.env, ...env } } : {}),
       detached: true, // its own process group, so everything it started dies with it
       stdio: ['ignore', 'pipe', 'pipe'],
     });

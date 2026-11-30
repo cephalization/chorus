@@ -85,6 +85,13 @@ export type ConversationEvent =
       readonly note?: string | undefined;
     }
   | {
+      /** A worker's command was given the values of these secrets, for this conversation's work. */
+      readonly type: 'secret_used';
+      readonly t: number;
+      readonly names: ReadonlyArray<string>;
+      readonly agent: string;
+    }
+  | {
       /** The session stopped being listed as open (its work is finished, or it was idle), or was opened again. */
       readonly type: 'archived' | 'reopened';
       readonly t: number;

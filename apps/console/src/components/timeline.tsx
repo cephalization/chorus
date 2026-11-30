@@ -2,6 +2,7 @@ import {
   Bot,
   DoorOpen,
   Ear,
+  KeyRound,
   ListFilter,
   Mic,
   Play,
@@ -94,6 +95,15 @@ const describe = (row: TimelineEvent): [LucideIcon, Tone, ReactNode] => {
           return [DoorOpen, 'info', <>The agent opened the session {quote(f.title)}</>];
         case 'session_shown':
           return [DoorOpen, 'muted', <>The agent showed the session {quote(f.title)}</>];
+        case 'secret_used':
+          return [
+            KeyRound,
+            'warn',
+            <>
+              A command by {f.agent} was given {f.names.length === 1 ? 'the secret' : 'the secrets'}{' '}
+              {f.names.join(', ')}
+            </>,
+          ];
         case 'archived':
           return [DoorOpen, 'muted', <>The session was archived</>];
         case 'reopened':

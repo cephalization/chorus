@@ -1,5 +1,6 @@
 import { mkdir, readFile, realpath, stat } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
+import { Secrets } from '@chorus/core';
 import { Config, Context, Effect, Layer, Option, Semaphore } from 'effect';
 import { Bash, ReadWriteFs } from 'just-bash';
 
@@ -12,6 +13,11 @@ export type ExecResult = {
 export type ExecOptions = {
   /** Give up after this long; sandboxes cap it at their own maximum. */
   readonly timeoutMs?: number | undefined;
+  /**
+   * Variables for this one command: the values of the secrets it named. They are not part of
+   * the command line, so they are in no trace, and the output is scrubbed of them.
+   */
+  readonly env?: Readonly<Record<string, string>> | undefined;
 };
 
 /**
@@ -89,16 +95,23 @@ export class Sandbox extends Context.Service<
       yield* Effect.promise(() => mkdir(resolve(home, 'files'), { recursive: true }));
       const fs = new ReadWriteFs({ root: home });
       const lock = yield* Semaphore.make(1);
+      const secrets = yield* Secrets;
       return Sandbox.of({
-        exec: (command) =>
+        exec: (command, options) =>
           lock
             .withPermit(
-              Effect.tryPromise((signal) => new Bash({ fs, cwd: '/' }).exec(command, { signal })),
+              Effect.tryPromise((signal) =>
+                new Bash({ fs, cwd: '/' }).exec(command, {
+                  signal,
+                  ...(options?.env ? { env: { ...options.env } } : {}),
+                }),
+              ),
             )
             .pipe(
+              // Scrubbed before it is cut, so that a cut cannot leave part of a value.
               Effect.map((r): ExecResult => ({
-                stdout: clip(r.stdout, maxOutput),
-                stderr: clip(r.stderr, maxOutput),
+                stdout: clip(secrets.scrub(r.stdout), maxOutput),
+                stderr: clip(secrets.scrub(r.stderr), maxOutput),
                 exitCode: r.exitCode,
               })),
               Effect.timeout(timeoutMs),
@@ -138,6 +151,7 @@ export class WorkerSandbox extends Context.Service<WorkerSandbox, Sandbox['Servi
         const maxOutput = yield* Config.Int('WORKER_SANDBOX_MAX_OUTPUT').pipe(
           Config.withDefault(16_000),
         );
+        const secrets = yield* Secrets;
         return WorkerSandbox.of({
           exec: (command, options) => {
             const limit = options?.timeoutMs ?? timeoutMs;
@@ -145,7 +159,11 @@ export class WorkerSandbox extends Context.Service<WorkerSandbox, Sandbox['Servi
               const res = await fetch(`${url.replace(/\/$/, '')}/exec`, {
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ command, timeoutMs: limit }),
+                body: JSON.stringify({
+                  command,
+                  timeoutMs: limit,
+                  ...(options?.env ? { env: options.env } : {}),
+                }),
                 // The service enforces the limit; this only covers a service that stopped answering.
                 signal: AbortSignal.any([signal, AbortSignal.timeout(limit + 15_000)]),
               });
@@ -157,11 +175,13 @@ export class WorkerSandbox extends Context.Service<WorkerSandbox, Sandbox['Servi
               return body;
             }).pipe(
               Effect.map((r): ExecResult => ({
-                stdout: clip(r.stdout ?? '', maxOutput),
+                stdout: clip(secrets.scrub(r.stdout ?? ''), maxOutput),
                 stderr: clip(
-                  r.timedOut
-                    ? `${r.stderr ?? ''}\ntimed out after ${limit} ms and was killed`
-                    : (r.stderr ?? ''),
+                  secrets.scrub(
+                    r.timedOut
+                      ? `${r.stderr ?? ''}\ntimed out after ${limit} ms and was killed`
+                      : (r.stderr ?? ''),
+                  ),
                   maxOutput,
                 ),
                 exitCode: r.exitCode ?? 1,
@@ -169,7 +189,9 @@ export class WorkerSandbox extends Context.Service<WorkerSandbox, Sandbox['Servi
               Effect.catch((error) =>
                 Effect.succeed<ExecResult>({
                   stdout: '',
-                  stderr: `sandbox: ${error.cause instanceof Error ? error.cause.message : String(error)}`,
+                  stderr: secrets.scrub(
+                    `sandbox: ${error.cause instanceof Error ? error.cause.message : String(error)}`,
+                  ),
                   exitCode: 125,
                 }),
               ),

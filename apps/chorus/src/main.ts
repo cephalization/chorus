@@ -26,6 +26,7 @@ import { Config, Effect, Layer, Option } from 'effect';
  *   classifier decides which lines start a turn     TypeSafe Jev (heuristics without a key)
  *   model     the agents' language models           chosen in the console from the providers with a key
  *   ops       what you can watch                    recorded to Postgres for the console
+ *   secrets   credentials people add               encrypted in Postgres, given to one command at a time
  */
 const Speech = Layer.mergeAll(SpeechToText.openAiCompatible, TextToSpeech.openAiCompatible);
 
@@ -75,4 +76,4 @@ export const app = Layer.unwrap(
     yield* Effect.logInfo('DISCORD_TOKEN is not set: browser sessions only');
     return Web;
   }),
-).pipe(Layer.provide([InboxFeed.layer, Ops.activity, ApiRoutes.layer]));
+).pipe(Layer.provide([InboxFeed.layer, Ops.activity, Ops.secrets, ApiRoutes.layer]));

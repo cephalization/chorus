@@ -40,7 +40,9 @@ RUN cd packages/host-discord && node -e "import('@discordjs/voice').then(v => { 
 # CODEX_HOME, on a volume the sandbox does not have.
 COPY apps/chorus/bin/codex /usr/local/bin/codex
 RUN codex --version
-ENV CODEX_HOME=/secrets/codex
+# The key the secret store encrypts with is made in SECRETS_DIR, on the same volume.
+ENV CODEX_HOME=/secrets/codex \
+    SECRETS_DIR=/secrets
 USER nobody
 VOLUME /data
 VOLUME /secrets

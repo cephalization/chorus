@@ -47,8 +47,8 @@ Then:
 
 1. Open the console at `https://chorus.<your-tailnet>.ts.net/` (or <http://localhost:3000> on the
    machine itself) and make the first account. That account owns the deployment.
-2. In **Files**, add a GitHub token (a line such as `GH_TOKEN=…` in a file under `/files`) so
-   the worker can read private repositories, push branches and open pull requests.
+2. In **Settings**, under **Secrets**, add a GitHub token named `GH_TOKEN` so the worker can
+   read private repositories, push branches and open pull requests.
 3. Create a session, give it a repository, and type or start a voice call.
 4. To bring collaborators in, send them the address and the invite code from Settings.
 
@@ -214,10 +214,11 @@ workspace:
   how long the worker has been at it and what it last reported.
 
 The workspace is the `CHORUS_HOME` directory: `/conversations/<id>.jsonl` is the inbox, `/notes`
-is shared, `/files` holds what people add from the console (documents, keys, tokens), and
+is shared, `/files` holds the documents people add from the console, and
 `/work` is where the worker clones and builds. A file added from the console is not written
 into any transcript; it is still shown in the console's file viewer, and an agent that reads
-it sends its contents to the model provider. The two agents reach the workspace through
+it sends its contents to the model provider. Credentials do not go there: they are
+[secrets](#secrets). The two agents reach the workspace through
 different shells, because they need different things:
 
 - The speaker's shell is [just-bash](https://github.com/vercel-labs/just-bash) in the chorus
@@ -337,8 +338,9 @@ owner and collaborators discussing, planning and pairing on a repository.
   only when the owner asked for exactly that, never on the default branch, and with
   `--force-with-lease`. The worker pushes and opens
   a pull request only when the owner asked for the work to be delivered.
-- **GitHub access.** Put a token in **Files** (`/files`); the worker passes it to `git` and
-  `gh` for the command that needs it. Without one it stops at local commits.
+- **GitHub access.** Add a token as the secret `GH_TOKEN` (see [Secrets](#secrets)); the
+  worker names it on the `git` and `gh` commands that need it. Without one it stops at local
+  commits.
 - **Authorship.** Commits are authored as the owner, and collaborators who took part in the
   work are credited with `Co-authored-by` trailers. `/notes/people.md` holds each person's
   name, GitHub login and commit email. The worker reads it, looks for missing details in the
@@ -398,8 +400,9 @@ Chromium needs.
 Web pages and repositories are untrusted text handed to an agent with a shell, so the worker
 is fenced in rather than trusted:
 
-- The sandbox container gets no `.env` and no secrets. Commands run as the `agent` user, which
-  has sudo: inside the container the worker can install and change anything.
+- The sandbox container gets no `.env` and holds no secrets of its own: a command gets the
+  [secrets](#secrets) it named, in its environment, and nothing else. Commands run as the
+  `agent` user, which has sudo: inside the container the worker can install and change anything.
 - At start the container blocks every private address (the other containers, the Docker host,
   your LAN, cloud metadata endpoints) and refuses to start if it cannot. The public internet
   is open. This needs the `NET_ADMIN` capability for that one step; it is then removed from
@@ -411,6 +414,43 @@ is fenced in rather than trusted:
 What this does not prevent: a page can still mislead the worker, and the worker can send what
 it has read (transcripts and notes are in its workspace) to any public address. The sandbox's
 exec endpoint has no authentication; compose does not publish it.
+
+### Secrets
+
+Credentials for the workers' commands (a GitHub token, an API key) are added in **Settings**,
+under **Secrets**, each with a name that is the environment variable a command gets it as.
+
+- **Where a value is kept.** Encrypted (AES-256-GCM) in the operations database, in a schema
+  the sync server does not follow. The key is `SECRETS_KEY`, or a file the runtime makes on
+  its own volume (`/secrets/secrets.key`), which the sandbox does not have. Lose the key and
+  the stored values cannot be read: add them again.
+- **Who can read a value.** Nobody, after it is saved. The console lists names, owners and
+  when each was last used, and can replace or delete a secret.
+- **How a command gets one.** The worker's `bash` tool takes a list of secret names. The
+  values are put in the environment of that one command. The model sees names only.
+- **Who may use one.** A secret belongs to the person who added it. By default it is given
+  only to work that person asked for while signed in to the console; its owner can allow it
+  for everyone's work. Work asked for in Discord is not tied to a console account, so it gets
+  only secrets allowed for everyone. A command that names a secret it may not have is not run.
+- **What is removed.** The value, its URL-encoded form and its base64 forms are replaced with
+  `[secret NAME]` in every command's output (the speaker's shell included), in notes handed
+  to an agent, and in files opened in the console. So a command that prints a secret, or one
+  that reads a file an earlier command wrote it into, does not put it in front of a model.
+- **A record.** Each command that was given a secret is an event in the session's timeline:
+  which secrets, which worker.
+- **Files.** A file added under `/files` that looks like a credential (`.env`, a key file, a
+  known token format) is held back with an offer to add a secret. Files already there are
+  listed for the owner in Settings, where the `NAME=value` lines of one can be moved into the
+  store and the file deleted.
+
+What this does not prevent. While a command runs, the value is in the sandbox: the command, or
+anything it starts, can write it to a file, send it to any public address, or print it in a
+form the scrubbing does not know (reversed, split, encrypted). A file holding it can be
+downloaded from the console as raw bytes. A page that misleads the worker into naming a secret
+on a command it chose is the attack this leaves open. Closing it needs the credential to stay
+out of the sandbox: an outbound proxy that attaches it to requests, which is planned
+([#27](https://github.com/cephalization/chorus/issues/27)). Until then, give a token the
+narrowest scope that does the work.
 
 ### Models
 
@@ -585,7 +625,7 @@ says with timings, and dumps the conversation file and any notes the worker wrot
 | Classifier | Every decision with its probabilities, the reply/maybe/ignore split, latency                      |
 | Files      | The workspace under `CHORUS_HOME`: a file tree, a viewer, adding and deleting files               |
 | System     | CPU, memory, event loop delay, speech and agent latencies, counters, deployment settings          |
-| Settings   | Which model each agent runs on, your name, and for the owner: accounts and the invite code        |
+| Settings   | Which model each agent runs on, secrets, your name, and for the owner: accounts and the invite    |
 
 How it gets its data:
 

@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { Speaker, type SayResult } from '@chorus/conversations';
-import { Activity, type VoiceOutputError } from '@chorus/core';
+import { Activity, type SecretsTaken, type VoiceOutputError } from '@chorus/core';
 import type { UpstreamError } from '@chorus/speech';
 import {
   Cause,
@@ -457,12 +457,15 @@ const makeLoop = Effect.fnUntraced(function* (options: AgentOptions, tools: Tool
 
 const shell =
   (sandbox: Sandbox['Service']) =>
-  (params: { readonly command: string; readonly timeoutSeconds?: number | undefined }) =>
+  (
+    params: { readonly command: string; readonly timeoutSeconds?: number | undefined },
+    env?: Readonly<Record<string, string>>,
+  ) =>
     Effect.map(
-      sandbox.exec(
-        params.command,
-        params.timeoutSeconds ? { timeoutMs: Math.round(params.timeoutSeconds * 1000) } : undefined,
-      ),
+      sandbox.exec(params.command, {
+        ...(params.timeoutSeconds ? { timeoutMs: Math.round(params.timeoutSeconds * 1000) } : {}),
+        ...(env && Object.keys(env).length ? { env } : {}),
+      }),
       (r) =>
         [r.stdout, r.stderr && `stderr: ${r.stderr}`, r.exitCode ? `exit code ${r.exitCode}` : '']
           .filter(Boolean)
@@ -587,7 +590,7 @@ export const makeSpeakerAgent = Effect.fnUntraced(function* (
   const loop = yield* makeLoop(
     options,
     withHandlers(SpeakerTools, {
-      bash: shell(sandbox),
+      bash: (params) => shell(sandbox)(params),
       show: ({ sessionId, paths, caption, open }) =>
         options.show(sessionId, paths, caption, open === true),
       show_session: ({ sessionId, target }) => options.showSession(sessionId, target),
@@ -692,7 +695,7 @@ export type WorkerAgent = Omit<Agent, 'runTurn'> & {
    * Give the worker one turn. The result is the lines that asked for work and arrived too late
    * to be read in it.
    */
-  readonly runTurn: (message: string) => Effect.Effect<ReadonlyArray<string>>;
+  readonly runTurn: (message: string, sessionId?: string) => Effect.Effect<ReadonlyArray<string>>;
   /** One round with no handoff expected: upkeep that reports to nobody. */
   readonly runOnce: (message: string) => Effect.Effect<void>;
 };
@@ -714,6 +717,14 @@ export const makeWorkerAgent = Effect.fnUntraced(function* (
     readonly page: PageMaker;
     /** Record which port a conversation's preview shows; `undefined` when it has none. */
     readonly preview: (sessionId: string, port: number | undefined) => Effect.Effect<string>;
+    /**
+     * The values of the secrets a command named, for the work this worker is doing now, or
+     * the reasons they are not given. Without it the worker has no secrets.
+     */
+    readonly secrets?: (
+      names: ReadonlyArray<string>,
+      sessionId: string | undefined,
+    ) => Effect.Effect<SecretsTaken>;
   },
 ) {
   const sandbox = yield* WorkerSandbox;
@@ -745,6 +756,8 @@ export const makeWorkerAgent = Effect.fnUntraced(function* (
    */
   let lastRun = '';
   let sameRuns = 0;
+  /** The conversation the turn now running is for: turns for several can wait on one worker. */
+  let workingFor: string | undefined;
   const noticingRepeats =
     (command: string) =>
     <E, R>(result: Effect.Effect<string, E, R>) =>
@@ -776,7 +789,26 @@ export const makeWorkerAgent = Effect.fnUntraced(function* (
   const loop = yield* makeLoop(
     options,
     withHandlers(WorkerTools, {
-      bash: (params) => withNews(noticingRepeats(params.command)(shell(sandbox)(params))),
+      bash: (params) =>
+        withNews(
+          noticingRepeats(params.command)(
+            Effect.gen(function* () {
+              const names = params.secrets ?? [];
+              if (names.length === 0) return yield* shell(sandbox)(params);
+              const taken = yield* (
+                options.secrets?.(names, workingFor) ??
+                  Effect.succeed<SecretsTaken>({
+                    env: {},
+                    refused: ['This worker has no secret store.'],
+                  })
+              );
+              if (taken.refused.length) {
+                return `Not run. ${taken.refused.join(' ')} Say so in your handoff; do not look for another way in.`;
+              }
+              return yield* shell(sandbox)(params, taken.env);
+            }),
+          ),
+        ),
       web_fetch: ({ url }) =>
         withNews(
           web.fetch(url).pipe(
@@ -824,17 +856,19 @@ export const makeWorkerAgent = Effect.fnUntraced(function* (
   return {
     name: options.name,
     tell: (line, wantsWork) => void told.push({ line, wantsWork }),
-    runOnce: (message) => loop.run(message, () => Effect.void),
+    runOnce: (message) => loop.run(message, () => Effect.sync(() => void (workingFor = undefined))),
     // One round is at most `maxSteps` model calls, which a long task outlasts. The task is not
     // over until the worker hands off, so a round that ends without one is followed by
     // another. Two rounds in a row with no tool call at all mean the model has stopped
     // working without saying so, and that ends it.
-    runTurn: (message) =>
+    runTurn: (message, sessionId) =>
       Effect.gen(function* () {
         let handedOff = false;
         let calls = 0;
         const watch = (part: Response.StreamPart<any>) =>
           Effect.sync(() => {
+            // A tool's call is seen here before the tool runs.
+            workingFor = sessionId;
             if (part.type !== 'tool-call') return;
             calls++;
             if (part.name === 'handoff') handedOff = true;

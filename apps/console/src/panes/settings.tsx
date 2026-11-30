@@ -9,6 +9,7 @@ import type {
 import { Copy, RefreshCw, Trash2 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Page } from '@/components/layout';
+import { Secrets } from '@/components/secrets';
 import { Panel } from '@/components/stat';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -419,12 +420,13 @@ const People = () => {
   );
 };
 
-/** Your account, which model each agent runs on, and (for the owner) who has an account. */
+/** Which model each agent runs on, the secrets, your account, and (for the owner) who has an account. */
 export const Settings = () => {
   const user = useUser();
   return (
     <Page className="max-w-4xl">
       <Models />
+      <Secrets />
       <div className="grid items-start gap-4 @4xl:grid-cols-2">
         <Account />
         {user.owner && <People />}

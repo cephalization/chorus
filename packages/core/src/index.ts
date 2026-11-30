@@ -367,3 +367,55 @@ export class ApiRoutes extends Context.Service<
     });
   });
 }
+
+/** A secret as it is listed: never its value. */
+export type SecretInfo = {
+  /** The name it is asked for by, and the environment variable it is given as. */
+  readonly name: string;
+  readonly ownerId: string;
+  readonly owner: string;
+  /** Work asked for by people other than the owner may use it. */
+  readonly shared: boolean;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+  readonly lastUsedAt: number | null;
+  /** The session whose work last used it. */
+  readonly lastUsedIn: string | null;
+};
+
+/** What asking for secrets by name gave: the values to put in a command's environment, or why not. */
+export type SecretsTaken = {
+  readonly env: Readonly<Record<string, string>>;
+  /** One sentence per name that was not given. */
+  readonly refused: ReadonlyArray<string>;
+};
+
+/**
+ * The secret store, as the agents' side of the runtime uses it. Values are held by the runtime
+ * and are given to one command's environment at a time; `scrub` takes them back out of
+ * anything that is about to be shown to a model or a person. With nothing provided there are
+ * no secrets and text passes through unchanged.
+ */
+export const Secrets = Context.Reference<{
+  /** The secrets that exist, by name. */
+  readonly list: () => ReadonlyArray<SecretInfo>;
+  /**
+   * The values of the named secrets, for work asked for by `askerId` (a console account's id,
+   * when the host verified one) in `sessionId`. Records the use.
+   */
+  readonly take: (
+    names: ReadonlyArray<string>,
+    use: { readonly sessionId: string | undefined; readonly askerId: string | undefined },
+  ) => SecretsTaken;
+  /** `text` with every secret's value replaced by `[secret NAME]`, in plain and encoded forms. */
+  readonly scrub: (text: string) => string;
+}>('@chorus/core/Secrets', {
+  defaultValue: () => ({
+    list: () => [],
+    take: (names) => ({
+      env: {},
+      refused: names.map((name) => `There is no secret named ${JSON.stringify(name)}.`),
+    }),
+    scrub: (text) => text,
+  }),
+});

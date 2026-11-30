@@ -13,10 +13,20 @@ export type FileContent = FileInfo & { content: string; truncated: boolean; bina
 /** Where files a person adds go unless they say otherwise; agents see it as /files. */
 export const UPLOAD_FOLDER = 'files';
 
+/** The runtime did not write a file because it looks like a credential (`reason` says what kind). */
+export class LooksLikeCredential extends Error {
+  readonly reason: string;
+  constructor(message: string, reason: string) {
+    super(message);
+    this.reason = reason;
+  }
+}
+
 const answer = async <A>(res: Response): Promise<A> => {
   if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(body.error ?? `the file API answered ${res.status}`);
+    const body = (await res.json().catch(() => ({}))) as { error?: string; credential?: string };
+    const message = body.error ?? `the file API answered ${res.status}`;
+    throw body.credential ? new LooksLikeCredential(message, body.credential) : new Error(message);
   }
   return (await res.json()) as A;
 };
@@ -41,8 +51,14 @@ export const isImage = (path: string) => mediaKind(path) === 'image';
 
 export const readFile = (path: string) => fetch(url(path)).then(answer<FileContent>);
 
-export const putFile = (path: string, content: Blob | string) =>
-  fetch(url(path), { method: 'PUT', body: content }).then(answer<FileInfo>);
+/**
+ * Write a file. One under `files/` that looks like a credential is refused with
+ * `LooksLikeCredential` unless `anyway` is set: the person is offered the secrets first.
+ */
+export const putFile = (path: string, content: Blob | string, anyway = false) =>
+  fetch(`${url(path)}${anyway ? '&anyway=1' : ''}`, { method: 'PUT', body: content }).then(
+    answer<FileInfo>,
+  );
 
 export const deleteFile = (path: string) =>
   fetch(url(path), { method: 'DELETE' }).then(answer<{ ok: true }>);

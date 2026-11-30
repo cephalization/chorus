@@ -23,8 +23,8 @@ services:
       SANDBOX_URL: ${SANDBOX_URL:-http://sandbox:8070}
     volumes:
       - chorus-data:/data
-      # Sign-ins the runtime keeps and refreshes (Codex's, for a ChatGPT plan). Not the
-      # workspace: the sandbox must never see it.
+      # Sign-ins the runtime keeps and refreshes (Codex's, for a ChatGPT plan), and the key
+      # the secret store encrypts with. Not the workspace: the sandbox must never see it.
       - chorus-secrets:/secrets
     depends_on:
       stt:
@@ -144,7 +144,7 @@ services:
 
   # Where the background worker runs real tools: a general development machine (git, node,
   # python, uv, mise, build tools, a headless browser's libraries) with the internet and the
-  # shared workspace. It gets no .env and no secrets. The worker has sudo in it. NET_ADMIN is
+  # shared workspace. It gets no .env and no secrets of its own. The worker has sudo in it. NET_ADMIN is
   # used once at start to block every private address (the other containers, the host, your
   # LAN); the capability is then removed from everything the worker runs, root included, so
   # those rules stay. Nothing of it is published: the console passes the preview port on.

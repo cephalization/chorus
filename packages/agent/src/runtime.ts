@@ -6,7 +6,7 @@ import {
   repoOf,
   type ConversationEvent,
 } from '@chorus/conversations';
-import { Activity, ApiRoutes, MAIN_SESSION_ID, SessionMaker } from '@chorus/core';
+import { Activity, ApiRoutes, MAIN_SESSION_ID, Secrets, SessionMaker } from '@chorus/core';
 import { PAGE_STYLE_GUIDE } from '@chorus/core/page-style';
 import { mkdir, readdir, readFile, stat, statfs, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
@@ -41,7 +41,7 @@ import {
   type TranscriptLine,
 } from './classifier.ts';
 import { pagePrompt, speakerPrompt, workerPrompt } from './prompts.ts';
-import { Sandbox, WorkerSandbox, readNote, workspaceFile } from './sandbox.ts';
+import { Sandbox, WorkerSandbox, readNote as readNoteFile, workspaceFile } from './sandbox.ts';
 import { WebFetch } from './web.ts';
 import { AgentModels, type AgentRole } from './models.ts';
 
@@ -260,6 +260,12 @@ export const AgentRuntime = Layer.effectDiscard(
      * newer one replaces it. A typed line gets a key of its own and waits its turn: typing is
      * not talking over anyone.
      */
+    const secrets = yield* Secrets;
+    /** A note's text for an agent's turn, without the value of any secret a command wrote into it. */
+    const readNote = (home: string, path: string, maxChars: number) =>
+      readNoteFile(home, path, maxChars).then((text) =>
+        text === undefined ? undefined : secrets.scrub(text),
+      );
     const replies = yield* FiberMap.make<string>();
     const typedKeys = new Map<string, Set<string>>();
     const work = yield* FiberMap.make<string>();
@@ -572,6 +578,8 @@ export const AgentRuntime = Layer.effectDiscard(
       finished: boolean;
       /** Where the work was asked for, when that was another conversation (the main room). */
       origin?: { readonly sessionId: string; readonly askerId: string; readonly asker: string };
+      /** Who asked for it, by the id their host gave them (a console account's, in the console). */
+      askerId?: string;
       turns: number;
       progress?: { readonly t: number; readonly text: string };
       progressSpokenAt?: number;
@@ -827,6 +835,25 @@ export const AgentRuntime = Layer.effectDiscard(
         show,
         preview,
         page: (request) => page(request),
+        // A secret is given for the conversation the worker is working for, on behalf of
+        // whoever asked for that work; each use is written into that conversation.
+        secrets: (names, sessionId) =>
+          Effect.suspend(() => {
+            const askerId = sessionId ? jobs.get(sessionId)?.askerId : undefined;
+            const taken = secrets.take(names, { sessionId, askerId });
+            if (taken.refused.length || !sessionId) return Effect.succeed(taken);
+            return inbox
+              .append(sessionId, {
+                type: 'secret_used',
+                t: Date.now(),
+                names: Object.keys(taken.env),
+                agent: index === 0 ? 'worker' : `worker-${index + 1}`,
+              })
+              .pipe(
+                Effect.orElseSucceed(() => undefined),
+                Effect.as(taken),
+              );
+          }),
       }).pipe(Scope.provide(within), Effect.provide(services));
     /** May another worker be started? */
     const room = () => cfg.workerCount <= 0 || slots.length < cfg.workerCount;
@@ -1063,6 +1090,12 @@ export const AgentRuntime = Layer.effectDiscard(
             );
           }
         }
+        const names = secrets.list().map((s) => s.name);
+        if (names.length) {
+          parts.push(
+            `Secrets that exist, by name: ${names.join(', ')}. To use one, name it in the secrets of the bash call that needs it.`,
+          );
+        }
         return parts.length ? `\n\n${parts.join('\n\n')}` : '';
       });
 
@@ -1072,7 +1105,7 @@ export const AgentRuntime = Layer.effectDiscard(
       key: string,
       request: string,
       message: string,
-      by?: string,
+      by?: { readonly id: string; readonly name: string },
       origin?: Job['origin'],
     ): Effect.Effect<void> =>
       Effect.gen(function* () {
@@ -1090,13 +1123,14 @@ export const AgentRuntime = Layer.effectDiscard(
         };
         job.turns++;
         if (origin) job.origin = origin;
+        if (by) job.askerId = by.id;
         jobs.set(sessionId, job);
         if (fresh) {
           yield* workEvent(sessionId, {
             id: job.id,
             state: 'started',
             ask: request,
-            by,
+            by: by?.name,
             worker: slot.agent.name,
           });
         }
@@ -1140,7 +1174,7 @@ export const AgentRuntime = Layer.effectDiscard(
           work,
           `${sessionId}:${key}`,
         )(
-          slot.agent.runTurn(message + before).pipe(
+          slot.agent.runTurn(message + before, sessionId).pipe(
             Effect.onExit((exit) =>
               done(exit._tag === 'Failure' && !Cause.hasInterruptsOnly(exit.cause)),
             ),
@@ -1153,6 +1187,7 @@ export const AgentRuntime = Layer.effectDiscard(
                     `late:${Date.now()}`,
                     request,
                     `Conversation ${sessionId} (/conversations/${sessionId}.jsonl) needs work. These lines were said as you finished the last task there, too late for you to read:\n${late.join('\n')}`,
+                    by,
                   ),
             ),
           ),
@@ -1406,7 +1441,7 @@ export const AgentRuntime = Layer.effectDiscard(
                 ? ' It was asked for in the main room, and this session is where the work is done: report with progress and handoff using this conversation, not the main room.'
                 : ''
             }${repoLine(there)}${disk} ${who(said)} said: ${JSON.stringify(said.text)}`,
-            said.speaker,
+            { id: said.speakerId, name: said.speaker },
             elsewhere ? { sessionId, askerId: said.speakerId, asker: said.speaker } : undefined,
           );
         }
@@ -1716,7 +1751,10 @@ export const AgentRuntime = Layer.effectDiscard(
         const read = (full: string, max: number) =>
           Effect.promise(() =>
             readFile(full, 'utf8').then(
-              (text) => (text.length > max ? `${text.slice(0, max)}\n… (cut off)` : text),
+              (raw) => {
+                const text = secrets.scrub(raw);
+                return text.length > max ? `${text.slice(0, max)}\n… (cut off)` : text;
+              },
               () => undefined,
             ),
           );
