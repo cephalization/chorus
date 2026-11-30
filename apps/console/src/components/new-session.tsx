@@ -8,7 +8,6 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from '@/components/ui/dialog';
 import { RecentRepos, setSessionRepo, useRecentRepos } from '@/components/repo-tag';
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
@@ -17,10 +16,15 @@ import { Spinner } from '@/components/ui/spinner';
 import { createSession, unlockAudio } from '@/lib/room';
 import { useWorkspace } from '@/workspace/store';
 
-/** Create a session in the browser and join it. */
-export const NewSession = ({ variant = 'outline' }: { variant?: 'outline' | 'default' }) => {
+/** The form that creates a session in the browser and joins it. Opened from outside. */
+export const NewSessionDialog = ({
+  open,
+  onOpenChange: setOpen,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) => {
   const { open: openTab } = useWorkspace();
-  const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [repo, setRepo] = useState('');
@@ -54,12 +58,6 @@ export const NewSession = ({ variant = 'outline' }: { variant?: 'outline' | 'def
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <Button variant={variant} size="sm">
-          <Plus />
-          New session
-        </Button>
-      </DialogTrigger>
       <DialogContent className="sm:max-w-md">
         <form onSubmit={(event) => void submit(event)} className="flex flex-col gap-6">
           <DialogHeader>
@@ -102,5 +100,19 @@ export const NewSession = ({ variant = 'outline' }: { variant?: 'outline' | 'def
         </form>
       </DialogContent>
     </Dialog>
+  );
+};
+
+/** A button that opens the form. */
+export const NewSession = ({ variant = 'outline' }: { variant?: 'outline' | 'default' }) => {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Button variant={variant} size="sm" onClick={() => setOpen(true)}>
+        <Plus />
+        New session
+      </Button>
+      <NewSessionDialog open={open} onOpenChange={setOpen} />
+    </>
   );
 };

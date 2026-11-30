@@ -247,7 +247,7 @@ transcript, voice call, workers and summary.
   name. `AGENT_SESSION_TITLES=false` turns this off.
 - **Voice stays connected and moves.** Joining voice opens the microphone once. Opening
   another session only shows it; **Talk here** on a session moves your voice there without
-  a new prompt, and the status bar always says where your voice is. A person counts as being
+  a new prompt, and the bar along the top always says where your voice is. A person counts as being
   in a session when their voice is there, or when they have it open and their voice is
   nowhere else, so the agent does not speak to someone who is only reading.
 - **Updates are spoken only where they belong.** A worker's progress and result are said in
@@ -391,7 +391,8 @@ Chromium needs.
   another origin. To reach it from another device, use the
   [Tailscale profile](#on-your-tailnet), or publish that port the way you published the
   console and set `PREVIEW_URL` to its address.
-- **Terminal.** The owner can open terminals from the console's activity bar: each is a tab
+- **Terminal.** The owner can open a terminal with the button beside the console's "Go to"
+  field, which selects the terminal already open when there is one: each is a tab
   with a real shell in the sandbox, as the same user the workers run as, with sudo, starting
   in the repository of the session in view. It is drawn by
   [ghostty-web](https://github.com/coder/ghostty-web), Ghostty's terminal core compiled to
@@ -662,20 +663,31 @@ The console lays itself out by the width of the window:
 
 | Window         | Layout                                                                       |
 | -------------- | ---------------------------------------------------------------------------- |
-| 1100 px and up | The icon strip, a side panel, and tabs that can be split and arranged        |
-| 820 to 1099 px | The icon strip and a side panel beside one set of tabs                       |
+| 1100 px and up | A bar along the top, a side panel, and tabs that can be split and arranged   |
+| 820 to 1099 px | The bar along the top and a side panel beside one set of tabs                |
 | under 820 px   | One set of tabs, the panel icons along the bottom, the side panel as a sheet |
+
+The bar along the top has a "Go to" field (⌘K or Ctrl K) that finds sessions, files, agents
+and views by name, with buttons beside it for a new session, the terminal, and the preview
+of the session in view while a worker is showing a server. It also shows the voice call this
+browser is in and whether the data is current. The side panel has four lists as tabs:
+Sessions, Files, Agents and Monitor.
+
+The sessions list is in three groups. **Working**: a worker is on a piece of work in the
+session. **Needs you**: its work finished or failed, or a reply came, and this browser has
+not shown the session since. **Quiet**: the rest. What a browser has shown is kept in that
+browser, so opening a session moves it to Quiet there and nowhere else.
 
 It is checked against a folding iPhone in Safari, using the sizes Safari gives a page as
 measured in the simulator: 382 × 580 closed, 669 × 825 open in portrait, 951 × 543 open in
 landscape, and 678 × 340 closed and turned. Below the wide layout a new browser starts with
 only the main room open, and the tab strip scrolls sideways. On a phone-width or short window
 the message box is one row, headers are tighter, and under 420 px of height the status line
-is left out.
+of the narrow layout is left out.
 
 For touch: fields are 16 px so that Safari does not zoom into them, controls that otherwise
-appear on hover are always shown, and the less-used buttons of the icon strip are behind one
-menu. The console is as tall as what is visible, so the message box sits above the on-screen
+appear on hover are always shown, and the less-used buttons of the narrow layout are behind
+one menu. The console is as tall as what is visible, so the message box sits above the on-screen
 keyboard; it keeps its content inside the screen's safe areas; and the screen is kept on
 while your voice is in a call. Added to the home screen, it opens without the browser's bars.
 
@@ -766,7 +778,8 @@ and leave again without leaving the room.
   and no call, nobody hears it; its replies still appear as text for everyone. The session
   says so when that is the case.
 - A call belongs to the browser window, not to the tab it was started from: it carries on
-  while you look at other tabs of the console, with mute and leave in the status bar. A
+  while you look at other tabs of the console, with mute and leave in the bar along the top
+  (the status line in a narrow window). A
   browser is in one call at a time.
 - Typing works the same in or out of the call.
 

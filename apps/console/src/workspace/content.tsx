@@ -8,6 +8,7 @@ import { Blank } from '@/components/blank';
 import { Dot } from '@/components/status';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
+import { unreadIn, useSeen } from '@/lib/seen';
 import { DetailsPane, SessionPane, sessionTitle } from '@/panes/session';
 import { queries } from '@/zero/queries';
 import { useWorkspace } from './store.ts';
@@ -44,6 +45,9 @@ const name = 'truncate';
 const SessionLabel = ({ id, fallback }: { id: string; fallback: string }) => {
   const [session] = useQuery(queries.sessions.byId({ id }));
   const Icon = ICONS.session;
+  // The same marks as the sessions list: at work, or something not shown here yet.
+  const seen = useSeen();
+  const unread = session ? unreadIn(seen, session) : false;
   // The main room has its own mark, the same one as in the sessions list.
   if (id === MAIN_SESSION_ID) {
     return (
@@ -55,7 +59,11 @@ const SessionLabel = ({ id, fallback }: { id: string; fallback: string }) => {
   }
   return (
     <>
-      {session && session.endedAt == null ? (
+      {session?.work?.state === 'working' ? (
+        <Dot tone="info" pulse />
+      ) : session && unread ? (
+        <Dot tone="warn" />
+      ) : session && Object.keys(session.callers).length > 0 ? (
         <Dot tone="live" pulse />
       ) : (
         <Icon className="size-3.5 shrink-0" />

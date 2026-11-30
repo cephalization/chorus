@@ -20,6 +20,7 @@
     "better-auth": "1.7.27",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "cmdk": "catalog:",
     "cn": "catalog:",
     "ghostty-web": "catalog:",
     "lucide-react": "^1.76.0",

@@ -1,6 +1,8 @@
 /**
- * The whole console: an activity bar, the side panel it picks, the tabbed workspace, and a
- * status bar. Everything a person looks at is a tab they can move, split and close.
+ * The whole console. Where there is room for a side panel: a bar along the top, the side
+ * panel with its four lists, and the tabbed workspace. In a narrow window: the tabs, a row of
+ * buttons along the bottom that opens a list over them, and a status line. Everything a
+ * person looks at is a tab they can move, split and close.
  */
 import { MAIN_SESSION_ID } from '@chorus/host-web/protocol';
 import { LayoutDashboard } from 'lucide-react';
@@ -18,6 +20,7 @@ import { ActivityBar } from './activity-bar.tsx';
 import { TabContent, TabLabel } from './content.tsx';
 import { Side } from './side.tsx';
 import { StatusBar } from './status-bar.tsx';
+import { TopBar } from './top-bar.tsx';
 import {
   WorkspaceContext,
   getFocus,
@@ -75,6 +78,18 @@ export const Shell = () => {
   /** A narrow window shows the side panel over the tabs, so there it starts closed. */
   const [narrowOpen, setNarrowOpen] = useState(false);
   const shown = activity;
+  /** The list shown last, for showing the side panel again after it was hidden. */
+  const lastActivity = useRef<Activity>(activity ?? 'sessions');
+  if (activity) lastActivity.current = activity;
+  const toggleSide = useCallback(
+    () =>
+      setActivity((current) => {
+        const next = current ? null : lastActivity.current;
+        save(ACTIVITY_KEY, next ?? 'none');
+        return next;
+      }),
+    [],
+  );
   const sideWidth = useMemo(() => Number(saved(WIDTH_KEY)) || 272, []);
 
   /** Work out which tab and which session are in use, and put the tab in the address. */
@@ -102,7 +117,7 @@ export const Shell = () => {
     }
   }, []);
 
-  const actions = useMemo<WorkspaceActions>(
+  const actions: WorkspaceActions = useMemo(
     () => ({
       open: (pane, options) => {
         const handle = dock.current;
@@ -162,6 +177,22 @@ export const Shell = () => {
         dock.current?.closeTab(id);
         sync();
       },
+      terminal: (cwd) => {
+        const handle = dock.current;
+        if (!handle) return;
+        const tabs = tabsOf(handle.getModel());
+        // The one in view where several are open, otherwise the first.
+        const existing =
+          tabs.find((t) => t.tab.data.kind === 'terminal' && t.selected) ??
+          tabs.find((t) => t.tab.data.kind === 'terminal');
+        actions.open(
+          existing?.tab.data ?? {
+            kind: 'terminal',
+            id: crypto.randomUUID().slice(0, 8),
+            ...(cwd ? { cwd } : {}),
+          },
+        );
+      },
       reset: () => {
         dock.current?.setModel(isWide.current ? WIDE : NARROW);
         sync();
@@ -172,11 +203,9 @@ export const Shell = () => {
           setNarrowOpen(true);
           return;
         }
-        setActivity((current) => {
-          const picked = current === next ? null : next;
-          save(ACTIVITY_KEY, picked ?? 'none');
-          return picked;
-        });
+        // Beside the tabs the lists are tabs of the side panel: picking one shows it.
+        save(ACTIVITY_KEY, next);
+        setActivity(next);
       },
     }),
     [sync],
@@ -232,7 +261,7 @@ export const Shell = () => {
             the parts of the screen a notch, a rounded corner or the browser's own controls
             cover. The left and right insets differ on a folding phone. */}
         <div
-          className="flex flex-col overflow-hidden"
+          className="isolate flex flex-col overflow-hidden"
           style={{
             height: 'var(--app-height, 100svh)',
             paddingTop: 'env(safe-area-inset-top)',
@@ -241,8 +270,8 @@ export const Shell = () => {
             paddingLeft: 'env(safe-area-inset-left)',
           }}
         >
+          {docked && <TopBar sideShown={shown !== null} onToggleSide={toggleSide} />}
           <div className="flex min-h-0 flex-1">
-            {docked && <ActivityBar activity={shown} />}
             {docked ? (
               <ResizablePanelGroup orientation="horizontal" className="min-w-0 flex-1">
                 {shown && (
@@ -250,13 +279,13 @@ export const Shell = () => {
                     <ResizablePanel
                       id="side"
                       defaultSize={`${wide ? sideWidth : Math.min(sideWidth, 260)}px`}
-                      minSize="200px"
+                      minSize="232px"
                       maxSize={wide ? '560px' : '360px'}
                       onResize={(size) => {
                         if (wide) save(WIDTH_KEY, String(Math.round(size.inPixels)));
                       }}
                     >
-                      <Side activity={shown} />
+                      <Side activity={shown} tabs />
                     </ResizablePanel>
                     <ResizableHandle />
                   </>
@@ -269,8 +298,8 @@ export const Shell = () => {
               <div className="min-w-0 flex-1">{workspace}</div>
             )}
           </div>
-          {!docked && <ActivityBar activity={narrowOpen ? activity : null} horizontal />}
-          <StatusBar />
+          {!docked && <ActivityBar activity={narrowOpen ? activity : null} />}
+          {!docked && <StatusBar />}
         </div>
         {!docked && (
           // Not modal: the modal sheet cancels touch scrolling it cannot attribute to a scrolling

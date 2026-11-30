@@ -16,7 +16,11 @@ export type WorkspaceActions = {
   readonly close: (tabId: string) => void;
   /** Put every tab back where a new browser would have it. */
   readonly reset: () => void;
-  /** Show a side panel, or hide the one shown when it is passed again. */
+  /**
+   * Select the terminal that is open, or open one when none is. A new one starts in `cwd`.
+   */
+  readonly terminal: (cwd?: string) => void;
+  /** Show one of the side panel's lists. */
   readonly show: (activity: Activity) => void;
 };
 

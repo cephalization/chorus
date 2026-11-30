@@ -1,9 +1,23 @@
-/** The panel beside the activity bar: a list to pick from. Picking opens a tab. */
+/**
+ * The side panel: four lists to pick from, as tabs along its top where it sits beside the
+ * workspace. Picking a row opens a tab.
+ */
 import { STATUS, atWork } from '@/lib/agents';
 import { useQuery } from '@rocicorp/zero/react';
 import { MAIN_SESSION_ID } from '@chorus/host-web/protocol';
 import type { SessionWork } from '@chorus/ops/rows';
-import { Archive, Bot, ChevronRight, House, Info, PanelRight, type LucideIcon } from 'lucide-react';
+import {
+  Archive,
+  Bot,
+  ChevronRight,
+  FolderTree,
+  Gauge,
+  House,
+  Info,
+  MessagesSquare,
+  PanelRight,
+  type LucideIcon,
+} from 'lucide-react';
 import { Suspense, lazy, useState, type ReactNode } from 'react';
 import { Blank } from '@/components/blank';
 import { Frame, PaneHeader } from '@/components/layout';
@@ -22,9 +36,10 @@ import {
   ItemTitle,
 } from '@/components/ui/item';
 import { Spinner } from '@/components/ui/spinner';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { bytes, clock, compact, ms, percent } from '@/lib/format';
-import { useUnread } from '@/lib/seen';
+import { unreadIn, useSeen, useUnread } from '@/lib/seen';
 import { setArchived } from '@/lib/sessions';
 import { Ago } from '@/lib/time';
 import { cn } from '@/lib/utils';
@@ -113,7 +128,31 @@ const WORK: Record<SessionWork['state'], [Tone, string]> = {
   failed: ['stop', 'failed'],
 };
 
-const SessionRow = ({ session }: { session: Session }) => {
+/**
+ * The groups of the sessions list, by what a session needs from the person looking:
+ *
+ *   yours    its work finished or failed, or a reply came, and this browser has not shown it
+ *   working  a worker is on a piece of work in it
+ *   quiet    everything else
+ *
+ * "Not shown" is what this browser records (`lib/seen`), so opening the session moves it to
+ * quiet, and another person's browser groups it by what they have opened.
+ */
+type Group = 'yours' | 'working' | 'quiet';
+const GROUPS: ReadonlyArray<{ id: Group; label: string; tone: Tone; hint: string }> = [
+  {
+    id: 'yours',
+    label: 'Needs you',
+    tone: 'warn',
+    hint: 'Work finished or failed, or a reply came, and you have not opened it since.',
+  },
+  { id: 'working', label: 'Working', tone: 'info', hint: 'A worker is on a piece of work.' },
+  { id: 'quiet', label: 'Quiet', tone: 'muted', hint: 'Nothing new since you looked.' },
+];
+const groupOf = (session: Session, seen: Readonly<Record<string, string>>): Group =>
+  session.work?.state === 'working' ? 'working' : unreadIn(seen, session) ? 'yours' : 'quiet';
+
+const SessionRow = ({ session, group }: { session: Session; group?: Group }) => {
   const talking = Object.keys(session.callers).length > 0;
   const work = session.work ? WORK[session.work.state] : undefined;
   const unread = useUnread(session);
@@ -127,14 +166,17 @@ const SessionRow = ({ session }: { session: Session }) => {
         pane={{ kind: 'session', id: session.id }}
         media={
           <Dot
-            tone={talking ? 'live' : (work?.[0] ?? 'muted')}
+            tone={talking ? 'live' : group === 'yours' && !work ? 'warn' : (work?.[0] ?? 'muted')}
             pulse={talking || session.work?.state === 'working'}
           />
         }
         title={
-          <span className={cn('flex min-w-0 items-center gap-1.5', unread && 'font-semibold')}>
+          <span
+            className={cn('flex min-w-0 items-center gap-1.5', unread && !group && 'font-semibold')}
+          >
             <span className="truncate">{sessionTitle(session)}</span>
-            {unread && (
+            {/* In a group the heading already says so. */}
+            {unread && !group && (
               <span
                 className="bg-primary size-1.5 shrink-0 rounded-full"
                 aria-label="New since you looked"
@@ -145,6 +187,18 @@ const SessionRow = ({ session }: { session: Session }) => {
         description={
           isMain(session) ? (
             'Always open'
+          ) : group === 'working' && session.work?.text ? (
+            // What the worker last reported.
+            session.work.text
+          ) : group === 'yours' ? (
+            <>
+              {session.work?.state === 'finished'
+                ? 'Work finished'
+                : session.work?.state === 'failed'
+                  ? 'Work failed'
+                  : 'New reply'}{' '}
+              · <Ago t={session.work?.t ?? session.lastActivity} />
+            </>
           ) : (
             <>
               {work ? `${work[1]} · ` : ''}
@@ -202,16 +256,16 @@ const MainRoom = ({ session }: { session: Session }) => {
       <button
         type="button"
         onClick={() => open({ kind: 'session', id: session.id })}
+        aria-current={current || undefined}
         className={cn(
-          'hover:bg-accent/60 focus-visible:ring-ring/50 flex w-full items-center gap-3 rounded-md border px-3 py-2.5 text-left outline-none focus-visible:ring-[3px]',
-          current ? 'border-primary/40 bg-accent' : 'bg-muted/40',
+          'hover:bg-accent/60 focus-visible:ring-ring/50 flex w-full items-start gap-2.5 rounded-md px-3 py-2 text-left text-sm outline-none focus-visible:ring-[3px]',
+          current && 'bg-accent',
         )}
       >
-        <span className="bg-primary/15 text-primary flex size-8 shrink-0 items-center justify-center rounded-md">
-          <House className="size-4" />
-        </span>
+        {/* As tall as the first line, so that it sits beside the name. */}
+        <House className="stroke-primary h-lh size-4 shrink-0" />
         <span className="min-w-0 flex-1">
-          <span className={cn('flex items-center gap-1.5 text-sm font-medium')}>
+          <span className="flex items-center gap-1.5 font-medium">
             Main room
             {unread && (
               <span
@@ -233,26 +287,59 @@ const MainRoom = ({ session }: { session: Session }) => {
   );
 };
 
-const SessionsSide = () => {
+const GroupHeading = ({ group, count }: { group: (typeof GROUPS)[number]; count: number }) => (
+  <Tooltip>
+    <TooltipTrigger asChild>
+      <h3
+        className={cn(
+          'flex items-center gap-2 px-3 pt-3 pb-1 text-xs font-medium first:pt-1',
+          group.id === 'yours' ? 'text-warn' : 'text-muted-foreground',
+        )}
+      >
+        {group.label}
+        <span className="tabular-nums opacity-70">{count}</span>
+      </h3>
+    </TooltipTrigger>
+    <TooltipContent side="right" className="max-w-56">
+      {group.hint}
+    </TooltipContent>
+  </Tooltip>
+);
+
+const SessionsSide = ({ tabs }: { tabs: boolean }) => {
   const { open } = useWorkspace();
   const [main] = useQuery(queries.sessions.byId({ id: MAIN_SESSION_ID }));
   const [sessions, result] = useQuery(queries.sessions.open());
   const [archived] = useQuery(queries.sessions.archived());
+  const seen = useSeen();
   const others = sessions.filter((session) => !isMain(session));
+  const grouped = GROUPS.map((group) => ({
+    group,
+    sessions: others.filter((session) => groupOf(session, seen) === group.id),
+  })).filter(({ sessions }) => sessions.length > 0);
+  const actions = (
+    <>
+      <IconAction
+        icon={Info}
+        label="Details of the session used last"
+        onClick={() => open({ kind: 'details' })}
+      />
+      <NewSession />
+    </>
+  );
   return (
     <Frame>
-      <PaneHeader title="Sessions">
-        <IconAction
-          icon={Info}
-          label="Details of the session used last"
-          onClick={() => open({ kind: 'details' })}
-        />
-        <NewSession />
-      </PaneHeader>
+      {/* Under the side panel's tabs the name is already shown, so there is no header. */}
+      {!tabs && <PaneHeader title="Sessions">{actions}</PaneHeader>}
       {main && <MainRoom session={main} />}
       <List>
-        {others.map((session) => (
-          <SessionRow key={session.id} session={session} />
+        {grouped.map(({ group, sessions }) => (
+          <section key={group.id} aria-label={group.label} className="flex flex-col gap-1">
+            <GroupHeading group={group} count={sessions.length} />
+            {sessions.map((session) => (
+              <SessionRow key={session.id} session={session} group={group.id} />
+            ))}
+          </section>
         ))}
         {others.length === 0 && (
           <p className="text-muted-foreground px-3 py-2 text-xs">
@@ -307,13 +394,17 @@ const FilesSide = () => {
   );
 };
 
-const AgentsSide = () => {
+const AgentsSide = ({ tabs }: { tabs: boolean }) => {
   const { open } = useWorkspace();
   const runtime = useRuntime();
   const [agents, result] = useQuery(queries.agents());
   return (
     <Frame>
-      <PaneHeader title="Agents" description={runtime?.model ?? undefined}>
+      <PaneHeader
+        title={tabs ? (runtime?.model ?? 'No model') : 'Agents'}
+        description={tabs ? undefined : (runtime?.model ?? undefined)}
+        className={tabs ? 'min-h-10 py-1' : undefined}
+      >
         <IconAction
           icon={PanelRight}
           label="Latest turns of each agent, in one tab"
@@ -355,7 +446,7 @@ const AgentsSide = () => {
   );
 };
 
-const MonitorSide = () => {
+const MonitorSide = ({ tabs }: { tabs: boolean }) => {
   const [live] = useQuery(queries.sessions.live());
   const [events] = useQuery(queries.events({ limit: 1 }));
   const [samples] = useQuery(queries.samples({ limit: 1 }));
@@ -378,7 +469,7 @@ const MonitorSide = () => {
   };
   return (
     <Frame>
-      <PaneHeader title="Monitor" />
+      {!tabs && <PaneHeader title="Monitor" />}
       <List>
         {view('overview', `${live.length} live ${live.length === 1 ? 'session' : 'sessions'}`)}
         {view('activity', event ? `Last event at ${clock(event.t)}` : 'Nothing yet')}
@@ -395,15 +486,79 @@ const MonitorSide = () => {
   );
 };
 
-export const Side = ({ activity }: { activity: Activity }) => {
+const TABS: ReadonlyArray<{ id: Activity; label: string; icon: LucideIcon }> = [
+  { id: 'sessions', label: 'Sessions', icon: MessagesSquare },
+  { id: 'files', label: 'Files', icon: FolderTree },
+  { id: 'agents', label: 'Agents', icon: Bot },
+  { id: 'monitor', label: 'Monitor', icon: Gauge },
+];
+
+/** The four lists as tabs. The names are shown where the panel is wide enough for them. */
+const SideTabs = ({ activity }: { activity: Activity }) => {
+  const { show } = useWorkspace();
+  const [sessions] = useQuery(queries.sessions.open());
+  const [agents] = useQuery(queries.agents());
+  const seen = useSeen();
+  const yours = sessions.filter((s) => !isMain(s) && groupOf(s, seen) === 'yours').length;
+  const busy = agents.some((agent) => atWork(agent.status));
+  return (
+    <Tabs
+      value={activity}
+      onValueChange={(next) => show(next as Activity)}
+      // The same strip as the tabs of the workspace beside it.
+      className="@container bg-muted/40 shrink-0 border-b px-2"
+    >
+      <TabsList variant="line" className="w-full">
+        {TABS.map(({ id, label, icon: Icon }) => (
+          <TabsTrigger
+            key={id}
+            value={id}
+            aria-label={label}
+            className="min-w-0 flex-auto px-1.5 text-xs"
+          >
+            <Icon className="size-3.5 @[16rem]:hidden" aria-hidden />
+            <span className="truncate @max-[16rem]:hidden">{label}</span>
+            {id === 'sessions' && yours > 0 && (
+              <span className="flex" role="img" aria-label={`${yours} need you`}>
+                <Dot tone="warn" />
+              </span>
+            )}
+            {id === 'agents' && busy && <Dot tone="info" pulse />}
+          </TabsTrigger>
+        ))}
+      </TabsList>
+    </Tabs>
+  );
+};
+
+const Panel = ({ activity, tabs }: { activity: Activity; tabs: boolean }) => {
   switch (activity) {
     case 'sessions':
-      return <SessionsSide />;
+      return <SessionsSide tabs={tabs} />;
     case 'files':
       return <FilesSide />;
     case 'agents':
-      return <AgentsSide />;
+      return <AgentsSide tabs={tabs} />;
     case 'monitor':
-      return <MonitorSide />;
+      return <MonitorSide tabs={tabs} />;
   }
 };
+
+export const Side = ({
+  activity,
+  tabs = false,
+}: {
+  activity: Activity;
+  /** Beside the workspace the panel has its own tabs; as a sheet it is picked from outside. */
+  tabs?: boolean;
+}) =>
+  tabs ? (
+    <div className="bg-sidebar flex h-full min-h-0 flex-col">
+      <SideTabs activity={activity} />
+      <div className="min-h-0 flex-1">
+        <Panel activity={activity} tabs />
+      </div>
+    </div>
+  ) : (
+    <Panel activity={activity} tabs={false} />
+  );
