@@ -13,8 +13,8 @@
  * text frames are JSON messages.
  *
  * Room socket: each `clip` message is followed by one binary frame, that clip's Ogg Opus bytes.
- * Every socket of the room gets each line of the transcript as a `line` message, for clients
- * that do not follow the console's sync (the console itself shows the transcript from there).
+ * Every room socket (not the voice call's) gets each line of the transcript as a `line` message,
+ * for clients that do not follow the console's sync (the console shows it from there).
  * Clips are only sent here to someone who is alone in the room; with more people in it, the
  * agent's voice goes to the voice call.
  *

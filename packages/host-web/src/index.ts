@@ -644,9 +644,10 @@ export type TranscriptLine = {
 };
 
 /**
- * Sends each line of `lines` to every socket of its session's room, when the room is open, so
+ * Sends each line of `lines` to the room sockets of its session's room, when the room is open, so
  * that a client which does not follow the console's sync (a native app) can show the
- * transcript. Lines of sessions with no open room are dropped: the transcript keeps them.
+ * transcript. Voice call sockets don't get them: a client has both, and would show each line
+ * twice. Lines of sessions with no open room are dropped: the transcript keeps them.
  */
 const transcript = <E, R>(lines: Stream.Stream<TranscriptLine, E, R>) =>
   Layer.effectDiscard(
@@ -657,7 +658,10 @@ const transcript = <E, R>(lines: Stream.Stream<TranscriptLine, E, R>) =>
           Stream.runForEach(({ sessionId, ...line }) =>
             Effect.sync(() => {
               const room = rooms.get(sessionId);
-              if (room) broadcast(room, { type: 'line', ...line });
+              if (!room) return;
+              for (const participant of room.participants.values()) {
+                for (const socket of participant.sockets) send(socket, { type: 'line', ...line });
+              }
             }),
           ),
           Effect.catchCause((cause) => Effect.logWarning('web host transcript stopped', cause)),

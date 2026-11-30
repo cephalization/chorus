@@ -302,7 +302,7 @@ describe('WebHost', () => {
     );
   });
 
-  it('sends transcript lines to every socket of their room', async () => {
+  it('sends transcript lines to the room sockets of their room, not the voice call', async () => {
     const linePort = port + 2;
     const lineBase = `ws://127.0.0.1:${linePort}/api/web`;
     const lines = Effect.runSync(Queue.unbounded<TranscriptLine>());
@@ -349,7 +349,8 @@ describe('WebHost', () => {
         yield* Effect.sleep('50 millis');
         const line = { type: 'line', t: 1, speaker: 'Coral', text: 'Hello.', agent: true };
         expect(room).toEqual([line]);
-        expect(call).toEqual([line]);
+        // A client has both sockets; the call's getting it too would show each line twice.
+        expect(call).toEqual([]);
       }).pipe(Effect.provide(stack), Effect.scoped),
     );
   });
