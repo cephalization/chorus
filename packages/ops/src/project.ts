@@ -261,6 +261,9 @@ export const makeProjector = (options: ProjectorOptions) => {
       case 'session_opened':
         line(live, e.t, 'session', JSON.stringify({ sessionId: e.sessionId, title: e.title }));
         break;
+      case 'session_titled':
+        s.roomId = e.title;
+        break;
       case 'session_shown':
         line(
           live,
@@ -408,6 +411,14 @@ export const makeProjector = (options: ProjectorOptions) => {
           typed: e.typed === true,
         });
         live.at.set(`utterance:${e.t}`, row.id);
+        if (e.attachments?.length) {
+          // The images sent with the line, drawn under it; they move with it.
+          const images = line(live, e.t, 'files', JSON.stringify({ paths: e.attachments }), {
+            speaker: e.speaker,
+            speakerId: e.speakerId,
+          });
+          live.at.set(`attached:${e.t}`, images.id);
+        }
         // A line moved or copied in was said some time ago: nothing is waiting on it.
         if (e.movedFrom || e.copiedFrom) live.pendingSince = undefined;
         live.recent.push({ id: row.id, speaker: e.speaker, text: e.text });

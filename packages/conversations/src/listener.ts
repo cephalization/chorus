@@ -127,9 +127,13 @@ export const Listener = Effect.gen(function* () {
           }),
         ),
       ),
-    onText: ({ sessionId, speakerId, speakerName, speakerOwner, text, context }) =>
+    onText: ({ sessionId, speakerId, speakerName, speakerOwner, text, attachments, context }) =>
       Effect.gen(function* () {
-        if (!hasWords(text)) return;
+        const images = attachments ?? [];
+        if (!hasWords(text) && images.length === 0) return;
+        // Images sent with no words still make a line: it says how many there are.
+        if (!hasWords(text))
+          text = images.length === 1 ? '(an image)' : `(${images.length} images)`;
         const room = yield* context();
         yield* inbox.append(sessionId, {
           type: 'utterance',
@@ -139,6 +143,7 @@ export const Listener = Effect.gen(function* () {
           text: text.trim(),
           voicedMs: 0,
           typed: true,
+          ...(images.length ? { attachments: images } : {}),
           ...(speakerOwner ? { owner: true as const } : {}),
           ...(room.occupantCount === null ? {} : { occupants: room.occupantCount }),
           ...(room.oneOnOne ? { oneOnOne: true as const } : {}),

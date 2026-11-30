@@ -240,6 +240,11 @@ transcript, voice call, workers and summary.
   (probability at least 0.75), and a new session is opened when it is not. The main room
   gets a card that follows the session. Nobody is moved, and the worker's lines stay out of
   the main room.
+- **A session the agent opens is named by a model.** The page writer's model writes a title of
+  a few words from the request. Opening waits for it up to `AGENT_TITLE_WAIT_MS` (3000); a
+  title that takes longer replaces the first one, which is the request itself cut short. A
+  title is a `session_titled` event in the session's conversation, and the latest one is its
+  name. `AGENT_SESSION_TITLES=false` turns this off.
 - **Voice stays connected and moves.** Joining voice opens the microphone once. Opening
   another session only shows it; **Talk here** on a session moves your voice there without
   a new prompt, and the status bar always says where your voice is. A person counts as being
@@ -790,6 +795,19 @@ microphone; it has not yet been used by people in a real call.
 Typing is not talking over anyone: a typed line never cuts a reply off, and its own reply
 waits for the one in progress. To stop the agent there is a **Stop** button (or Escape in the
 message box). Each listener sets their own volume and playback speed; neither affects the room.
+
+**One session is heard at a time.** With several sessions on screen, replies are played for the
+one whose pane was used last; in a voice call, only the call is heard. A reply to another
+session on screen is shown and not played, and its pane says so. Two browser windows on the
+console are not coordinated: each plays its own.
+
+**Images go with a typed line.** Attach them with the button in the message box, paste one, or
+drop them on the conversation: PNG, JPEG, GIF and WebP, at most six a line. Each is made
+smaller in the browser when it is over 3.5 MB or 2400 pixels on its longest side, uploaded to
+`/files/<session>/`, and named in the line's `attachments`. The transcript draws them under
+the line, and the worker that takes the request is given their paths. A worker can look at
+them with `view_image` on the Claude subscription and ChatGPT connections; on a plain model
+connection it is told that it cannot.
 
 Every room socket (not the voice call's) is also sent each line of its transcript as a `line`
 message (what people said or typed, and what the agent said aloud), for clients that do not

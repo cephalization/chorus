@@ -36,8 +36,15 @@ export type CreateSessionRequest = { readonly name?: string | undefined };
 export type CreateSessionResponse = { readonly sessionId: string; readonly roomId: string };
 
 export type ClientMessage =
-  /** A typed line, handled like an utterance that needs no transcription. */
-  | { readonly type: 'text'; readonly text: string }
+  /**
+   * A typed line, handled like an utterance that needs no transcription. `attachments` are images uploaded first to `files/<sessionId>/` through the
+   * file API (png, jpeg, gif or webp; at most 6), sent with the line; `text` may then be empty.
+   */
+  | {
+      readonly type: 'text';
+      readonly text: string;
+      readonly attachments?: ReadonlyArray<string> | undefined;
+    }
   /** Stop the agent's speech now and drop the replies it has queued. */
   | { readonly type: 'interrupt' }
   /** Voice socket only: the caller muted or unmuted their microphone. */
@@ -80,6 +87,8 @@ export type ServerMessage =
   | { readonly type: 'error'; readonly message: string };
 
 export const MAX_TEXT_LENGTH = 2000;
+/** Images one typed line can carry. */
+export const MAX_ATTACHMENTS = 6;
 
 /** First byte of a binary frame sent down a voice socket. */
 export const FRAME_CLIP = 0x01;

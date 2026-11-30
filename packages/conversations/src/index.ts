@@ -28,7 +28,8 @@ export const ConversationsLive = Layer.effect(
   Layer.provide(Floor.layer),
   Layer.merge(SessionRepoRoute),
   Layer.merge(
-    // Earlier sessions are found by the first event of their conversation.
+    // Earlier sessions are found by the first event of their conversation, under the title
+    // they were given last.
     Layer.effect(
       SessionRecords,
       Effect.map(Inbox, (inbox) => ({
@@ -36,11 +37,12 @@ export const ConversationsLive = Layer.effect(
           inbox.read(sessionId).pipe(
             Effect.map((events) => {
               const first = events.find((e) => e.type === 'session_started');
+              const titled = events.findLast((e) => e.type === 'session_titled');
               return (
                 first && {
                   sessionId,
                   host: first.host,
-                  roomId: first.roomId,
+                  roomId: titled?.title ?? first.roomId,
                   spaceId: first.spaceId,
                 }
               );

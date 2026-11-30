@@ -19,6 +19,7 @@ import {
   MAIN_ROOM_NAME,
   MAIN_SESSION_ID,
   MAX_PACKET_BYTES,
+  MAX_ATTACHMENTS,
   MAX_TEXT_LENGTH,
   type ClientMessage,
   type CreateSessionRequest,
@@ -417,7 +418,16 @@ const server = Layer.effectDiscard(
         }
         if (message.type !== 'text' || typeof message.text !== 'string') return;
         const text = message.text.trim().slice(0, MAX_TEXT_LENGTH);
-        if (!text) return;
+        // Only images uploaded for this session are taken, whatever the message names.
+        const own = new RegExp(
+          `^/?files/${room.ref.sessionId}/[A-Za-z0-9][A-Za-z0-9._-]{0,120}\\.(png|jpe?g|gif|webp)$`,
+          'i',
+        );
+        const attachments = (Array.isArray(message.attachments) ? message.attachments : [])
+          .filter((path): path is string => typeof path === 'string' && own.test(path))
+          .slice(0, MAX_ATTACHMENTS)
+          .map((path) => `/${path.replace(/^\/+/, '')}`);
+        if (!text && attachments.length === 0) return;
         void enqueue(
           room,
           'text',
@@ -428,6 +438,7 @@ const server = Layer.effectDiscard(
             speakerName: present.name,
             speakerOwner: present.owner,
             text,
+            ...(attachments.length ? { attachments } : {}),
           }),
         );
       });

@@ -7,9 +7,10 @@ import {
   MessagesSquare,
   MonitorPlay,
   Pin,
+  VolumeX,
 } from 'lucide-react';
 import { MAIN_ROOM_NAME, MAIN_SESSION_ID } from '@chorus/host-web/protocol';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { useParentTabState } from 'react-resizable-panels';
 import { Blank } from '@/components/blank';
 import { CallControls, CallerNames, Callers } from '@/components/call';
@@ -25,7 +26,17 @@ import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { previewAddress, previewOf, useUser } from '@/lib/auth';
+import {
+  MAX_ATTACHMENTS,
+  discard,
+  imagesIn,
+  imagesOnly,
+  prepare,
+  upload,
+  type Draft,
+} from '@/lib/attachments';
 import { setArchived } from '@/lib/sessions';
+import { cn } from '@/lib/utils';
 import { dateTime, initials, shortId } from '@/lib/format';
 import { unlockAudio, useIdentity, useRoom, type Identity } from '@/lib/room';
 import { markSeen } from '@/lib/seen';
@@ -175,18 +186,42 @@ const Conversation = ({ session }: { session: Session }) => {
   // does not do that: typing or talking in it does.
   const [woke, setWoke] = useState(false);
   const joinable = web && (live || woke);
-  // Alone in the room and outside its call, replies are played here, and only while this tab
-  // is the one shown in its tabset. In the call they are played by the call, wherever you look.
-  const room = useRoom(session.id, who, joinable, visible);
-  const info = useRoomInfo(session.id);
+  // Alone in the room and outside its call, replies are played here. One session is heard at a
+  // time: the one whose pane was used last, and none while a call is on, because the call
+  // plays its own session's replies wherever you look. A reply to another session on screen
+  // is not played; its text is in the transcript, and the pane says that it was not played.
   const call = useCall();
+  const focus = useFocus();
+  const hears = visible && call.status === 'idle' && focus.sessionId === session.id;
+  const room = useRoom(session.id, who, joinable, hears);
+  const info = useRoomInfo(session.id);
   const inCall = call.sessionId === session.id && call.status !== 'idle';
   /** Lines typed before the room was connected: sent as soon as it is. */
-  const queued = useRef<string[]>([]);
+  const queued = useRef<Array<{ text: string; paths: ReadonlyArray<string> }>>([]);
   useEffect(() => {
     if (room.state !== 'joined') return;
-    for (const text of queued.current.splice(0)) room.send(text);
+    for (const line of queued.current.splice(0)) room.send(line.text, line.paths);
   }, [room.state]);
+  // Images picked, pasted or dropped here go with the next line typed.
+  const [drafts, setDrafts] = useState<ReadonlyArray<Draft>>([]);
+  const [attachError, setAttachError] = useState<string>();
+  const [dropping, setDropping] = useState(false);
+  const held = useRef(drafts);
+  held.current = drafts;
+  useEffect(() => () => discard(held.current), []);
+  const attach = (files: File[]) => {
+    setAttachError(undefined);
+    const left = MAX_ATTACHMENTS - held.current.length;
+    if (files.length > left) {
+      setAttachError(`A line carries at most ${MAX_ATTACHMENTS} images.`);
+    }
+    for (const file of files.slice(0, Math.max(0, left))) {
+      prepare(file).then(
+        (draft) => setDrafts((all) => [...all, draft]),
+        (e: unknown) => setAttachError(e instanceof Error ? e.message : String(e)),
+      );
+    }
+  };
   const [previews, setPreviews] = useState<string>();
   useEffect(() => {
     void previewAddress().then(setPreviews);
@@ -248,7 +283,30 @@ const Conversation = ({ session }: { session: Session }) => {
   }, [rows, who.id, session.id]);
   return (
     // The header's buttons drop their labels when this pane is narrow.
-    <Frame className="@container">
+    <Frame
+      className={cn('@container', dropping && 'ring-ring ring-2 ring-inset')}
+      {...(web
+        ? {
+            onDragOver: (event: DragEvent<HTMLDivElement>) => {
+              if (!event.dataTransfer.types.includes('Files')) return;
+              event.preventDefault();
+              setDropping(true);
+            },
+            onDragLeave: (event: DragEvent<HTMLDivElement>) => {
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                setDropping(false);
+              }
+            },
+            onDrop: (event: DragEvent<HTMLDivElement>) => {
+              setDropping(false);
+              const dropped = imagesIn(event.dataTransfer);
+              if (!dropped.length) return;
+              event.preventDefault();
+              attach(dropped);
+            },
+          }
+        : {})}
+    >
       <PaneHeader
         title={title(session)}
         description={
@@ -301,6 +359,23 @@ const Conversation = ({ session }: { session: Session }) => {
             </TooltipTrigger>
             <TooltipContent side="bottom" className="max-w-64">
               Choose lines that belong in another session and move them there.
+            </TooltipContent>
+          </Tooltip>
+        )}
+        {joinable && visible && !hears && !inCall && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <ToneBadge tone={room.missed ? 'warn' : 'muted'} className="gap-1.5">
+                <VolumeX className="size-3.5" />
+                <span className="sr-only @md:not-sr-only">
+                  {room.missed ? 'Reply not played' : 'Silent'}
+                </span>
+              </ToneBadge>
+            </TooltipTrigger>
+            <TooltipContent side="bottom" className="max-w-64">
+              {call.status !== 'idle'
+                ? 'You are in a voice call in another session, so replies here are shown and not played.'
+                : 'One session is played at a time: the one you used last. Replies here are shown and not played. Click in this session to hear it.'}
             </TooltipContent>
           </Tooltip>
         )}
@@ -395,17 +470,46 @@ const Conversation = ({ session }: { session: Session }) => {
           name={who.name}
           replying={session.speaking != null}
           onInterrupt={room.interrupt}
+          images={drafts}
+          error={attachError}
+          onImages={attach}
+          onRemoveImage={(id) =>
+            setDrafts((all) => {
+              discard(all.filter((d) => d.id === id));
+              return all.filter((d) => d.id !== id);
+            })
+          }
           onSend={(text) => {
-            if (room.state === 'joined' && room.send(text)) {
-              add(text);
+            const deliver = (paths: ReadonlyArray<string>) => {
+              // What the transcript will show for a line of images alone.
+              const shown = text || imagesOnly(paths.length);
+              if (room.state === 'joined' && room.send(text, paths)) {
+                add(shown);
+                return true;
+              }
+              // Not connected yet (the session had ended): it is sent once the room is open.
+              unlockAudio();
+              queued.current.push({ text, paths });
+              setWoke(true);
+              add(shown);
               return true;
-            }
-            // Not connected yet (the session had ended): it is sent once the room is open.
-            unlockAudio();
-            queued.current.push(text);
-            setWoke(true);
-            add(text);
-            return true;
+            };
+            if (drafts.length === 0) return deliver([]);
+            const sending = drafts;
+            setAttachError(undefined);
+            return upload(session.id, sending).then(
+              (paths) => {
+                discard(sending);
+                setDrafts((all) => all.filter((d) => !sending.includes(d)));
+                return deliver(paths);
+              },
+              (e: unknown) => {
+                setAttachError(
+                  `The images could not be uploaded: ${e instanceof Error ? e.message : String(e)}`,
+                );
+                return false;
+              },
+            );
           }}
         />
       )}

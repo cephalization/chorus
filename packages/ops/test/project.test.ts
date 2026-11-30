@@ -22,6 +22,31 @@ const projector = () => makeProjector({ boot: 'b', runtime: runtime() });
 const at = (t: number) => ({ t, agent: 'speaker', turn: 'speaker-1' });
 
 describe('projector', () => {
+  it('draws the images sent with a line under it, and names a session by its latest title', () => {
+    const p = projector();
+    p.take();
+    const feed = (event: object) =>
+      p.apply({ type: 'feed', conversationId: 's1', event } as Parameters<typeof p.apply>[0]);
+    feed({ type: 'session_started', t: 1, host: 'web', roomId: 'So um could you look at…' });
+    feed({
+      type: 'utterance',
+      t: 2,
+      speakerId: 'u1',
+      speaker: 'Sam',
+      text: 'this button is cut off',
+      voicedMs: 0,
+      typed: true,
+      attachments: ['/files/s1/a.png', '/files/s1/b.png'],
+    });
+    feed({ type: 'session_titled', t: 3, title: 'Fix the cut-off button' });
+    const batch = p.take()!;
+    expect(batch.upsert.session![0]).toMatchObject({ roomId: 'Fix the cut-off button' });
+    expect(batch.upsert.line!.map((l) => [l.kind, l.speaker, l.text])).toEqual([
+      ['utterance', 'Sam', 'this button is cut off'],
+      ['files', 'Sam', JSON.stringify({ paths: ['/files/s1/a.png', '/files/s1/b.png'] })],
+    ]);
+  });
+
   it('records a conversation as a session, its lines, and the classification of each line', () => {
     const p = projector();
     p.take();

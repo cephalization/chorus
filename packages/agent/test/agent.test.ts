@@ -382,7 +382,8 @@ describe('AgentRuntime', () => {
       ),
       Layer.provideMerge(InboxFeed.layer),
       Layer.provide(more.secrets ?? Layer.empty),
-      Layer.provide(config({ CHORUS_HOME: home, ...more.env })),
+      // Titles are written by a model, which the scripted models of most tests do not expect.
+      Layer.provide(config({ CHORUS_HOME: home, AGENT_SESSION_TITLES: 'false', ...more.env })),
     );
   const say = (speaker: string, text: string) =>
     ({
@@ -1145,6 +1146,114 @@ describe('AgentRuntime', () => {
     expect(spoken.some((p) => p.includes('This is the main room'))).toBe(true);
     // The person who asked is still in the main room: its speaker is given the result to say.
     expect(spoken.some((p) => p.includes('has finished in its session'))).toBe(true);
+  });
+
+  it('names a session it opens with a title a model wrote, at once or when the title comes late', async () => {
+    const run = async (titleAfterMs: number) => {
+      const model = Layer.effect(
+        LanguageModel.LanguageModel,
+        LanguageModel.make({
+          generateText: () => Effect.succeed([]),
+          streamText: ({ prompt }) => {
+            const last = JSON.stringify(prompt.content.at(-1));
+            if (JSON.stringify(prompt.content[0]).includes('You name pieces of software work')) {
+              return Stream.unwrap(
+                Effect.sleep(`${titleAfterMs} millis`).pipe(
+                  Effect.as(
+                    Stream.fromIterable<Response.StreamPartEncoded>([
+                      { type: 'text-start', id: 't' },
+                      {
+                        type: 'text-delta',
+                        id: 't',
+                        delta: '"Review phoenix pull request 14690."\n',
+                      },
+                      { type: 'text-end', id: 't' },
+                      finish('stop'),
+                    ]),
+                  ),
+                ),
+              );
+            }
+            const id = /Conversation ([\w-]+) \(.*needs work/.exec(last)?.[1];
+            return Stream.fromIterable(
+              id
+                ? call('h', 'handoff', { sessionId: id, summary: 'Done.', notePath: '/notes/x.md' })
+                : [finish('stop')],
+            );
+          },
+        }),
+      );
+      const classifier = Layer.succeed(
+        Classifier,
+        Classifier.of({
+          turn: () =>
+            Effect.succeed({
+              complete: 1,
+              namesAgent: 1,
+              toAgent: 1,
+              toSomeoneElse: 0,
+              expectsResponse: 1,
+              answersAgent: 0,
+              onAgentTopic: 0,
+              needsResearch: 1,
+            }),
+          overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
+          about: () => Effect.succeed(0),
+        }),
+      );
+      const sessions = Layer.effect(
+        SessionMaker,
+        Effect.gen(function* () {
+          const inbox = yield* Inbox;
+          return {
+            create: ({ title }: { readonly title: string }) =>
+              inbox
+                .append('made', {
+                  type: 'session_started',
+                  t: Date.now(),
+                  host: 'web',
+                  roomId: title,
+                })
+                .pipe(Effect.orDie, Effect.as({ sessionId: 'made', host: 'web', roomId: title })),
+            reopen: () => Effect.succeed(true),
+          };
+        }),
+      );
+      return Effect.runPromise(
+        Effect.gen(function* () {
+          const inbox = yield* Inbox;
+          yield* Effect.sleep('20 millis');
+          yield* inbox.append(
+            'main',
+            say('Sam', 'Coral, so um could you please look at that PR 14690'),
+          );
+          yield* Effect.sleep('500 millis');
+          return [yield* inbox.read('main'), yield* inbox.read('made')];
+        }).pipe(
+          Effect.provide(
+            stack(model, mkdtempSync(join(tmpdir(), 'chorus-')), [], 0, {
+              classifier,
+              sessions,
+              env: { AGENT_SESSION_TITLES: 'true', AGENT_TITLE_WAIT_MS: '150' },
+            }),
+          ),
+        ),
+      );
+    };
+    // In time: the session is opened under the written title, without quotes or a full stop.
+    const [main, made] = await run(0);
+    expect(main!.flatMap((e) => (e.type === 'session_opened' ? [e.title] : []))).toEqual([
+      'Review phoenix pull request 14690',
+    ]);
+    expect(made!.some((e) => e.type === 'session_titled')).toBe(false);
+    // Late: it opens under the request itself, and is given the written title when it comes.
+    const [mainLate, madeLate] = await run(300);
+    expect(mainLate!.flatMap((e) => (e.type === 'session_opened' ? [e.title] : []))).toEqual([
+      'So um could you please look at that PR 14690',
+    ]);
+    expect(madeLate!.flatMap((e) => (e.type === 'session_titled' ? [e.title] : []))).toEqual([
+      'Review phoenix pull request 14690',
+    ]);
   });
 
   it('offers a move once the talk in a session has left its subject, and not for one aside', async () => {

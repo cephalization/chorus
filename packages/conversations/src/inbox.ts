@@ -27,6 +27,8 @@ export type ConversationEvent =
       readonly oneOnOne?: true | undefined;
       /** The line was typed, not spoken: `text` is exact and `voicedMs` is 0. */
       readonly typed?: true | undefined;
+      /** Images the person sent with the line: paths in the workspace. */
+      readonly attachments?: ReadonlyArray<string> | undefined;
       /** The host verified this speaker owns the deployment. */
       readonly owner?: true | undefined;
       /** The line was said in another conversation and moved here; `t` is when it was said. */
@@ -83,6 +85,12 @@ export type ConversationEvent =
       readonly by?: string | undefined;
       readonly text?: string | undefined;
       readonly note?: string | undefined;
+    }
+  | {
+      /** The session was given a new title; the latest one is its name. */
+      readonly type: 'session_titled';
+      readonly t: number;
+      readonly title: string;
     }
   | {
       /** A worker's command was given the values of these secrets, for this conversation's work. */

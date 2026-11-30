@@ -45,9 +45,10 @@ const players = new Set<{ retune: () => void }>();
 
 /**
  * Plays one session's clips one after another, at this listener's volume and speed (pitch is
- * kept). While it is not audible, clips that arrive are dropped and nothing plays.
+ * kept). While it is not audible, clips that arrive are dropped and nothing plays; `onMissed`
+ * is told of each one.
  */
-export const makePlayer = () => {
+export const makePlayer = (onMissed?: () => void) => {
   const queue: string[] = [];
   let current: HTMLAudioElement | undefined;
   let audible = true;
@@ -78,7 +79,7 @@ export const makePlayer = () => {
   };
   return {
     play: (bytes: ArrayBuffer) => {
-      if (!audible) return;
+      if (!audible) return onMissed?.();
       queue.push(URL.createObjectURL(new Blob([bytes], { type: 'audio/ogg; codecs=opus' })));
       if (!current) next();
     },
@@ -154,21 +155,26 @@ export type RoomState = 'idle' | 'connecting' | 'joined' | 'lost';
 /**
  * Being in one web session's room, for as long as its tab is open: a socket that carries typed
  * lines up and, while this person is alone in the room, the agent's audio down. That audio is
- * played only while `audible` is true. Everything shown on the page (the transcript, who is
+ * played only while `audible` is true, and one session is audible at a time: `missed` says
+ * that a reply came while this one was not. Everything shown on the page (the transcript, who is
  * in the room) still comes from the synced database, exactly as it does for an ended session.
  */
 export const useRoom = (sessionId: string, who: Identity, open: boolean, audible: boolean) => {
   const [state, setState] = useState<RoomState>('idle');
   const socket = useRef<WebSocket | undefined>(undefined);
+  const [missed, setMissed] = useState(false);
   const player = useRef<ReturnType<typeof makePlayer>>(undefined);
-  const audio = (player.current ??= makePlayer());
+  const audio = (player.current ??= makePlayer(() => setMissed(true)));
 
   useEffect(() => {
     players.add(audio);
     return () => void players.delete(audio);
   }, [audio]);
-  // Replies are heard only while this session is the one on screen.
-  useEffect(() => audio.setAudible(audible), [audio, audible]);
+  // Replies are heard only while this session is the one in use.
+  useEffect(() => {
+    audio.setAudible(audible);
+    if (audible) setMissed(false);
+  }, [audio, audible]);
 
   useEffect(() => {
     if (!open) return setState('idle');
@@ -216,12 +222,16 @@ export const useRoom = (sessionId: string, who: Identity, open: boolean, audible
     ws.send(JSON.stringify(message));
     return true;
   };
-  const send = useCallback((text: string) => post({ type: 'text', text }), []);
+  const send = useCallback(
+    (text: string, attachments: ReadonlyArray<string> = []) =>
+      post({ type: 'text', text, ...(attachments.length ? { attachments } : {}) }),
+    [],
+  );
   /** Stop the reply for everyone in the room. Local playback stops without waiting. */
   const interrupt = useCallback(() => {
     audio.stop();
     post({ type: 'interrupt' });
   }, []);
 
-  return { state, send, interrupt };
+  return { state, send, interrupt, missed };
 };

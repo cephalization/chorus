@@ -211,7 +211,10 @@ const Shown = ({ line, agent }: { line: TranscriptLine; agent: string }) => {
       </Avatar>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="text-primary text-sm font-medium">{agent}</span>
+          {/* Images a person sent with a line carry that person's name; the rest are the agent's. */}
+          <span className={cn('text-sm font-medium', !line.speaker && 'text-primary')}>
+            {line.speaker ?? agent}
+          </span>
           <span className="text-muted-foreground font-mono text-xs tabular-nums">
             {clock(line.t)}
           </span>

@@ -16,6 +16,7 @@ import {
   Config,
   Effect,
   Exit,
+  Fiber,
   FiberMap,
   Layer,
   Option,
@@ -40,7 +41,7 @@ import {
   isStopPhrase,
   type TranscriptLine,
 } from './classifier.ts';
-import { pagePrompt, speakerPrompt, workerPrompt } from './prompts.ts';
+import { pagePrompt, speakerPrompt, titlePrompt, workerPrompt } from './prompts.ts';
 import { Sandbox, WorkerSandbox, readNote as readNoteFile, workspaceFile } from './sandbox.ts';
 import { WebFetch } from './web.ts';
 import { AgentModels, type AgentRole } from './models.ts';
@@ -88,6 +89,10 @@ export const agentConfig = Config.all({
   workerCount: Config.Int('AGENT_WORKERS').pipe(Config.withDefault(0)),
   /** A worker with nothing to do for this long is stopped. One worker is always kept. */
   workerIdleMinutes: Config.Number('AGENT_WORKER_IDLE_MINUTES').pipe(Config.withDefault(10)),
+  /** Whether a model writes the titles of the sessions the agent opens. */
+  sessionTitles: Config.Boolean('AGENT_SESSION_TITLES').pipe(Config.withDefault(true)),
+  /** How long opening a session waits for its title; one that comes later replaces the first. */
+  titleWaitMs: Config.Int('AGENT_TITLE_WAIT_MS').pipe(Config.withDefault(3000)),
   /** The speaker is given a worker's progress report at most this often per conversation. */
   progressGapMs: Config.Int('AGENT_PROGRESS_GAP_MS').pipe(Config.withDefault(45_000)),
   /** Free space on the workspace's disk below which a turn says the disk is low. */
@@ -134,6 +139,20 @@ const SAME_WORK = 0.75;
  * A title for a session opened for a request: the request without the words that address the
  * agent or ask politely, cut to a line.
  */
+/**
+ * What a model wrote when asked for a title, as a title: its first line without quotes or a
+ * full stop. Undefined when that is not a few words (the model answered the request instead).
+ */
+export const cleanTitle = (text: string): string | undefined => {
+  const line = (text.split('\n').find((l) => l.trim()) ?? '')
+    .trim()
+    .replace(/^(?:title\s*:\s*)/i, '')
+    .replace(/^["'“‘*_#\s]+|["'”’*_\s]+$/g, '')
+    .replace(/[.!]+$/, '');
+  const words = line.split(/\s+/).filter(Boolean).length;
+  return line.length >= 3 && line.length <= 70 && words <= 10 ? line : undefined;
+};
+
 export const titleFor = (agent: string, text: string) => {
   const name = agent.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const cleaned = text
@@ -209,6 +228,12 @@ const summaryTask = (sessionId: string, covered: number, total: number) =>
     'Read the summary and the new lines, then rewrite the whole file, so that it is true now: carry forward what still holds, change what was overtaken, drop what no longer matters. It is read by an agent or a person who was not there, in place of the transcript, so write what they need to carry on, not a record of who said what.',
     'Keep it under 700 words, in this shape: a first line "# Summary of <what the session is about>"; "## Purpose" (what the people are trying to get done); "## Decided" (decisions that stand, each with who decided, most important first); "## Done" (work finished: repositories, branches, pull requests, notes and files by path); "## In progress and next" (what is under way, what was asked for and not started, questions waiting on a person); "## Worth knowing" (preferences people stated, things they ruled out, anything said that would be costly to forget). Leave a section out when it has nothing in it. State what the transcript shows; where speech-to-text left something unclear, say that it is unclear.',
   ].join('\n');
+
+/** The images a person sent with a line, as a sentence for an agent; empty when there are none. */
+const attached = (said: Extract<ConversationEvent, { type: 'utterance' }>) =>
+  said.attachments?.length
+    ? ` (With ${said.attachments.length === 1 ? 'an image' : `${said.attachments.length} images`} attached: ${said.attachments.join(', ')}. A worker can look at them with view_image.)`
+    : '';
 
 /** The speaker of a line, marked when the host verified them as the deployment's owner. */
 const who = (said: Extract<ConversationEvent, { type: 'utterance' }>) =>
@@ -330,7 +355,8 @@ export const AgentRuntime = Layer.effectDiscard(
       if (event.type === 'session_started') {
         k.title = event.roomId;
         k.host = event.host;
-      } else if (event.type === 'repo') k.repo = event.repo ?? undefined;
+      } else if (event.type === 'session_titled') k.title = event.title;
+      else if (event.type === 'repo') k.repo = event.repo ?? undefined;
       else if (event.type === 'archived') k.archived = true;
       else if (event.type === 'reopened') k.archived = false;
       else if (event.type === 'utterance' || event.type === 'said') {
@@ -1256,6 +1282,58 @@ export const AgentRuntime = Layer.effectDiscard(
      * otherwise the classifier compares the request with each open session and picks one only
      * when it is sure. Undefined when no host can open sessions: the work is then done here.
      */
+    /** The title writer, made the first time a session needs a title. */
+    let titler: PageWriter | undefined;
+    const titlerOf = picking.withPermit(
+      Effect.gen(function* () {
+        return (titler ??= yield* makePageWriter({
+          name: 'titles',
+          role: 'pages',
+          system: () => titlePrompt,
+          maxSteps: 1,
+          maxHistory: 2,
+        }).pipe(Scope.provide(scope), Effect.provide(services)));
+      }),
+    );
+    /**
+     * A few words naming the work a request asks for, from the model the page writer runs on.
+     * Undefined when titles are off, the model failed, or what it wrote is not a title.
+     */
+    const writeTitle = (request: string, before: ReadonlyArray<TranscriptLine> = []) =>
+      cfg.sessionTitles
+        ? titlerOf.pipe(
+            Effect.flatMap((writer) =>
+              writer.write(
+                [
+                  before.length > 1
+                    ? `Said just before:\n${before
+                        .slice(-6, -1)
+                        .map((line) => `${line.speaker}: ${line.text}`)
+                        .join('\n')}`
+                    : '',
+                  `The request to name:\n${request}`,
+                ]
+                  .filter(Boolean)
+                  .join('\n\n'),
+              ),
+            ),
+            Effect.map(cleanTitle),
+            Effect.timeoutOption('20 seconds'),
+            Effect.map(Option.getOrUndefined),
+            Effect.catchCause(() => Effect.succeed(undefined)),
+          )
+        : Effect.succeed(undefined);
+    /** Give a session a new title: recorded in its conversation, which is what everything reads. */
+    const retitle = (sessionId: string, title: string) =>
+      Effect.suspend(() => {
+        const k = known.get(sessionId);
+        if (!k || k.title === title) return Effect.void;
+        k.title = title;
+        return inbox
+          .append(sessionId, { type: 'session_titled', t: Date.now(), title })
+          .pipe(Effect.orElseSucceed(() => undefined));
+      });
+
     const sessionFor = (
       said: Extract<ConversationEvent, { type: 'utterance' }>,
       transcript: ReadonlyArray<TranscriptLine>,
@@ -1275,10 +1353,24 @@ export const AgentRuntime = Layer.effectDiscard(
           if (!best || p > best.p) best = { id, title: k.title, p };
         }
         if (best && best.p >= SAME_WORK) return { id: best.id, title: best.title, fresh: false };
-        const title = titleFor(cfg.name, said.text);
+        // A title written by a model, waited for briefly: the session's card and what the
+        // speaker says then use it. One that takes longer replaces the first title when it comes.
+        const writing = yield* Effect.forkIn(writeTitle(said.text, transcript), scope);
+        const written = yield* Fiber.join(writing).pipe(
+          Effect.timeoutOption(`${cfg.titleWaitMs} millis`),
+        );
+        const title = Option.getOrUndefined(written) ?? titleFor(cfg.name, said.text);
         const ref = yield* maker.create({ title });
         if (!ref) return undefined;
         const id = ref.sessionId;
+        if (Option.isNone(written)) {
+          yield* Effect.forkIn(
+            Fiber.join(writing).pipe(
+              Effect.flatMap((late) => (late ? retitle(id, late) : Effect.void)),
+            ),
+            scope,
+          );
+        }
         known.set(id, {
           title,
           host: ref.host,
@@ -1398,7 +1490,7 @@ export const AgentRuntime = Layer.effectDiscard(
         // Talk about other work is not given to this session's worker.
         if (busy && !(offTopic && !researching)) {
           busy.slot.agent.tell(
-            `${who(said)} ${said.typed ? 'typed' : 'said'}: ${JSON.stringify(said.text)}`,
+            `${who(said)} ${said.typed ? 'typed' : 'said'}: ${JSON.stringify(said.text)}${attached(said)}`,
             researching,
           );
           // Marked on the work's row when it was said to the agent, so the person can see it
@@ -1440,7 +1532,7 @@ export const AgentRuntime = Layer.effectDiscard(
               elsewhere
                 ? ' It was asked for in the main room, and this session is where the work is done: report with progress and handoff using this conversation, not the main room.'
                 : ''
-            }${repoLine(there)}${disk} ${who(said)} said: ${JSON.stringify(said.text)}`,
+            }${repoLine(there)}${disk} ${who(said)} said: ${JSON.stringify(said.text)}${attached(said)}`,
             { id: said.speakerId, name: said.speaker },
             elsewhere ? { sessionId, askerId: said.speakerId, asker: said.speaker } : undefined,
           );
@@ -1454,7 +1546,7 @@ export const AgentRuntime = Layer.effectDiscard(
         yield* startSpeakerTurn(
           sessionId,
           [
-            `${who(said)} said: ${JSON.stringify(said.text)}`,
+            `${who(said)} said: ${JSON.stringify(said.text)}${attached(said)}`,
             ...(decision === 'maybe'
               ? [
                   'This was probably NOT meant for you: nobody used your name and other people are in the room. End your turn without calling respond, unless the line only makes sense as a question to you.',
@@ -2033,6 +2125,20 @@ export const AgentRuntime = Layer.effectDiscard(
         return { status: 'error' in changed ? 400 : 200, body: changed };
       });
     }
+    // Sessions opened before titles were written by a model have the request itself as their
+    // title, cut off: the open ones are named once, from what was asked in them.
+    yield* Effect.forkScoped(
+      Effect.forEach(
+        openSessions()
+          .filter(([, k]) => k.title.endsWith('…'))
+          .slice(0, 15),
+        ([id, k]) =>
+          writeTitle(k.work?.ask ?? k.title).pipe(
+            Effect.flatMap((title) => (title ? retitle(id, title) : Effect.void)),
+          ),
+        { discard: true },
+      ).pipe(Effect.catchCause(() => Effect.void)),
+    );
     const running = models.settings();
     yield* Effect.logInfo('agents ready', {
       name: cfg.name,

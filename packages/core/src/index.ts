@@ -56,6 +56,8 @@ export type TextInput = SessionRef & {
   /** The host verified this speaker owns the deployment. */
   readonly speakerOwner?: boolean | undefined;
   readonly text: string;
+  /** Images sent with the line: paths in the workspace, e.g. `/files/<session>/a.png`. */
+  readonly attachments?: ReadonlyArray<string> | undefined;
 };
 
 /** A participant asked for the agent's speech to stop now (a stop button, a hardware key). */

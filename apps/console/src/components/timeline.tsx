@@ -93,6 +93,8 @@ const describe = (row: TimelineEvent): [LucideIcon, Tone, ReactNode] => {
           ];
         case 'session_opened':
           return [DoorOpen, 'info', <>The agent opened the session {quote(f.title)}</>];
+        case 'session_titled':
+          return [DoorOpen, 'muted', <>The session was titled {quote(f.title)}</>];
         case 'session_shown':
           return [DoorOpen, 'muted', <>The agent showed the session {quote(f.title)}</>];
         case 'secret_used':

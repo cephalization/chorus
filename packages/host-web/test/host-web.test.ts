@@ -65,7 +65,11 @@ describe('WebHost', () => {
       onText: (t) =>
         Effect.gen(function* () {
           const room = yield* t.context();
-          events.push(`text ${t.speakerName}: ${t.text} (oneOnOne=${room.oneOnOne})`);
+          // Attachments are under the session's own folder, whose name differs each run.
+          const images = (t.attachments ?? []).map((path) => path.replace(/^\/files\/[^/]+/, ''));
+          events.push(
+            `text ${t.speakerName}: ${t.text} (oneOnOne=${room.oneOnOne})${images.length ? ` [${images.join(' ')}]` : ''}`,
+          );
           owners.push(`text ${t.speakerName} ${t.speakerOwner}`);
         }),
     };
@@ -124,6 +128,21 @@ describe('WebHost', () => {
         });
         yield* Effect.promise(() => new Promise((resolve) => socket.once('open', resolve)));
         socket.send(JSON.stringify({ type: 'text', text: '  hello there  ' }));
+        // Images with no words are a line; only this session's own images are taken.
+        socket.send(
+          JSON.stringify({
+            type: 'text',
+            text: '',
+            attachments: [
+              `files/${sessionId}/shot-1.png`,
+              'files/another-session/shot.png',
+              `files/${sessionId}/../../conversations/main.jsonl`,
+              `files/${sessionId}/notes.txt`,
+              `/files/${sessionId}/shot-2.JPG`,
+            ],
+          }),
+        );
+        socket.send(JSON.stringify({ type: 'text', text: '', attachments: ['files/x/y.png'] }));
         socket.send(JSON.stringify({ type: 'interrupt' }));
         yield* Effect.sleep('80 millis');
 
@@ -169,6 +188,7 @@ describe('WebHost', () => {
       'start web Lounge',
       'join Sam',
       'text Sam: hello there (oneOnOne=true)',
+      'text Sam:  (oneOnOne=true) [/shot-1.png /shot-2.JPG]',
       'interrupt Sam',
       'end left',
       'resume web Lounge',
