@@ -1,6 +1,6 @@
 /**
- * One line along the top of a window wide enough for a side panel: a way to anything by name,
- * the voice call this browser is in, whether the data is current, and the account.
+ * One line along the top of the console: a way to anything by name, the voice call this
+ * browser is in, whether the data is current, and the account.
  */
 import { MAIN_ROOM_NAME, MAIN_SESSION_ID } from '@chorus/host-web/protocol';
 import { dropAllDatabases } from '@rocicorp/zero';
@@ -52,6 +52,7 @@ import { at } from '@/lib/base';
 import { useFiles } from '@/lib/files';
 import { initials } from '@/lib/format';
 import { toggleTheme, useDark } from '@/lib/theme';
+import { cn } from '@/lib/utils';
 import { Elapsed, useNow } from '@/lib/time';
 import { leaveCall, setMuted, useCall } from '@/lib/voice';
 import { isMain, sessionTitle } from '@/panes/session';
@@ -340,9 +341,14 @@ const Health = () => {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <span className="text-muted-foreground flex shrink-0 items-center gap-1.5 px-1 text-xs">
+        <span
+          className="text-muted-foreground flex shrink-0 items-center gap-1.5 px-1 text-xs"
+          role="status"
+          aria-label={label}
+        >
           <Dot tone={tone} pulse={tone !== 'live'} />
-          {label}
+          {/* All is well: on a phone the dot says so by itself. A fault is always named. */}
+          <span className={tone === 'live' ? 'max-sm:hidden' : undefined}>{label}</span>
         </span>
       </TooltipTrigger>
       <TooltipContent side="bottom" className="max-w-72">
@@ -371,10 +377,12 @@ const Call = () => {
       <button
         type="button"
         className="hover:bg-accent focus-visible:bg-accent flex h-full min-w-0 items-center gap-2 rounded-l-md px-2.5 text-xs outline-none"
+        aria-label={`${joined ? 'In voice' : 'Joining voice'} in ${session ? sessionTitle(session) : 'a session'}: go to it`}
         onClick={() => open({ kind: 'session', id })}
       >
         <Dot tone={joined ? 'live' : 'warn'} pulse={call.selfSpeaking} />
-        <span className="truncate">
+        {/* On a phone there is room for the mark and the two buttons, not for the name. */}
+        <span className="truncate max-sm:hidden">
           {joined ? 'In voice' : 'Joining voice'} · {session ? sessionTitle(session) : 'a session'}
         </span>
       </button>
@@ -459,9 +467,10 @@ const More = () => {
   );
 };
 
-const Account = () => {
+const Account = ({ compact }: { compact: boolean }) => {
   const user = useUser();
-  const { open } = useWorkspace();
+  const { open, reset } = useWorkspace();
+  const dark = useDark();
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -485,6 +494,20 @@ const Account = () => {
           <Settings />
           Settings
         </DropdownMenuItem>
+        {compact && (
+          // In a narrow window there is no separate menu for these.
+          <>
+            <DropdownMenuItem onSelect={toggleTheme}>
+              {dark ? <Sun /> : <Moon />}
+              {dark ? 'Light theme' : 'Dark theme'}
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={reset}>
+              <RotateCcw />
+              Reset the tabs
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </>
+        )}
         <DropdownMenuItem onSelect={() => void signOut()}>
           <LogOut />
           Sign out
@@ -497,9 +520,15 @@ const Account = () => {
 export const TopBar = ({
   sideShown,
   onToggleSide,
+  compact = false,
 }: {
   sideShown: boolean;
   onToggleSide: () => void;
+  /**
+   * In a window too narrow for a side panel beside the tabs: the field takes the width that
+   * is left, the name of the console is left out, and the two menus are one.
+   */
+  compact?: boolean;
 }) => {
   const { open } = useWorkspace();
   const actions = useActions();
@@ -516,9 +545,15 @@ export const TopBar = ({
     return () => window.removeEventListener('keydown', onKey);
   }, []);
   return (
-    <header className="bg-sidebar flex h-11 shrink-0 items-center gap-3 border-b px-2 [@media(max-height:420px)]:h-9">
-      {/* Three parts: the middle one is centred because the outer two take equal shares. */}
-      <div className="flex min-w-0 flex-1 items-center gap-1">
+    <header
+      className={cn(
+        'bg-sidebar flex h-11 shrink-0 items-center border-b px-2 [@media(max-height:420px)]:h-9',
+        compact ? 'gap-1' : 'gap-3',
+      )}
+    >
+      {/* Three parts: the middle one is centred because the outer two take equal shares. In a
+          narrow window the middle one takes what the other two leave. */}
+      <div className={cn('flex min-w-0 items-center gap-1', !compact && 'flex-1')}>
         <BarIcon
           label={sideShown ? 'Hide the side panel' : 'Show the side panel'}
           pressed={sideShown}
@@ -528,6 +563,7 @@ export const TopBar = ({
         </BarIcon>
         <a
           href={at('/')}
+          hidden={compact}
           aria-label="Chorus: go to the main room"
           className="focus-visible:ring-ring flex min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-sm font-semibold outline-none focus-visible:ring-1"
           onClick={(event) => {
@@ -540,7 +576,12 @@ export const TopBar = ({
           <span className="truncate max-lg:hidden">Chorus</span>
         </a>
       </div>
-      <div className="flex w-full max-w-xl min-w-0 shrink items-center gap-1">
+      <div
+        className={cn(
+          'flex min-w-0 items-center gap-1',
+          compact ? 'flex-1' : 'w-full max-w-xl shrink',
+        )}
+      >
         <BarIcon
           label="New session"
           detail="New session: a room for typing and talking, with a repository if you name one."
@@ -555,7 +596,9 @@ export const TopBar = ({
           onClick={() => setGoing(true)}
         >
           <Search />
-          <span className="flex-1 truncate text-left">Go to a session, file, agent or view</span>
+          <span className="flex-1 truncate text-left">
+            {compact ? 'Go to' : 'Go to a session, file, agent or view'}
+          </span>
           <kbd className="font-mono text-[0.6875rem] max-md:hidden">{mac ? '⌘K' : 'Ctrl K'}</kbd>
         </Button>
         {actions.terminal && (
@@ -573,13 +616,18 @@ export const TopBar = ({
           </BarIcon>
         )}
       </div>
-      <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
+      <div
+        className={cn(
+          'flex min-w-0 items-center justify-end',
+          compact ? 'shrink-0 gap-1' : 'flex-1 gap-2',
+        )}
+      >
         <Call />
-        <AtWork />
+        {!compact && <AtWork />}
         <Health />
         <div className="flex shrink-0 items-center gap-1">
-          <More />
-          <Account />
+          {!compact && <More />}
+          <Account compact={compact} />
         </div>
       </div>
       <GoTo

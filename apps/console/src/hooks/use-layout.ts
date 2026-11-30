@@ -16,9 +16,9 @@ const useMedia = (query: string) =>
  *   wide    1100 px and up   a bar along the top, a side panel, and tabs that can be split
  *   medium  820 to 1099 px   the bar along the top and a side panel, beside one set of tabs
  *                            (a folding phone open in landscape, a small tablet)
- *   narrow  under 820 px     one set of tabs, a row of buttons along the bottom, and the side
- *                            panel as a sheet over them (a phone, a folding phone open in
- *                            portrait)
+ *   narrow  under 820 px     the bar along the top with less in it, one set of tabs, and the
+ *                            side panel as a sheet over them (a phone, a folding phone open
+ *                            in portrait)
  */
 export type Layout = 'wide' | 'medium' | 'narrow';
 export const useLayout = (): Layout => {

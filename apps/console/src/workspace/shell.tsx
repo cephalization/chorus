@@ -1,8 +1,7 @@
 /**
- * The whole console. Where there is room for a side panel: a bar along the top, the side
- * panel with its four lists, and the tabbed workspace. In a narrow window: the tabs, a row of
- * buttons along the bottom that opens a list over them, and a status line. Everything a
- * person looks at is a tab they can move, split and close.
+ * The whole console: a bar along the top, the side panel with its four lists, and the tabbed
+ * workspace. Where there is room the side panel sits beside the tabs; in a narrow window it
+ * opens over them. Everything a person looks at is a tab they can move, split and close.
  */
 import { MAIN_SESSION_ID } from '@chorus/host-web/protocol';
 import { LayoutDashboard } from 'lucide-react';
@@ -16,10 +15,8 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { useLayout, useVisibleHeight } from '@/hooks/use-layout';
 import { appPath, at } from '@/lib/base';
-import { ActivityBar } from './activity-bar.tsx';
 import { TabContent, TabLabel } from './content.tsx';
 import { Side } from './side.tsx';
-import { StatusBar } from './status-bar.tsx';
 import { TopBar } from './top-bar.tsx';
 import {
   WorkspaceContext,
@@ -270,7 +267,19 @@ export const Shell = () => {
             paddingLeft: 'env(safe-area-inset-left)',
           }}
         >
-          {docked && <TopBar sideShown={shown !== null} onToggleSide={toggleSide} />}
+          {docked ? (
+            <TopBar sideShown={shown !== null} onToggleSide={toggleSide} />
+          ) : (
+            <TopBar
+              compact
+              sideShown={narrowOpen}
+              onToggleSide={() => {
+                // The list shown last, or the sessions when none was.
+                setActivity(lastActivity.current);
+                setNarrowOpen((open) => !open);
+              }}
+            />
+          )}
           <div className="flex min-h-0 flex-1">
             {docked ? (
               <ResizablePanelGroup orientation="horizontal" className="min-w-0 flex-1">
@@ -278,14 +287,14 @@ export const Shell = () => {
                   <>
                     <ResizablePanel
                       id="side"
-                      defaultSize={`${wide ? sideWidth : Math.min(sideWidth, 260)}px`}
+                      defaultSize={`${wide ? sideWidth : Math.min(sideWidth, 276)}px`}
                       minSize="232px"
                       maxSize={wide ? '560px' : '360px'}
                       onResize={(size) => {
                         if (wide) save(WIDTH_KEY, String(Math.round(size.inPixels)));
                       }}
                     >
-                      <Side activity={shown} tabs />
+                      <Side activity={shown} />
                     </ResizablePanel>
                     <ResizableHandle />
                   </>
@@ -298,8 +307,6 @@ export const Shell = () => {
               <div className="min-w-0 flex-1">{workspace}</div>
             )}
           </div>
-          {!docked && <ActivityBar activity={narrowOpen ? activity : null} />}
-          {!docked && <StatusBar />}
         </div>
         {!docked && (
           // Not modal: the modal sheet cancels touch scrolling it cannot attribute to a scrolling

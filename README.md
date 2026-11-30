@@ -661,17 +661,19 @@ To run without the console, remove the `console`, `postgres` and `zero` services
 
 The console lays itself out by the width of the window:
 
-| Window         | Layout                                                                       |
-| -------------- | ---------------------------------------------------------------------------- |
-| 1100 px and up | A bar along the top, a side panel, and tabs that can be split and arranged   |
-| 820 to 1099 px | The bar along the top and a side panel beside one set of tabs                |
-| under 820 px   | One set of tabs, the panel icons along the bottom, the side panel as a sheet |
+| Window         | Layout                                                                     |
+| -------------- | -------------------------------------------------------------------------- |
+| 1100 px and up | A bar along the top, a side panel, and tabs that can be split and arranged |
+| 820 to 1099 px | The bar along the top and a side panel beside one set of tabs              |
+| under 820 px   | The bar along the top, one set of tabs, and the side panel as a sheet      |
 
 The bar along the top has a "Go to" field (⌘K or Ctrl K) that finds sessions, files, agents
 and views by name, with buttons beside it for a new session, the terminal, and the preview
 of the session in view while a worker is showing a server. It also shows the voice call this
 browser is in and whether the data is current. The side panel has four lists as tabs:
-Sessions, Files, Agents and Monitor.
+Sessions, Files, Agents and Monitor. In a narrow window the first button of the bar opens the
+side panel over the tabs, the bar leaves out the console's name, and the theme and the tab
+layout are in the account menu.
 
 The sessions list is in three groups. **Working**: a worker is on a piece of work in the
 session. **Needs you**: its work finished or failed, or a reply came, and this browser has
@@ -682,12 +684,12 @@ It is checked against a folding iPhone in Safari, using the sizes Safari gives a
 measured in the simulator: 382 × 580 closed, 669 × 825 open in portrait, 951 × 543 open in
 landscape, and 678 × 340 closed and turned. Below the wide layout a new browser starts with
 only the main room open, and the tab strip scrolls sideways. On a phone-width or short window
-the message box is one row, headers are tighter, and under 420 px of height the status line
-of the narrow layout is left out.
+the message box is one row, headers are tighter, and under 420 px of height the bar along
+the top is shorter.
 
 For touch: fields are 16 px so that Safari does not zoom into them, controls that otherwise
-appear on hover are always shown, and the less-used buttons of the narrow layout are behind
-one menu. The console is as tall as what is visible, so the message box sits above the on-screen
+appear on hover are always shown, and the buttons of the bar along the top take a finger's
+width of touch however small they are drawn. The console is as tall as what is visible, so the message box sits above the on-screen
 keyboard; it keeps its content inside the screen's safe areas; and the screen is kept on
 while your voice is in a call. Added to the home screen, it opens without the browser's bars.
 
@@ -778,8 +780,7 @@ and leave again without leaving the room.
   and no call, nobody hears it; its replies still appear as text for everyone. The session
   says so when that is the case.
 - A call belongs to the browser window, not to the tab it was started from: it carries on
-  while you look at other tabs of the console, with mute and leave in the bar along the top
-  (the status line in a narrow window). A
+  while you look at other tabs of the console, with mute and leave in the bar along the top. A
   browser is in one call at a time.
 - Typing works the same in or out of the call.
 

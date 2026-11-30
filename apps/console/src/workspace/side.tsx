@@ -1,6 +1,5 @@
 /**
- * The side panel: four lists to pick from, as tabs along its top where it sits beside the
- * workspace. Picking a row opens a tab.
+ * The side panel: four lists to pick from, as tabs along its top. Picking a row opens a tab.
  */
 import { STATUS, atWork } from '@/lib/agents';
 import { useQuery } from '@rocicorp/zero/react';
@@ -13,7 +12,6 @@ import {
   FolderTree,
   Gauge,
   House,
-  Info,
   MessagesSquare,
   PanelRight,
   type LucideIcon,
@@ -21,7 +19,6 @@ import {
 import { Suspense, lazy, useState, type ReactNode } from 'react';
 import { Blank } from '@/components/blank';
 import { Frame, PaneHeader } from '@/components/layout';
-import { NewSession } from '@/components/new-session';
 import { CallerNames } from '@/components/call';
 import { Dot, type Tone } from '@/components/status';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
@@ -306,8 +303,7 @@ const GroupHeading = ({ group, count }: { group: (typeof GROUPS)[number]; count:
   </Tooltip>
 );
 
-const SessionsSide = ({ tabs }: { tabs: boolean }) => {
-  const { open } = useWorkspace();
+const SessionsSide = () => {
   const [main] = useQuery(queries.sessions.byId({ id: MAIN_SESSION_ID }));
   const [sessions, result] = useQuery(queries.sessions.open());
   const [archived] = useQuery(queries.sessions.archived());
@@ -317,20 +313,8 @@ const SessionsSide = ({ tabs }: { tabs: boolean }) => {
     group,
     sessions: others.filter((session) => groupOf(session, seen) === group.id),
   })).filter(({ sessions }) => sessions.length > 0);
-  const actions = (
-    <>
-      <IconAction
-        icon={Info}
-        label="Details of the session used last"
-        onClick={() => open({ kind: 'details' })}
-      />
-      <NewSession />
-    </>
-  );
   return (
     <Frame>
-      {/* Under the side panel's tabs the name is already shown, so there is no header. */}
-      {!tabs && <PaneHeader title="Sessions">{actions}</PaneHeader>}
       {main && <MainRoom session={main} />}
       <List>
         {grouped.map(({ group, sessions }) => (
@@ -394,16 +378,16 @@ const FilesSide = () => {
   );
 };
 
-const AgentsSide = ({ tabs }: { tabs: boolean }) => {
+const AgentsSide = () => {
   const { open } = useWorkspace();
   const runtime = useRuntime();
   const [agents, result] = useQuery(queries.agents());
   return (
     <Frame>
       <PaneHeader
-        title={tabs ? (runtime?.model ?? 'No model') : 'Agents'}
-        description={tabs ? undefined : (runtime?.model ?? undefined)}
-        className={tabs ? 'min-h-10 py-1' : undefined}
+        // The tab above names the list; this line says which models the agents run on.
+        title={runtime?.model ?? 'No model'}
+        className="min-h-10 py-1"
       >
         <IconAction
           icon={PanelRight}
@@ -446,7 +430,7 @@ const AgentsSide = ({ tabs }: { tabs: boolean }) => {
   );
 };
 
-const MonitorSide = ({ tabs }: { tabs: boolean }) => {
+const MonitorSide = () => {
   const [live] = useQuery(queries.sessions.live());
   const [events] = useQuery(queries.events({ limit: 1 }));
   const [samples] = useQuery(queries.samples({ limit: 1 }));
@@ -469,7 +453,6 @@ const MonitorSide = ({ tabs }: { tabs: boolean }) => {
   };
   return (
     <Frame>
-      {!tabs && <PaneHeader title="Monitor" />}
       <List>
         {view('overview', `${live.length} live ${live.length === 1 ? 'session' : 'sessions'}`)}
         {view('activity', event ? `Last event at ${clock(event.t)}` : 'Nothing yet')}
@@ -531,34 +514,25 @@ const SideTabs = ({ activity }: { activity: Activity }) => {
   );
 };
 
-const Panel = ({ activity, tabs }: { activity: Activity; tabs: boolean }) => {
+const Panel = ({ activity }: { activity: Activity }) => {
   switch (activity) {
     case 'sessions':
-      return <SessionsSide tabs={tabs} />;
+      return <SessionsSide />;
     case 'files':
       return <FilesSide />;
     case 'agents':
-      return <AgentsSide tabs={tabs} />;
+      return <AgentsSide />;
     case 'monitor':
-      return <MonitorSide tabs={tabs} />;
+      return <MonitorSide />;
   }
 };
 
-export const Side = ({
-  activity,
-  tabs = false,
-}: {
-  activity: Activity;
-  /** Beside the workspace the panel has its own tabs; as a sheet it is picked from outside. */
-  tabs?: boolean;
-}) =>
-  tabs ? (
-    <div className="bg-sidebar flex h-full min-h-0 flex-col">
-      <SideTabs activity={activity} />
-      <div className="min-h-0 flex-1">
-        <Panel activity={activity} tabs />
-      </div>
+/** The side panel: its tabs, and under them the list that is picked. */
+export const Side = ({ activity }: { activity: Activity }) => (
+  <div className="bg-sidebar flex h-full min-h-0 flex-col">
+    <SideTabs activity={activity} />
+    <div className="min-h-0 flex-1">
+      <Panel activity={activity} />
     </div>
-  ) : (
-    <Panel activity={activity} tabs={false} />
-  );
+  </div>
+);
