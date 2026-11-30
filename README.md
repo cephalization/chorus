@@ -791,6 +791,10 @@ Typing is not talking over anyone: a typed line never cuts a reply off, and its 
 waits for the one in progress. To stop the agent there is a **Stop** button (or Escape in the
 message box). Each listener sets their own volume and playback speed; neither affects the room.
 
+Every socket of a room is also sent each line of its transcript as a `line` message (what
+people said or typed, and what the agent said aloud), for clients that do not follow the
+console's sync, such as a native app. The console shows the transcript from the sync and ignores them.
+
 The message types are in `packages/host-web/src/protocol.ts`. A session with nobody in it ends
 after `WEB_SESSION_IDLE_MS` (five minutes), and so does every session when the runtime stops.
 An ended web session can be opened again: it keeps its id, so the conversation continues in

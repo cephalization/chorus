@@ -1,8 +1,15 @@
 import { Hooks, SessionRecords, VoiceOutput, type Handlers } from '@chorus/core';
-import { ConfigProvider, Effect, Layer, Stream } from 'effect';
+import { ConfigProvider, Effect, Layer, Queue, Stream } from 'effect';
 import { describe, expect, it } from 'vite-plus/test';
 import { WebSocket } from 'ws';
-import { FRAME_CLIP, WebHost, oggOpusDurationMs, type ServerMessage } from '../src/index.ts';
+import {
+  FRAME_CLIP,
+  MAIN_SESSION_ID,
+  WebHost,
+  oggOpusDurationMs,
+  type ServerMessage,
+  type TranscriptLine,
+} from '../src/index.ts';
 
 /** A minimal Ogg page: header with the given granule position, no packets. */
 const page = (granule: bigint, first = false) => {
@@ -291,6 +298,58 @@ describe('WebHost', () => {
         samCall.socket.close();
         yield* Effect.sleep('30 millis');
         expect(bo.seen.at(-1)).toMatchObject({ type: 'room', people: 3, voice: [{ id: 'p2' }] });
+      }).pipe(Effect.provide(stack), Effect.scoped),
+    );
+  });
+
+  it('sends transcript lines to every socket of their room', async () => {
+    const linePort = port + 2;
+    const lineBase = `ws://127.0.0.1:${linePort}/api/web`;
+    const lines = Effect.runSync(Queue.unbounded<TranscriptLine>());
+    const stack = Layer.mergeAll(WebHost.layer, WebHost.transcript(Stream.fromQueue(lines))).pipe(
+      Layer.provideMerge(WebHost.output),
+      Layer.provide(Hooks.layer({})),
+      Layer.provide(
+        Layer.succeed(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnvRecord({ WEB_HOST_PORT: String(linePort) }),
+        ),
+      ),
+    );
+    const open = (kind: 'socket' | 'voice') =>
+      Effect.promise(
+        () =>
+          new Promise<ServerMessage[]>((resolve) => {
+            const seen: ServerMessage[] = [];
+            const socket = new WebSocket(
+              `${lineBase}/sessions/${MAIN_SESSION_ID}/${kind}?participant=p1&name=Sam`,
+            );
+            socket.on('message', (data, isBinary) => {
+              if (isBinary) return;
+              const message = JSON.parse((data as Buffer).toString('utf8')) as ServerMessage;
+              if (message.type === 'line') seen.push(message);
+            });
+            socket.once('open', () => resolve(seen));
+          }),
+      );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const room = yield* open('socket');
+        const call = yield* open('voice');
+        const said: TranscriptLine = {
+          sessionId: MAIN_SESSION_ID,
+          t: 1,
+          speaker: 'Coral',
+          text: 'Hello.',
+          agent: true,
+        };
+        yield* Queue.offer(lines, { ...said, sessionId: 'somewhere-else', text: 'Not here.' });
+        yield* Queue.offer(lines, said);
+        yield* Effect.sleep('50 millis');
+        const line = { type: 'line', t: 1, speaker: 'Coral', text: 'Hello.', agent: true };
+        expect(room).toEqual([line]);
+        expect(call).toEqual([line]);
       }).pipe(Effect.provide(stack), Effect.scoped),
     );
   });

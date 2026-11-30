@@ -632,10 +632,45 @@ const server = Layer.effectDiscard(
   }),
 );
 
+/** One line of a session's transcript, for the sockets of its room. */
+export type TranscriptLine = {
+  readonly sessionId: string;
+  readonly t: number;
+  readonly speaker: string;
+  readonly text: string;
+  readonly agent: boolean;
+  readonly speakerId?: string | undefined;
+  readonly typed?: true | undefined;
+};
+
+/**
+ * Sends each line of `lines` to every socket of its session's room, when the room is open, so
+ * that a client which does not follow the console's sync (a native app) can show the
+ * transcript. Lines of sessions with no open room are dropped: the transcript keeps them.
+ */
+const transcript = <E, R>(lines: Stream.Stream<TranscriptLine, E, R>) =>
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      const rooms = yield* WebRooms;
+      yield* Effect.forkScoped(
+        lines.pipe(
+          Stream.runForEach(({ sessionId, ...line }) =>
+            Effect.sync(() => {
+              const room = rooms.get(sessionId);
+              if (room) broadcast(room, { type: 'line', ...line });
+            }),
+          ),
+          Effect.catchCause((cause) => Effect.logWarning('web host transcript stopped', cause)),
+        ),
+      );
+    }),
+  );
+
 /**
  * The browser as a voice host, in the same two layers as any host:
  *
- *   WebHost.output   provides VoiceOutput for web sessions (and passes others through)
- *   WebHost.layer    consumes Hooks; serves session creation and each participant's socket
+ *   WebHost.output       provides VoiceOutput for web sessions (and passes others through)
+ *   WebHost.layer        consumes Hooks; serves session creation and each participant's socket
+ *   WebHost.transcript   sends a stream of transcript lines to the rooms they belong to
  */
-export const WebHost = { output, layer: server };
+export const WebHost = { output, layer: server, transcript };

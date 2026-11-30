@@ -13,6 +13,8 @@
  * text frames are JSON messages.
  *
  * Room socket: each `clip` message is followed by one binary frame, that clip's Ogg Opus bytes.
+ * Every socket of the room gets each line of the transcript as a `line` message, for clients
+ * that do not follow the console's sync (the console itself shows the transcript from there).
  * Clips are only sent here to someone who is alone in the room; with more people in it, the
  * agent's voice goes to the voice call.
  *
@@ -60,6 +62,19 @@ export type ServerMessage =
       /** People with the session open, in the call or not. */
       readonly people: number;
       readonly voice: ReadonlyArray<VoiceCaller>;
+    }
+  /** One line of the session's transcript: something a person said or typed, or the agent said. */
+  | {
+      readonly type: 'line';
+      readonly t: number;
+      readonly speaker: string;
+      readonly text: string;
+      /** The agent's line; otherwise a person's. */
+      readonly agent: boolean;
+      /** Who said it, for a person's line. */
+      readonly speakerId?: string | undefined;
+      /** Typed rather than spoken. */
+      readonly typed?: true | undefined;
     }
   | { readonly type: 'ended'; readonly reason: string }
   | { readonly type: 'error'; readonly message: string };

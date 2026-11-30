@@ -9,6 +9,7 @@ import { Speaker } from './speaker.ts';
 export * from './config.ts';
 export * from './floor.ts';
 export * from './inbox.ts';
+export * from './lines.ts';
 export * from './listener.ts';
 export * from './repo.ts';
 export * from './speaker.ts';

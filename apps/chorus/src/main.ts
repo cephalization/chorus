@@ -6,13 +6,13 @@ import {
   WorkerEnvironment,
   anyProviderConfigured,
 } from '@chorus/agent';
-import { ConversationsLive, Inbox, InboxFeed, publishing } from '@chorus/conversations';
+import { ConversationsLive, Inbox, InboxFeed, publishing, spokenLine } from '@chorus/conversations';
 import { DiscordHost, discordCounters } from '@chorus/host-discord';
 import { WebHost } from '@chorus/host-web';
 import { Ops } from '@chorus/ops';
 import { ApiRoutes } from '@chorus/core';
 import { PhoenixTracing, SpeechSelfCheck, SpeechToText, TextToSpeech } from '@chorus/speech';
-import { Config, Effect, Layer, Option } from 'effect';
+import { Config, Effect, Layer, Option, Stream } from 'effect';
 
 /**
  * The whole deployment is this file: pick a layer for each seam.
@@ -53,8 +53,22 @@ const Conversations = Layer.mergeAll(Agents, SpeechSelfCheck).pipe(
 
 const Operations = Ops.server({ counters: () => discordCounters });
 
+/** What is said in each web session, sent to its room's sockets for clients without the sync. */
+const WebTranscript = Layer.unwrap(
+  Effect.gen(function* () {
+    const feed = yield* InboxFeed;
+    const agentName = yield* Config.String('AGENT_NAME').pipe(Config.withDefault('Coral'));
+    return WebHost.transcript(
+      Stream.fromPubSub(feed).pipe(
+        Stream.map(({ conversationId, event }) => spokenLine(conversationId, event, agentName)),
+        Stream.filter((line) => line !== undefined),
+      ),
+    );
+  }),
+);
+
 /** Browser sessions only. */
-const Web = Layer.mergeAll(WebHost.layer, Operations).pipe(
+const Web = Layer.mergeAll(WebHost.layer, WebTranscript, Operations).pipe(
   Layer.provideMerge(Conversations),
   Layer.provideMerge(WebHost.output),
 );
@@ -63,7 +77,12 @@ const Web = Layer.mergeAll(WebHost.layer, Operations).pipe(
  * Browser sessions and Discord. Each session's speech goes to the host that owns it: web
  * sessions first, the rest to Discord.
  */
-const WebAndDiscord = Layer.mergeAll(DiscordHost.layer, WebHost.layer, Operations).pipe(
+const WebAndDiscord = Layer.mergeAll(
+  DiscordHost.layer,
+  WebHost.layer,
+  WebTranscript,
+  Operations,
+).pipe(
   Layer.provideMerge(Conversations),
   Layer.provideMerge(WebHost.output.pipe(Layer.provideMerge(DiscordHost.output))),
 );

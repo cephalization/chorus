@@ -5,7 +5,7 @@ import { ApiRoutes, Hooks, VoiceOutput, VoiceOutputError, unknownRoomContext } f
 import { SpeechToText, TextToSpeech } from '@chorus/speech';
 import { ConfigProvider, Effect, Fiber, Layer, Scope, Stream } from 'effect';
 import { describe, expect, it } from 'vite-plus/test';
-import { ConversationsLive, Floor, Inbox, Speaker } from '../src/index.ts';
+import { ConversationsLive, Floor, Inbox, Speaker, spokenLine } from '../src/index.ts';
 import { SessionRepoRoute, parseRepo, repoOf } from '../src/repo.ts';
 import { echoRatio, isFiller, isSilenceFrame, sentences, speakable } from '../src/text.ts';
 
@@ -292,5 +292,43 @@ describe('session repository', () => {
       { repo: null, by: 'Sam Lee' },
     ]);
     expect(repoOf(result.events)).toBeUndefined();
+  });
+});
+
+describe('spokenLine', () => {
+  it('is what people said or typed and what the agent said aloud, here and nowhere else', () => {
+    const heard = {
+      type: 'utterance',
+      t: 5,
+      speakerId: 'u1',
+      speaker: 'Tony',
+      text: 'Hi',
+      voicedMs: 900,
+    } as const;
+    expect(spokenLine('main', heard, 'Coral')).toEqual({
+      sessionId: 'main',
+      t: 5,
+      speaker: 'Tony',
+      text: 'Hi',
+      agent: false,
+      speakerId: 'u1',
+    });
+    expect(spokenLine('main', { ...heard, typed: true, voicedMs: 0 }, 'Coral')?.typed).toBe(true);
+    expect(spokenLine('s1', { ...heard, copiedFrom: 'main' }, 'Coral')).toBeUndefined();
+    expect(spokenLine('s1', { ...heard, movedFrom: 'main' }, 'Coral')).toBeUndefined();
+    expect(spokenLine('main', { type: 'said', t: 6, text: 'Hello.' }, 'Coral')).toEqual({
+      sessionId: 'main',
+      t: 6,
+      speaker: 'Coral',
+      text: 'Hello.',
+      agent: true,
+    });
+    expect(
+      spokenLine(
+        'main',
+        { type: 'session_started', t: 1, host: 'web', roomId: 'Main room' },
+        'Coral',
+      ),
+    ).toBeUndefined();
   });
 });
