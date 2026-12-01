@@ -66,12 +66,17 @@ There is one **main room**. It is opened when the runtime starts, never ends, an
 the console lands. Everything else is a **session**: one piece of work, with its own
 transcript, voice call, workers and summary.
 
-- **Work asked for in the main room gets a session.** The same pull request, issue or branch
-  in the same repository means the session that already has it; otherwise the classifier
-  compares the request with each open session and picks one only when it is sure
-  (probability at least 0.75), and a new session is opened when it is not. The main room
-  gets a card that follows the session. Nobody is moved, and the worker's lines stay out of
-  the main room.
+- **Longer work asked for in the main room gets a session; a quick lookup does not.** The
+  same pull request, issue or branch in the same repository means the session that already
+  has it. Otherwise the classifier asks whether the request is long work that would take
+  over the room (changes to code, research with many steps). Below
+  `AGENT_OWN_SESSION_THRESHOLD` (0.5) it is a quick lookup (what is open, a version, a
+  status, one fact): the worker does it in the main room and the result is said there. At or
+  above it, the classifier compares the request with each open session and picks one only
+  when it is sure (probability at least 0.75), and a new session is opened when it is not.
+  The main room gets a card that follows the session. Nobody is moved, and the worker's lines
+  stay out of the main room. Each choice is logged as `route`, with the probabilities it
+  rested on.
 - **A session the agent opens is named by a model.** The page writer's model writes a title of
   a few words from the request. Opening waits for it up to `AGENT_TITLE_WAIT_MS` (3000); a
   title that takes longer replaces the first one, which is the request itself cut short. A

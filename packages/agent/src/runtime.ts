@@ -52,6 +52,11 @@ export const agentConfig = Config.all({
   engagedWindowMs: Config.Int('AGENT_ENGAGED_WINDOW_MS').pipe(Config.withDefault(45_000)),
   /** Start a worker turn when P(needs work beyond conversation) is at least this. */
   researchThreshold: Config.Number('AGENT_RESEARCH_THRESHOLD').pipe(Config.withDefault(0.8)),
+  /**
+   * Work asked for in the main room gets a session of its own when P(it is long work: changes or
+   * research with many steps) is at least this. Quick lookups below it are done in the main room.
+   */
+  ownSessionThreshold: Config.Number('AGENT_OWN_SESSION_THRESHOLD').pipe(Config.withDefault(0.5)),
   /** If the speaker seems to have trailed off, hold the first word this long. */
   incompleteWaitMs: Config.Int('AGENT_INCOMPLETE_WAIT_MS').pipe(Config.withDefault(1_000)),
   /** How many recent lines are sent to the classifier. */
@@ -1269,18 +1274,19 @@ export const AgentRuntime = Layer.effectDiscard(
     const sessionsLine = Effect.gen(function* () {
       const open = openSessions().slice(0, 12);
       if (open.length === 0) {
-        return ' This is the main room. No work sessions are open. Work asked for here is done in a session opened for it.';
+        return ' This is the main room. No work sessions are open. Quick lookups asked for here are done here; longer work (changes, research with many steps) is done in a session opened for it.';
       }
       const lines: string[] = [];
       for (const [id, k] of open) lines.push(`- (${id}) ${yield* describe(id, k)}`);
-      return ` This is the main room. Work is done in sessions, not here; these are open:\n${lines.join('\n')}\nEach has /conversations/<id>.jsonl and /notes/<id>.summary.md. Results are shown in the session and on its card here: say one aloud here only when someone asks about that work.`;
+      return ` This is the main room. Quick lookups are done here; longer work is done in sessions. These are open:\n${lines.join('\n')}\nEach has /conversations/<id>.jsonl and /notes/<id>.summary.md. Results are shown in the session and on its card here: say one aloud here only when someone asks about that work.`;
     });
 
     /**
      * The session a request made in the main room belongs to: an open one it continues, or a
-     * new one. The same pull request, issue or branch in the same repository is the same work;
-     * otherwise the classifier compares the request with each open session and picks one only
-     * when it is sure. Undefined when no host can open sessions: the work is then done here.
+     * new one. The same pull request, issue or branch in the same repository is the same work.
+     * Otherwise a quick lookup has no session: it is done in the main room. For longer work the
+     * classifier compares the request with each open session and picks one only when it is
+     * sure. Undefined when the work is done here: a lookup, or no host can open sessions.
      */
     /** The title writer, made the first time a session needs a title. */
     let titler: PageWriter | undefined;
@@ -1344,14 +1350,21 @@ export const AgentRuntime = Layer.effectDiscard(
         for (const [id, k] of candidates) {
           const sameRepo = !repo || !k.repo || k.repo.toLowerCase() === repo.toLowerCase();
           if (sameRepo && [...refs].some((ref) => k.refs.has(ref))) {
+            yield* Effect.logInfo('route', { to: id, why: 'same reference' });
             return { id, title: k.title, fresh: false };
           }
+        }
+        const own = yield* classifier.ownSession({ transcript });
+        if (own < cfg.ownSessionThreshold) {
+          yield* Effect.logInfo('route', { to: MAIN_SESSION_ID, why: 'quick lookup', own });
+          return undefined;
         }
         let best: { id: string; title: string; p: number } | undefined;
         for (const [id, k] of candidates) {
           const p = yield* classifier.about({ work: yield* describe(id, k), transcript });
           if (!best || p > best.p) best = { id, title: k.title, p };
         }
+        yield* Effect.logInfo('route', { own, best: best?.id, about: best?.p });
         if (best && best.p >= SAME_WORK) return { id: best.id, title: best.title, fresh: false };
         // A title written by a model, waited for briefly: the session's card and what the
         // speaker says then use it. One that takes longer replaces the first title when it comes.
@@ -1477,8 +1490,8 @@ export const AgentRuntime = Layer.effectDiscard(
         yield* Effect.logInfo('turn', { sessionId, decision, ...verdict });
         // Only work on what the agent is sure it was asked.
         const researching = decision === 'reply' && verdict.needsResearch >= cfg.researchThreshold;
-        // Work asked for in the main room is done in a session of its own: one it continues,
-        // or a new one.
+        // Longer work asked for in the main room is done in a session of its own: one it
+        // continues, or a new one. A quick lookup is done here.
         const elsewhere =
           sessionId === MAIN_SESSION_ID && researching
             ? yield* sessionFor(said, transcript)

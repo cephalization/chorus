@@ -1050,7 +1050,7 @@ describe('AgentRuntime', () => {
     expect(Math.max(...started.map((s) => s.at))).toBeLessThan(Math.min(...done));
   });
 
-  it('does work asked for in the main room in a session of its own, and reuses that session', async () => {
+  it('does longer work asked for in the main room in a session of its own, reuses it, and does quick lookups in the main room', async () => {
     const worked: string[] = [];
     const spoken: string[] = [];
     const model = Layer.effect(
@@ -1091,7 +1091,9 @@ describe('AgentRuntime', () => {
           }),
         overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
         about: () => Effect.succeed(0),
-        ownSession: () => Effect.succeed(1),
+        // Questions are quick lookups; everything else is longer work.
+        ownSession: ({ transcript }) =>
+          Effect.succeed(/^Coral, what/.test(transcript.at(-1)!.text) ? 0.1 : 0.9),
       }),
     );
     let made = 0;
@@ -1132,6 +1134,12 @@ describe('AgentRuntime', () => {
         yield* Effect.sleep('300 millis');
         yield* inbox.append('main', say('Sam', 'Coral, look at issue 77 as well'));
         yield* Effect.sleep('300 millis');
+        // A quick lookup is done in the main room, and no session is opened for it.
+        yield* inbox.append('main', say('Sam', 'Coral, what issues are open in phoenix?'));
+        yield* Effect.sleep('300 millis');
+        // A lookup about the work of a session is done in that session.
+        yield* inbox.append('main', say('Sam', 'Coral, what does CI say on PR 14690?'));
+        yield* Effect.sleep('300 millis');
         return [
           yield* inbox.read('main'),
           yield* inbox.read('made-1'),
@@ -1143,17 +1151,22 @@ describe('AgentRuntime', () => {
         ),
       ),
     );
-    expect(worked).toEqual(['made-1', 'made-1', 'made-2']);
+    expect(worked).toEqual(['made-1', 'made-1', 'made-2', 'main', 'made-1']);
     // The main room gets a card for each session opened, and none of the work's own lines.
     expect(main!.flatMap((e) => (e.type === 'session_opened' ? [e.title] : []))).toEqual([
       'Review pull request 14690 in phoenix',
       'Look at issue 77 as well',
     ]);
-    expect(main!.some((e) => e.type === 'work' || e.type === 'shown')).toBe(false);
+    // The lookup's row is the only work in the main room.
+    expect(
+      main!.flatMap((e) => (e.type === 'work' && e.state === 'started' ? [e.ask] : [])),
+    ).toEqual(['Coral, what issues are open in phoenix?']);
+    expect(main!.some((e) => e.type === 'shown')).toBe(false);
     // The session has a copy of what was asked, and the work's row from start to finish.
     expect(first!.filter((e) => e.type === 'utterance')).toMatchObject([
       { text: 'Coral, please review pull request 14690 in phoenix', copiedFrom: 'main' },
       { text: 'Coral, rebase PR 14690 onto main', copiedFrom: 'main' },
+      { text: 'Coral, what does CI say on PR 14690?', copiedFrom: 'main' },
     ]);
     expect(first!.flatMap((e) => (e.type === 'work' ? [e.state] : []))).toEqual(
       expect.arrayContaining(['started', 'finished']),
