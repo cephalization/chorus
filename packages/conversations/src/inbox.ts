@@ -178,6 +178,25 @@ export type ConversationEvent =
     }
   | {
       /**
+       * Where work asked for in the main room went, and why. `to` is the session it was given
+       * to, or the main room for a lookup done there. `reference`: the line named a pull
+       * request, issue or branch of that session. `same work`: the classifier judged it to
+       * continue that session (`about`). `lookup`: no session matched and it is not long work
+       * (`own`, the probability that it is). `new`: long work that no open session continues.
+       * `promoted`: a lookup that ran more commands than a quick lookup does, and was given
+       * a session while it ran.
+       */
+      readonly type: 'routed';
+      readonly t: number;
+      /** The start of the line that asked. */
+      readonly ask: string;
+      readonly to: string;
+      readonly why: 'reference' | 'same work' | 'lookup' | 'new' | 'promoted';
+      readonly own?: number | undefined;
+      readonly about?: number | undefined;
+    }
+  | {
+      /**
        * The git checkout this session's worker is using: the directory and branch its last
        * command ended in. The latest one counts. `dir` is as the sandbox sees it.
        */

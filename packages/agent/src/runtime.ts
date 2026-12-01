@@ -59,6 +59,16 @@ export const agentConfig = Config.all({
   engagedWindowMs: Config.Int('AGENT_ENGAGED_WINDOW_MS').pipe(Config.withDefault(45_000)),
   /** Start a worker turn when P(needs work beyond conversation) is at least this. */
   researchThreshold: Config.Number('AGENT_RESEARCH_THRESHOLD').pipe(Config.withDefault(0.8)),
+  /**
+   * Work asked for in the main room gets a session of its own when P(it is long work: changes or
+   * research with many steps) is at least this. Quick lookups below it are done in the main room.
+   */
+  ownSessionThreshold: Config.Number('AGENT_OWN_SESSION_THRESHOLD').pipe(Config.withDefault(0.5)),
+  /**
+   * A lookup done in the main room that has run more than this many commands is not a quick
+   * lookup after all: it is given a session of its own and continues there.
+   */
+  lookupMaxCommands: Config.Int('AGENT_LOOKUP_MAX_COMMANDS').pipe(Config.withDefault(8)),
   /** If the speaker seems to have trailed off, hold the first word this long. */
   incompleteWaitMs: Config.Int('AGENT_INCOMPLETE_WAIT_MS').pipe(Config.withDefault(1_000)),
   /** How many recent lines are sent to the classifier. */
@@ -419,6 +429,7 @@ export const AgentRuntime = Layer.effectDiscard(
         maxHistory: cfg.maxHistory,
         show: (sessionId, paths, caption, open) => show(sessionId, paths, caption, open),
         showSession: (sessionId, target) => showSession(sessionId, target),
+        ownSession: (about) => moveLookup(about),
         openView: (sessionId, what, target) => openView(sessionId, what, target),
         moveLines: (sessionId, to, since, until) => moveBySpeaker(sessionId, to, since, until),
         page: (request) => page(request),
@@ -604,6 +615,19 @@ export const AgentRuntime = Layer.effectDiscard(
     type Job = {
       /** Names this piece of work in the conversation's events. */
       readonly id: string;
+      /** The conversation the work is done and reported in. A promoted lookup's changes. */
+      sessionId: string;
+      /** What it is listed under in `jobs`. */
+      key: string;
+      /** The main room, for a lookup that was given a session of its own while it ran. */
+      movedFrom?: string;
+      /** Shell commands its worker has run for it. */
+      commands: number;
+      /** The line that asked for it, and who said it. */
+      asked?: Extract<ConversationEvent, { type: 'utterance' }>;
+      by?: string;
+      /** A session is being opened for it. */
+      promoting?: boolean;
       readonly slot: Slot;
       readonly since: number;
       readonly request: string;
@@ -618,7 +642,34 @@ export const AgentRuntime = Layer.effectDiscard(
       progressSpokenAt?: number;
     };
     const slots: Slot[] = [];
+    /**
+     * Work under way, by conversation. A session has one job at a time, which later requests
+     * in it join. The main room is different: each lookup asked for there is a job of its
+     * own (keyed by the line that asked), with its own row, worker turn and asker.
+     */
     const jobs = new Map<string, Job>();
+    const jobKey = (sessionId: string, key: string) =>
+      sessionId === MAIN_SESSION_ID ? `${MAIN_SESSION_ID}:${key}` : sessionId;
+    const jobsIn = (sessionId: string) =>
+      [...jobs.values()].filter((job) => job.sessionId === sessionId);
+    /**
+     * The job a worker's tool call is about. In the main room that is the oldest job this
+     * worker has there: a worker runs one turn at a time, in the order they were started.
+     */
+    const jobOf = (sessionId: string, worker?: string) => {
+      const all = jobsIn(sessionId);
+      if (!worker) return all[0];
+      // A worker may still name the main room for a lookup that was moved out of it while
+      // it ran: that job is older than any other the worker has waiting there.
+      const mine = [...jobs.values()]
+        .filter(
+          (job) =>
+            job.slot.agent.name === worker &&
+            (job.sessionId === sessionId || job.movedFrom === sessionId),
+        )
+        .sort((a, b) => a.since - b.since);
+      return mine[0] ?? all[0];
+    };
     // A worker made later needs what this layer was built with.
     const services = yield* Effect.context<AgentModels | WebFetch | WorkerSandbox>();
     const workerSandbox = yield* WorkerSandbox;
@@ -632,9 +683,11 @@ export const AgentRuntime = Layer.effectDiscard(
         .append(sessionId, { type: 'work', t: Date.now(), ...event })
         .pipe(Effect.orElseSucceed(() => undefined));
 
-    const handoff = (sessionId: string, summary: string, notePath: string) =>
+    const handoff = (named: string, summary: string, notePath: string, worker?: string) =>
       Effect.suspend(() => {
-        const job = jobs.get(sessionId);
+        const job = jobOf(named, worker);
+        // The conversation the job is in now, whichever one the worker named.
+        const sessionId = job?.sessionId ?? named;
         if (job) job.finished = true;
         return (
           job
@@ -702,9 +755,10 @@ export const AgentRuntime = Layer.effectDiscard(
       });
 
     /** A worker's report on long work: kept for the speaker, and said if people are there. */
-    const progress = (sessionId: string, text: string) =>
+    const progress = (named: string, text: string, worker?: string) =>
       Effect.suspend(() => {
-        const job = jobs.get(sessionId);
+        const job = jobOf(named, worker);
+        const sessionId = job?.sessionId ?? named;
         const now = Date.now();
         if (job) job.progress = { t: now, text };
         const shown = job
@@ -861,6 +915,8 @@ export const AgentRuntime = Layer.effectDiscard(
      */
     const checkout = (sessionId: string, at: Checkout) =>
       Effect.gen(function* () {
+        // A lookup in the main room may read any repository; none of them is the room's work.
+        if (sessionId === MAIN_SESSION_ID) return;
         const key = `${at.dir}\n${at.branch ?? ''}`;
         if (recorded.get(sessionId) === key) return;
         const events = yield* inbox.read(sessionId).pipe(Effect.orElseSucceed(() => []));
@@ -874,25 +930,38 @@ export const AgentRuntime = Layer.effectDiscard(
       });
     const realHome = realpath(resolve(cfg.home)).catch(() => resolve(cfg.home));
 
-    const makeWorker = (index: number, within: Scope.Scope) =>
-      makeWorkerAgent({
-        name: index === 0 ? 'worker' : `worker-${index + 1}`,
+    const makeWorker = (index: number, within: Scope.Scope) => {
+      const name = index === 0 ? 'worker' : `worker-${index + 1}`;
+      return makeWorkerAgent({
+        name,
         role: 'worker',
         system: (webSearch) => workerPrompt(cfg.name, webSearch),
         maxSteps: cfg.workerMaxSteps,
         maxHistory: cfg.maxHistory,
         home: resolve(cfg.home),
-        handoff,
-        progress,
+        // The worker's name says which job a call is about when a conversation has several.
+        handoff: (sessionId, summary, notePath) => handoff(sessionId, summary, notePath, name),
+        progress: (sessionId, text) => progress(sessionId, text, name),
+        // Counted for lookups in the main room: one that runs many is moved to a session.
+        command: (sessionId) =>
+          Effect.suspend(() => {
+            const job = jobOf(sessionId, name);
+            if (!job || job.sessionId !== MAIN_SESSION_ID) return Effect.void;
+            return ++job.commands > cfg.lookupMaxCommands
+              ? Effect.asVoid(promote(job))
+              : Effect.void;
+          }),
         show,
         preview,
         checkout,
         page: (request) => page(request),
         // A secret is given for the conversation the worker is working for, on behalf of
         // whoever asked for that work; each use is written into that conversation.
-        secrets: (names, sessionId) =>
+        secrets: (names, named) =>
           Effect.suspend(() => {
-            const askerId = sessionId ? jobs.get(sessionId)?.askerId : undefined;
+            const job = named ? jobOf(named, name) : undefined;
+            const sessionId = job?.sessionId ?? named;
+            const askerId = job?.askerId;
             const taken = secrets.take(names, { sessionId, askerId });
             if (taken.refused.length || !sessionId) return Effect.succeed(taken);
             return inbox
@@ -900,7 +969,7 @@ export const AgentRuntime = Layer.effectDiscard(
                 type: 'secret_used',
                 t: Date.now(),
                 names: Object.keys(taken.env),
-                agent: index === 0 ? 'worker' : `worker-${index + 1}`,
+                agent: name,
               })
               .pipe(
                 Effect.orElseSucceed(() => undefined),
@@ -908,6 +977,7 @@ export const AgentRuntime = Layer.effectDiscard(
               );
           }),
       }).pipe(Scope.provide(within), Effect.provide(services));
+    };
     /** May another worker be started? */
     const room = () => cfg.workerCount <= 0 || slots.length < cfg.workerCount;
     /** Start one more worker, under the lowest name not in use. Call with the permit held. */
@@ -1051,6 +1121,7 @@ export const AgentRuntime = Layer.effectDiscard(
     const pick = (sessionId: string) =>
       picking.withPermit(
         Effect.gen(function* () {
+          // jobs.get finds nothing for the main room: its lookups do not wait for each other.
           const mine = jobs.get(sessionId)?.slot ?? slots.find((s) => s.last === sessionId);
           // Its own worker while that one is at work on it or free; otherwise any free one,
           // then a new one. Only at the limit does a conversation wait behind another.
@@ -1160,24 +1231,33 @@ export const AgentRuntime = Layer.effectDiscard(
       message: string,
       by?: { readonly id: string; readonly name: string },
       origin?: Job['origin'],
+      asked?: Job['asked'],
     ): Effect.Effect<void> =>
       Effect.gen(function* () {
         const slot = yield* pick(sessionId);
         const continuing = slot.last === sessionId;
         slot.last = sessionId;
-        const fresh = !jobs.has(sessionId);
-        const job: Job = jobs.get(sessionId) ?? {
+        const at = jobKey(sessionId, key);
+        const fresh = !jobs.has(at);
+        const job: Job = jobs.get(at) ?? {
           id: Date.now().toString(36),
+          sessionId,
+          key: at,
           slot,
           since: Date.now(),
           request,
           finished: false,
           turns: 0,
+          commands: 0,
         };
         job.turns++;
         if (origin) job.origin = origin;
-        if (by) job.askerId = by.id;
-        jobs.set(sessionId, job);
+        if (by) {
+          job.askerId = by.id;
+          job.by = by.name;
+        }
+        if (asked) job.asked = asked;
+        jobs.set(at, job);
         if (fresh) {
           yield* workEvent(sessionId, {
             id: job.id,
@@ -1190,8 +1270,10 @@ export const AgentRuntime = Layer.effectDiscard(
         const done = (failed: boolean) =>
           Effect.suspend(() => {
             release(slot);
-            if (--job.turns > 0 || jobs.get(sessionId) !== job) return Effect.void;
-            jobs.delete(sessionId);
+            if (--job.turns > 0 || jobs.get(job.key) !== job) return Effect.void;
+            jobs.delete(job.key);
+            // Where the job is now: a lookup may have been given a session while it ran.
+            const sessionId = job.sessionId;
             if (job.finished && !failed) return Effect.void;
             // A turn that ended without a handoff still ends the row people are watching, and
             // the speaker is told: otherwise people wait for a result that is not coming.
@@ -1249,7 +1331,7 @@ export const AgentRuntime = Layer.effectDiscard(
 
     /** What a worker is doing for a conversation, as a sentence for the speaker's turn. */
     const workLine = (sessionId: string) => {
-      const job = jobs.get(sessionId);
+      const job = jobOf(sessionId);
       if (!job) return '';
       const minutes = (since: number) => {
         const m = Math.round((Date.now() - since) / 60_000);
@@ -1296,18 +1378,20 @@ export const AgentRuntime = Layer.effectDiscard(
     const sessionsLine = Effect.gen(function* () {
       const open = openSessions().slice(0, 12);
       if (open.length === 0) {
-        return ' This is the main room. No work sessions are open. Work asked for here is done in a session opened for it.';
+        return ' This is the main room. No work sessions are open. Quick lookups asked for here are done here; longer work (changes, research with many steps) is done in a session opened for it.';
       }
       const lines: string[] = [];
       for (const [id, k] of open) lines.push(`- (${id}) ${yield* describe(id, k)}`);
-      return ` This is the main room. Work is done in sessions, not here; these are open:\n${lines.join('\n')}\nEach has /conversations/<id>.jsonl and /notes/<id>.summary.md. Results are shown in the session and on its card here: say one aloud here only when someone asks about that work.`;
+      return ` This is the main room. Quick lookups are done here; longer work is done in sessions. These are open:\n${lines.join('\n')}\nEach has /conversations/<id>.jsonl and /notes/<id>.summary.md. Results are shown in the session and on its card here: say one aloud here only when someone asks about that work.`;
     });
 
     /**
-     * The session a request made in the main room belongs to: an open one it continues, or a
-     * new one. The same pull request, issue or branch in the same repository is the same work;
-     * otherwise the classifier compares the request with each open session and picks one only
-     * when it is sure. Undefined when no host can open sessions: the work is then done here.
+     * The session a request made in the main room belongs to (`sessionFor`, below). In order:
+     * the session whose pull request, issue or branch the line names; a session with work
+     * under way that the classifier is sure the request continues; none, for a quick lookup,
+     * which is done in the main room; a new session for anything else. Each choice is written
+     * into the main room as a `routed` event. Undefined when the work is done here: a lookup,
+     * or no host can open sessions.
      */
     /** The title writer, made the first time a session needs a title. */
     let titler: PageWriter | undefined;
@@ -1361,32 +1445,42 @@ export const AgentRuntime = Layer.effectDiscard(
           .pipe(Effect.orElseSucceed(() => undefined));
       });
 
-    const sessionFor = (
-      said: Extract<ConversationEvent, { type: 'utterance' }>,
+    /** Written into the main room, so that where work went and why can be read back. */
+    const recordRoute = (
+      ask: string,
+      to: string,
+      why: Extract<ConversationEvent, { type: 'routed' }>['why'],
+      scores: { readonly own?: number; readonly about?: number } = {},
+    ) =>
+      inbox
+        .append(MAIN_SESSION_ID, {
+          type: 'routed',
+          t: Date.now(),
+          ask: ask.slice(0, 200),
+          to,
+          why,
+          ...scores,
+        })
+        .pipe(
+          Effect.orElseSucceed(() => undefined),
+          Effect.andThen(Effect.logInfo('route', { to, why, ...scores })),
+        );
+
+    /** Open a session for a request: titled by a model, known here, and about `repo`. */
+    const openSession = (
+      request: string,
       transcript: ReadonlyArray<TranscriptLine>,
+      repo: string | undefined,
+      refs: Set<string>,
     ) =>
       Effect.gen(function* () {
-        const { repo, refs } = refsOf(said.text);
-        const candidates = openSessions().slice(0, 8);
-        for (const [id, k] of candidates) {
-          const sameRepo = !repo || !k.repo || k.repo.toLowerCase() === repo.toLowerCase();
-          if (sameRepo && [...refs].some((ref) => k.refs.has(ref))) {
-            return { id, title: k.title, fresh: false };
-          }
-        }
-        let best: { id: string; title: string; p: number } | undefined;
-        for (const [id, k] of candidates) {
-          const p = yield* classifier.about({ work: yield* describe(id, k), transcript });
-          if (!best || p > best.p) best = { id, title: k.title, p };
-        }
-        if (best && best.p >= SAME_WORK) return { id: best.id, title: best.title, fresh: false };
         // A title written by a model, waited for briefly: the session's card and what the
         // speaker says then use it. One that takes longer replaces the first title when it comes.
-        const writing = yield* Effect.forkIn(writeTitle(said.text, transcript), scope);
+        const writing = yield* Effect.forkIn(writeTitle(request, transcript), scope);
         const written = yield* Fiber.join(writing).pipe(
           Effect.timeoutOption(`${cfg.titleWaitMs} millis`),
         );
-        const title = Option.getOrUndefined(written) ?? titleFor(cfg.name, said.text);
+        const title = Option.getOrUndefined(written) ?? titleFor(cfg.name, request);
         const ref = yield* maker.create({ title });
         if (!ref) return undefined;
         const id = ref.sessionId;
@@ -1418,7 +1512,173 @@ export const AgentRuntime = Layer.effectDiscard(
             .append(id, { type: 'repo', t: Date.now(), repo, by: cfg.name })
             .pipe(Effect.orElseSucceed(() => undefined));
         }
-        return { id, title, fresh: true };
+        return { id, title };
+      });
+
+    const sessionFor = (
+      said: Extract<ConversationEvent, { type: 'utterance' }>,
+      transcript: ReadonlyArray<TranscriptLine>,
+    ) =>
+      Effect.gen(function* () {
+        const { repo, refs } = refsOf(said.text);
+        const candidates = openSessions().slice(0, 8);
+        const routed = (
+          to: string,
+          why: Extract<ConversationEvent, { type: 'routed' }>['why'],
+          scores: { readonly own?: number; readonly about?: number } = {},
+        ) => recordRoute(said.text, to, why, scores);
+        for (const [id, k] of candidates) {
+          const sameRepo = !repo || !k.repo || k.repo.toLowerCase() === repo.toLowerCase();
+          if (sameRepo && [...refs].some((ref) => k.refs.has(ref))) {
+            yield* routed(id, 'reference');
+            return { id, title: k.title, fresh: false };
+          }
+        }
+        // A session whose work has ended is continued only by naming what it was about: being
+        // similar to finished work is not being part of it.
+        const unfinished = candidates.filter(
+          ([, k]) => k.work?.state !== 'finished' && k.work?.state !== 'failed',
+        );
+        // Both questions are asked at once: which session this continues, and whether it is
+        // long work. A session it continues comes first, whatever the size of the request.
+        const [own, scored] = yield* Effect.all(
+          [
+            classifier.ownSession({ transcript }),
+            Effect.forEach(
+              unfinished,
+              ([id, k]) =>
+                describe(id, k).pipe(
+                  Effect.flatMap((work) => classifier.about({ work, transcript })),
+                  Effect.map((p) => ({ id, title: k.title, p })),
+                ),
+              { concurrency: 4 },
+            ),
+          ],
+          { concurrency: 2 },
+        );
+        const best = scored.reduce<(typeof scored)[number] | undefined>(
+          (most, one) => (!most || one.p > most.p ? one : most),
+          undefined,
+        );
+        const scores = { own, ...(best ? { about: best.p } : {}) };
+        if (best && best.p >= SAME_WORK) {
+          yield* routed(best.id, 'same work', scores);
+          return { id: best.id, title: best.title, fresh: false };
+        }
+        if (own < cfg.ownSessionThreshold) {
+          yield* routed(MAIN_SESSION_ID, 'lookup', scores);
+          return undefined;
+        }
+        const opened = yield* openSession(said.text, transcript, repo, refs);
+        if (!opened) return undefined;
+        yield* routed(opened.id, 'new', scores);
+        return { ...opened, fresh: true };
+      });
+
+    /**
+     * A lookup in the main room has run more commands than a quick lookup does: it is given a
+     * session of its own and continues there, with its row, its worker and its asker. The
+     * main room keeps a card for the session, and the person who asked is told there when it
+     * finishes, as for work that had a session from the start.
+     */
+    const promote = (job: Job, asked = false): Effect.Effect<{ title: string } | undefined> =>
+      Effect.gen(function* () {
+        if (job.sessionId !== MAIN_SESSION_ID || job.finished || job.promoting) return undefined;
+        job.promoting = true;
+        const { repo, refs } = refsOf(job.request);
+        const opened = yield* openSession(job.request, [], repo, refs);
+        // It finished while the session was being opened: there is nothing left to move.
+        if (!opened || job.finished || jobs.get(job.key) !== job) return undefined;
+        const { id, title } = opened;
+        jobs.delete(job.key);
+        job.key = id;
+        job.sessionId = id;
+        job.movedFrom = MAIN_SESSION_ID;
+        job.origin = {
+          sessionId: MAIN_SESSION_ID,
+          askerId: job.askerId ?? '',
+          asker: job.by ?? 'Someone',
+        };
+        jobs.set(id, job);
+        job.slot.last = id;
+        if (job.asked) {
+          yield* inbox
+            .append(id, { ...job.asked, copiedFrom: MAIN_SESSION_ID })
+            .pipe(Effect.orElseSucceed(() => undefined));
+        }
+        yield* workEvent(id, {
+          id: job.id,
+          state: 'started',
+          ask: job.request,
+          by: job.by,
+          worker: job.slot.agent.name,
+        });
+        if (job.progress) {
+          yield* workEvent(id, { id: job.id, state: 'progress', text: job.progress.text });
+        }
+        // The row in the main room ends, and the session's card takes its place.
+        yield* workEvent(MAIN_SESSION_ID, {
+          id: job.id,
+          state: 'finished',
+          text: asked
+            ? `Moved, as asked, to a session of its own, "${title}", where it continues.`
+            : `This took more than a quick lookup, so it continues in a session of its own, "${title}".`,
+        });
+        yield* inbox
+          .append(MAIN_SESSION_ID, {
+            type: 'session_opened',
+            t: Date.now(),
+            sessionId: id,
+            title,
+          })
+          .pipe(Effect.orElseSucceed(() => undefined));
+        yield* recordRoute(job.request, id, 'promoted');
+        job.slot.agent.tell(
+          `${asked ? 'The people in the main room asked for this to be done in a session of its own' : `This has taken more than ${cfg.lookupMaxCommands} commands`}, so it is no longer a lookup in the main room. It now has a session of its own: conversation ${id} (/conversations/${id}.jsonl). Carry on with the same task, and from now on use ${id}, not ${MAIN_SESSION_ID}, as the conversation for progress, handoff, show and preview.`,
+          false,
+        );
+        // Asked for by a person: the speaker that moved it says so itself.
+        if (!asked) {
+          yield* FiberMap.run(
+            work,
+            `promoted:${id}`,
+          )(
+            speak(
+              MAIN_SESSION_ID,
+              [
+                `The lookup ${JSON.stringify(job.request)} is taking longer than a quick lookup, so it now has a session of its own, "${title}" (${id}), where the worker carries on.`,
+                'Say so in one short sentence if the people here are waiting for it; say nothing if they are in the middle of talking about something else.',
+              ].join('\n'),
+              { recap: recap(MAIN_SESSION_ID), news: true },
+            ),
+          );
+        }
+        return { title };
+      });
+
+    /**
+     * A person asked the speaker for a lookup running in the main room to be done in a
+     * session of its own. `about` picks one by the words of its request when several run;
+     * otherwise the latest is moved.
+     */
+    const moveLookup = (about: string | undefined) =>
+      Effect.gen(function* () {
+        const running = jobsIn(MAIN_SESSION_ID).filter((job) => !job.finished && !job.promoting);
+        if (running.length === 0) {
+          return 'No lookup is running in the main room now, so there is nothing to move. Work that finished stays where it was done; say so.';
+        }
+        const words = (about ?? '').toLowerCase().match(/[a-z0-9]{3,}/g) ?? [];
+        const shared = (job: Job) =>
+          words.filter((w) => job.request.toLowerCase().includes(w)).length;
+        const job = running.reduce((best, one) =>
+          shared(one) > shared(best) || (shared(one) === shared(best) && one.since > best.since)
+            ? one
+            : best,
+        );
+        const moved = yield* promote(job, true);
+        return moved
+          ? `Moved: ${JSON.stringify(job.request)} now continues in the session "${moved.title}", and a card for it is in the main room. Say so in one short sentence.`
+          : 'It could not be moved: it finished first, or a session could not be opened. Say so.';
       });
 
     const onUtterance = (
@@ -1504,8 +1764,8 @@ export const AgentRuntime = Layer.effectDiscard(
         yield* Effect.logInfo('turn', { sessionId, decision, ...verdict });
         // Only work on what the agent is sure it was asked.
         const researching = decision === 'reply' && verdict.needsResearch >= cfg.researchThreshold;
-        // Work asked for in the main room is done in a session of its own: one it continues,
-        // or a new one.
+        // Longer work asked for in the main room is done in a session of its own: one it
+        // continues, or a new one. A quick lookup is done here.
         const elsewhere =
           sessionId === MAIN_SESSION_ID && researching
             ? yield* sessionFor(said, transcript)
@@ -1513,7 +1773,17 @@ export const AgentRuntime = Layer.effectDiscard(
         const workIn = elsewhere?.id ?? sessionId;
         // A worker already at work in this conversation reads every line said in it, at its
         // next tool call: a correction or a hint reaches the task while it can still use it.
-        const busy = jobs.get(workIn);
+        // The main room has no one job to join: each lookup asked for there is its own.
+        const busy = workIn === MAIN_SESSION_ID ? undefined : jobs.get(workIn);
+        if (workIn === MAIN_SESSION_ID && !researching && !offTopic) {
+          // What is said in the room while lookups run reaches them: it may be a correction.
+          for (const job of jobsIn(MAIN_SESSION_ID)) {
+            job.slot.agent.tell(
+              `${who(said)} ${said.typed ? 'typed' : 'said'}: ${JSON.stringify(said.text)}${attached(said)}`,
+              false,
+            );
+          }
+        }
         // Talk about other work is not given to this session's worker.
         if (busy && !(offTopic && !researching)) {
           busy.slot.agent.tell(
@@ -1553,7 +1823,8 @@ export const AgentRuntime = Layer.effectDiscard(
             : events;
           yield* startWork(
             workIn,
-            String(said.t),
+            // Two people can ask in the same millisecond; each is still a request of its own.
+            `${said.t}:${said.speakerId}`,
             said.text,
             `Conversation ${workIn} (/conversations/${workIn}.jsonl) needs work.${
               elsewhere
@@ -1562,6 +1833,7 @@ export const AgentRuntime = Layer.effectDiscard(
             }${repoLine(there)}${disk} ${who(said)} said: ${JSON.stringify(said.text)}${attached(said)}`,
             { id: said.speakerId, name: said.speaker },
             elsewhere ? { sessionId, askerId: said.speakerId, asker: said.speaker } : undefined,
+            said,
           );
         }
         const waitMs = verdict.complete >= 0.5 ? 0 : cfg.incompleteWaitMs;
@@ -2067,7 +2339,7 @@ export const AgentRuntime = Layer.effectDiscard(
         read: (sessionId) => Effect.runPromise(inbox.read(sessionId)),
         append: (sessionId, event) => Effect.runPromise(inbox.append(sessionId, event)),
         scrub: secrets.scrub,
-        tell: (sessionId, line) => jobs.get(sessionId)?.slot.agent.tell(line, false),
+        tell: (sessionId, line) => jobOf(sessionId)?.slot.agent.tell(line, false),
       });
       // PUT { sessionId, archived }: anyone signed in archives a session or opens it again.
       // Nothing is deleted by it, and a new message in the session undoes it.

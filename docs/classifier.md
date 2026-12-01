@@ -30,6 +30,14 @@ is alone with the agent comes from the host and is recorded on each utterance; i
 asked of the model. A newer line that is not ignored replaces a reply still pending for that
 conversation.
 
+Work asked for in the main room is asked two more questions at once: `about`, for each open
+session whose work has not ended (does the request continue it?), and `ownSession` (is it
+long work, such as changes to code or research with many steps, rather than a quick lookup?).
+A session matched at 0.75 or above gets the request. Otherwise, at
+`AGENT_OWN_SESSION_THRESHOLD` (0.5) or above it gets a new session; below, it is done in the
+main room. A line that names the pull request, issue or branch of an open session goes to
+that session without either question. See [the main room and sessions](agents.md#the-main-room-and-sessions).
+
 ## Interrupting
 
 Three things stop the agent, and all three end in the same place (`interrupt` in

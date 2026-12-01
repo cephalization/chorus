@@ -168,6 +168,20 @@ describe('Classifier', () => {
     expect([decideOverlap(short), decideOverlap(long)]).toEqual(['continue', 'stop']);
   });
 
+  it('heuristics: a change or a long investigation wants a session, a lookup does not', async () => {
+    const own = (text: string) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const classifier = yield* Classifier;
+          return yield* classifier.ownSession({ transcript: [{ speaker: 'Sam', text }] });
+        }).pipe(Effect.provide(Classifier.heuristic)),
+      );
+    expect(await own('Coral, start implementing that')).toBe(1);
+    expect(await own('Coral, fix the flaky login test')).toBe(1);
+    expect(await own('Coral, what open issues are there in the chorus repo')).toBe(0);
+    expect(await own('Coral, what is the address of the staging server')).toBe(0);
+  });
+
   it('uses the decision model, and falls back to heuristics when it fails', async () => {
     let fail = false;
     const model = Layer.effect(
@@ -584,6 +598,7 @@ describe('AgentRuntime', () => {
         }),
       overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
       about: () => Effect.succeed(0),
+      ownSession: () => Effect.succeed(1),
     }),
   );
 
@@ -828,6 +843,7 @@ describe('AgentRuntime', () => {
           ),
         overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
         about: () => Effect.succeed(0),
+        ownSession: () => Effect.succeed(1),
       }),
     );
     const events = await Effect.runPromise(
@@ -1015,6 +1031,7 @@ describe('AgentRuntime', () => {
           }),
         overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
         about: () => Effect.succeed(0),
+        ownSession: () => Effect.succeed(1),
       }),
     );
     await Effect.runPromise(
@@ -1033,7 +1050,227 @@ describe('AgentRuntime', () => {
     expect(Math.max(...started.map((s) => s.at))).toBeLessThan(Math.min(...done));
   });
 
-  it('does work asked for in the main room in a session of its own, and reuses that session', async () => {
+  it('gives a main-room lookup that runs many commands a session of its own, and finishes it there', async () => {
+    const worker: string[] = [];
+    const spoken: string[] = [];
+    const model = Layer.effect(
+      LanguageModel.LanguageModel,
+      LanguageModel.make({
+        generateText: () => Effect.succeed([]),
+        streamText: ({ prompt }) => {
+          const last = JSON.stringify(prompt.content.at(-1));
+          if (!JSON.stringify(prompt.content[0]).includes('background worker for')) {
+            spoken.push(last);
+            return Stream.fromIterable([finish('stop')]);
+          }
+          worker.push(last);
+          // Three commands, one more than a lookup is allowed here, then a handoff that still
+          // names the main room.
+          return Stream.fromIterable(
+            worker.length <= 3
+              ? call(`w${worker.length}`, 'bash', { command: `echo step ${worker.length}` })
+              : worker.length === 4
+                ? call('h1', 'handoff', {
+                    sessionId: 'main',
+                    summary: 'Done.',
+                    notePath: '/notes/x.md',
+                  })
+                : [finish('stop')],
+          );
+        },
+      }),
+    );
+    const classifier = Layer.succeed(
+      Classifier,
+      Classifier.of({
+        turn: () =>
+          Effect.succeed({
+            complete: 1,
+            namesAgent: 1,
+            toAgent: 1,
+            toSomeoneElse: 0,
+            expectsResponse: 1,
+            answersAgent: 0,
+            onAgentTopic: 0,
+            needsResearch: 1,
+          }),
+        overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
+        about: () => Effect.succeed(0),
+        ownSession: () => Effect.succeed(0.1),
+      }),
+    );
+    let made = 0;
+    const sessions = Layer.effect(
+      SessionMaker,
+      Effect.gen(function* () {
+        const inbox = yield* Inbox;
+        return {
+          create: ({ title }: { readonly title: string }) =>
+            Effect.gen(function* () {
+              const sessionId = `made-${++made}`;
+              yield* inbox
+                .append(sessionId, {
+                  type: 'session_started',
+                  t: Date.now(),
+                  host: 'web',
+                  roomId: title,
+                })
+                .pipe(Effect.orDie);
+              return { sessionId, host: 'web', roomId: title };
+            }),
+          reopen: () => Effect.succeed(true),
+        };
+      }),
+    );
+    const [main, moved] = await Effect.runPromise(
+      Effect.gen(function* () {
+        const inbox = yield* Inbox;
+        yield* Effect.sleep('20 millis');
+        yield* inbox.append('main', say('Sam', 'Coral, what is slow in the build?'));
+        yield* Effect.sleep('900 millis');
+        return [yield* inbox.read('main'), yield* inbox.read('made-1')];
+      }).pipe(
+        Effect.provide(
+          stack(model, mkdtempSync(join(tmpdir(), 'chorus-')), [], 0, {
+            classifier,
+            sessions,
+            env: { AGENT_LOOKUP_MAX_COMMANDS: '2' },
+          }),
+        ),
+      ),
+    );
+    // It began as a lookup in the main room and was moved once it passed two commands.
+    expect(main!.flatMap((e) => (e.type === 'routed' ? [[e.to, e.why]] : []))).toEqual([
+      ['main', 'lookup'],
+      ['made-1', 'promoted'],
+    ]);
+    expect(main!.flatMap((e) => (e.type === 'session_opened' ? [e.sessionId] : []))).toEqual([
+      'made-1',
+    ]);
+    // Its row in the main room ends by saying where it went.
+    const row = main!.flatMap((e) => (e.type === 'work' ? [e] : []));
+    expect(row.map((e) => e.state)).toEqual(['started', 'finished']);
+    expect(row[1]!.text).toContain('a session of its own');
+    // The session has what was asked, and the same piece of work from there to its result,
+    // although the worker's handoff still named the main room.
+    expect(moved!.filter((e) => e.type === 'utterance')).toMatchObject([
+      { text: 'Coral, what is slow in the build?', copiedFrom: 'main' },
+    ]);
+    const there = moved!.flatMap((e) => (e.type === 'work' ? [e] : []));
+    expect(there.map((e) => e.state)).toEqual(['started', 'finished']);
+    expect(there.map((e) => e.id)).toEqual([row[0]!.id, row[0]!.id]);
+    expect(there[1]!.text).toBe('Done.');
+    // The worker is told where its work is now, and the asker hears the result where they asked.
+    expect(worker.some((p) => p.includes('conversation made-1'))).toBe(true);
+    expect(spoken.some((p) => p.includes('has finished in its session'))).toBe(true);
+  });
+
+  it('moves a lookup running in the main room into its own session when a person asks the speaker to', async () => {
+    const spoken: string[] = [];
+    let asked = false;
+    const model = Layer.effect(
+      LanguageModel.LanguageModel,
+      LanguageModel.make({
+        generateText: () => Effect.succeed([]),
+        streamText: ({ prompt }) => {
+          const last = JSON.stringify(prompt.content.at(-1));
+          if (JSON.stringify(prompt.content[0]).includes('background worker for')) {
+            // A lookup that is still running when the person asks for it to be moved.
+            return Stream.fromEffect(Effect.sleep('500 millis')).pipe(
+              Stream.flatMap(() =>
+                Stream.fromIterable(
+                  last.includes('needs work')
+                    ? call('h1', 'handoff', {
+                        sessionId: 'main',
+                        summary: 'Done.',
+                        notePath: '/notes/x.md',
+                      })
+                    : [finish('stop')],
+                ),
+              ),
+            );
+          }
+          spoken.push(last);
+          if (last.includes('do that in its own session') && !asked) {
+            asked = true;
+            return Stream.fromIterable(call('o1', 'own_session', {}));
+          }
+          return Stream.fromIterable([finish('stop')]);
+        },
+      }),
+    );
+    const classifier = Layer.succeed(
+      Classifier,
+      Classifier.of({
+        turn: ({ transcript }) =>
+          Effect.succeed({
+            complete: 1,
+            namesAgent: 1,
+            toAgent: 1,
+            toSomeoneElse: 0,
+            expectsResponse: 1,
+            answersAgent: 0,
+            onAgentTopic: 0,
+            // The request to move it is not itself work for a worker.
+            needsResearch: transcript.at(-1)!.text.includes('own session') ? 0 : 1,
+          }),
+        overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
+        about: () => Effect.succeed(0),
+        ownSession: () => Effect.succeed(0.1),
+      }),
+    );
+    let made = 0;
+    const sessions = Layer.effect(
+      SessionMaker,
+      Effect.gen(function* () {
+        const inbox = yield* Inbox;
+        return {
+          create: ({ title }: { readonly title: string }) =>
+            Effect.gen(function* () {
+              const sessionId = `made-${++made}`;
+              yield* inbox
+                .append(sessionId, {
+                  type: 'session_started',
+                  t: Date.now(),
+                  host: 'web',
+                  roomId: title,
+                })
+                .pipe(Effect.orDie);
+              return { sessionId, host: 'web', roomId: title };
+            }),
+          reopen: () => Effect.succeed(true),
+        };
+      }),
+    );
+    const [main, moved] = await Effect.runPromise(
+      Effect.gen(function* () {
+        const inbox = yield* Inbox;
+        yield* Effect.sleep('20 millis');
+        yield* inbox.append('main', say('Sam', 'Coral, what is slow in the build?'));
+        yield* Effect.sleep('150 millis');
+        yield* inbox.append('main', say('Sam', 'Coral, do that in its own session'));
+        yield* Effect.sleep('1200 millis');
+        return [yield* inbox.read('main'), yield* inbox.read('made-1')];
+      }).pipe(
+        Effect.provide(
+          stack(model, mkdtempSync(join(tmpdir(), 'chorus-')), [], 0, { classifier, sessions }),
+        ),
+      ),
+    );
+    expect(main!.flatMap((e) => (e.type === 'routed' ? [[e.to, e.why]] : []))).toEqual([
+      ['main', 'lookup'],
+      ['made-1', 'promoted'],
+    ]);
+    const row = main!.flatMap((e) => (e.type === 'work' ? [e] : []));
+    expect(row.at(-1)!.text).toContain('Moved, as asked');
+    // The speaker is told what was moved, and the work finishes in the session.
+    expect(spoken.some((p) => p.includes('now continues in the session'))).toBe(true);
+    expect(
+      moved!.flatMap((e) => (e.type === 'work' && e.state === 'finished' ? [e.text] : [])),
+    ).toEqual(['Done.']);
+  });
+
+  it('does longer work asked for in the main room in a session of its own, reuses it, and does quick lookups in the main room', async () => {
     const worked: string[] = [];
     const spoken: string[] = [];
     const model = Layer.effect(
@@ -1073,7 +1310,12 @@ describe('AgentRuntime', () => {
             needsResearch: 1,
           }),
         overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
-        about: () => Effect.succeed(0),
+        // One line reads like the work of sessions that have finished.
+        about: ({ transcript }) =>
+          Effect.succeed(transcript.at(-1)!.text.includes('follow-up') ? 0.95 : 0),
+        // Questions are quick lookups; everything else is longer work.
+        ownSession: ({ transcript }) =>
+          Effect.succeed(/^Coral, what/.test(transcript.at(-1)!.text) ? 0.1 : 0.9),
       }),
     );
     let made = 0;
@@ -1114,6 +1356,19 @@ describe('AgentRuntime', () => {
         yield* Effect.sleep('300 millis');
         yield* inbox.append('main', say('Sam', 'Coral, look at issue 77 as well'));
         yield* Effect.sleep('300 millis');
+        // A quick lookup is done in the main room, and no session is opened for it.
+        yield* inbox.append('main', say('Sam', 'Coral, what issues are open in phoenix?'));
+        yield* Effect.sleep('300 millis');
+        // A lookup about the work of a session is done in that session.
+        yield* inbox.append('main', say('Sam', 'Coral, what does CI say on PR 14690?'));
+        yield* Effect.sleep('300 millis');
+        // Two lookups asked at the same moment are two pieces of work.
+        yield* inbox.append('main', say('Sam', 'Coral, what version of node is pinned?'));
+        yield* inbox.append('main', say('Riley', 'Coral, what is the latest tag?'));
+        yield* Effect.sleep('400 millis');
+        // Being like finished work does not reuse its session: only naming it does.
+        yield* inbox.append('main', say('Sam', 'Coral, do the follow-up tidy now'));
+        yield* Effect.sleep('300 millis');
         return [
           yield* inbox.read('main'),
           yield* inbox.read('made-1'),
@@ -1125,17 +1380,48 @@ describe('AgentRuntime', () => {
         ),
       ),
     );
-    expect(worked).toEqual(['made-1', 'made-1', 'made-2']);
+    expect(worked).toEqual([
+      'made-1',
+      'made-1',
+      'made-2',
+      'main',
+      'made-1',
+      'main',
+      'main',
+      'made-3',
+    ]);
+    // Where each request went, and why, is written into the main room.
+    expect(main!.flatMap((e) => (e.type === 'routed' ? [[e.to, e.why]] : []))).toEqual([
+      ['made-1', 'new'],
+      ['made-1', 'reference'],
+      ['made-2', 'new'],
+      ['main', 'lookup'],
+      ['made-1', 'reference'],
+      ['main', 'lookup'],
+      ['main', 'lookup'],
+      ['made-3', 'new'],
+    ]);
     // The main room gets a card for each session opened, and none of the work's own lines.
     expect(main!.flatMap((e) => (e.type === 'session_opened' ? [e.title] : []))).toEqual([
       'Review pull request 14690 in phoenix',
       'Look at issue 77 as well',
+      'Do the follow-up tidy now',
     ]);
-    expect(main!.some((e) => e.type === 'work' || e.type === 'shown')).toBe(false);
+    // Each lookup has a row of its own in the main room, started and finished.
+    const rows = main!.flatMap((e) => (e.type === 'work' ? [e] : []));
+    expect(rows.flatMap((e) => (e.state === 'started' ? [e.ask] : []))).toEqual([
+      'Coral, what issues are open in phoenix?',
+      'Coral, what version of node is pinned?',
+      'Coral, what is the latest tag?',
+    ]);
+    expect(new Set(rows.map((e) => e.id)).size).toBe(3);
+    expect(rows.filter((e) => e.state === 'finished')).toHaveLength(3);
+    expect(main!.some((e) => e.type === 'shown')).toBe(false);
     // The session has a copy of what was asked, and the work's row from start to finish.
     expect(first!.filter((e) => e.type === 'utterance')).toMatchObject([
       { text: 'Coral, please review pull request 14690 in phoenix', copiedFrom: 'main' },
       { text: 'Coral, rebase PR 14690 onto main', copiedFrom: 'main' },
+      { text: 'Coral, what does CI say on PR 14690?', copiedFrom: 'main' },
     ]);
     expect(first!.flatMap((e) => (e.type === 'work' ? [e.state] : []))).toEqual(
       expect.arrayContaining(['started', 'finished']),
@@ -1199,6 +1485,7 @@ describe('AgentRuntime', () => {
             }),
           overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
           about: () => Effect.succeed(0),
+          ownSession: () => Effect.succeed(1),
         }),
       );
       const sessions = Layer.effect(
@@ -1283,6 +1570,7 @@ describe('AgentRuntime', () => {
         overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
         about: ({ transcript }) =>
           Effect.succeed(transcript.at(-1)!.text.includes('lunch') ? 0.05 : 0.95),
+        ownSession: () => Effect.succeed(1),
       }),
     );
     const events = await Effect.runPromise(
@@ -1440,6 +1728,7 @@ describe('AgentRuntime', () => {
           }),
         overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
         about: () => Effect.succeed(0),
+        ownSession: () => Effect.succeed(1),
       }),
     );
     await Effect.runPromise(
@@ -1506,6 +1795,7 @@ describe('AgentRuntime', () => {
           }),
         overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
         about: () => Effect.succeed(0),
+        ownSession: () => Effect.succeed(1),
       }),
     );
     const told = () => prompts.filter((p) => p.includes('background worker finished'));
@@ -1606,6 +1896,7 @@ describe('AgentRuntime', () => {
       'show_session',
       'open_view',
       'move_lines',
+      'own_session',
       'page',
     ]);
     expect(opened[0]!.system).toContain('You are Coral');
@@ -1691,7 +1982,7 @@ describe('AgentRuntime', () => {
       'handoff',
     ];
     expect(opened.map((o) => o.tools.map((t) => t.name))).toEqual([
-      ['respond', 'bash', 'show', 'show_session', 'open_view', 'move_lines', 'page'],
+      ['respond', 'bash', 'show', 'show_session', 'open_view', 'move_lines', 'own_session', 'page'],
       workerTools,
     ]);
     expect(opened[0]!.webSearch).toBe(true);

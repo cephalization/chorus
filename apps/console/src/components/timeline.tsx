@@ -8,6 +8,7 @@ import {
   Mic,
   Pencil,
   Play,
+  Split,
   Square,
   Volume2,
   VolumeX,
@@ -108,6 +109,31 @@ const describe = (row: TimelineEvent): [LucideIcon, Tone, ReactNode] => {
             <>
               Work {f.state}
               {f.text || f.ask ? <>: {quote(f.text ?? f.ask ?? '')}</> : null}
+            </>,
+          ];
+        case 'routed':
+          return [
+            Split,
+            'muted',
+            <>
+              {f.why === 'lookup'
+                ? 'A lookup stays in the main room'
+                : f.why === 'new'
+                  ? 'Long work gets a new session'
+                  : f.why === 'promoted'
+                    ? 'A lookup ran long and was given a session'
+                    : f.why === 'reference'
+                      ? 'Work goes to the session whose pull request, issue or branch it names'
+                      : 'Work goes to the session it continues'}
+              : {quote(f.ask)}
+              {f.own !== undefined || f.about !== undefined
+                ? ` (${[
+                    f.own !== undefined ? `long work ${f.own.toFixed(2)}` : '',
+                    f.about !== undefined ? `best session match ${f.about.toFixed(2)}` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(', ')})`
+                : ''}
             </>,
           ];
         case 'session_opened':

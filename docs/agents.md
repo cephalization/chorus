@@ -66,12 +66,34 @@ There is one **main room**. It is opened when the runtime starts, never ends, an
 the console lands. Everything else is a **session**: one piece of work, with its own
 transcript, voice call, workers and summary.
 
-- **Work asked for in the main room gets a session.** The same pull request, issue or branch
-  in the same repository means the session that already has it; otherwise the classifier
-  compares the request with each open session and picks one only when it is sure
-  (probability at least 0.75), and a new session is opened when it is not. The main room
-  gets a card that follows the session. Nobody is moved, and the worker's lines stay out of
-  the main room.
+- **Longer work asked for in the main room gets a session; a quick lookup does not.** The
+  choice is made in this order:
+  1. The same pull request, issue or branch in the same repository means the session that
+     already has it.
+  2. Otherwise the classifier is asked two things at once: which open session the request
+     continues, and whether it is long work that would take over the room (changes to code,
+     research with many steps). A session it is sure the request continues (probability at
+     least 0.75) gets it, whatever its size. Only sessions whose work has not ended are
+     compared: a session with finished work is continued by naming what it was about.
+  3. With no such session, a request below `AGENT_OWN_SESSION_THRESHOLD` (0.5) is a quick
+     lookup (what is open, a version, a status, one fact): a worker does it in the main room
+     and the result is said there. Each lookup is a piece of work of its own, with its own
+     row, so two asked at once do not share a worker or the first asker's secrets.
+  4. Anything else gets a new session.
+
+  The guess in step 3 can be wrong, so a lookup is also counted: once its worker has run more
+  than `AGENT_LOOKUP_MAX_COMMANDS` (8) shell commands it is given a session of its own while
+  it runs. Its row in the main room ends by saying so, the session gets what was asked and
+  the same piece of work, the worker is told to report there, and the person who asked hears
+  the result in the main room, as for work that had a session from the start. A person can
+  ask for the same thing ("do that in its own session"): the main room's speaker has an
+  `own_session` tool that moves a lookup that is running there. Work that has finished is
+  not moved.
+
+  The main room gets a card that follows a session opened for work. Nobody is moved, and
+  that worker's lines stay out of the main room. Each choice is written into the main room's
+  conversation as a `routed` event, with the reason and the probabilities it rested on: the
+  Activity tab shows it, and the speaker answers "why did that go there?" from it.
 - **A session the agent opens is named by a model.** The page writer's model writes a title of
   a few words from the request. Opening waits for it up to `AGENT_TITLE_WAIT_MS` (3000); a
   title that takes longer replaces the first one, which is the request itself cut short. A

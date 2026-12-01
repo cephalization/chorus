@@ -532,6 +532,8 @@ export const makeSpeakerAgent = Effect.fnUntraced(function* (
     ) => Effect.Effect<string>;
     /** Put a card for another session in a conversation's transcript. */
     readonly showSession: (sessionId: string, target: string) => Effect.Effect<string>;
+    /** Give a lookup running in the main room a session of its own; says what happened. */
+    readonly ownSession: (about: string | undefined) => Effect.Effect<string>;
     /** Open a conversation's preview, or another session, for the person who asked. */
     readonly openView: (
       sessionId: string,
@@ -601,6 +603,7 @@ export const makeSpeakerAgent = Effect.fnUntraced(function* (
       show: ({ sessionId, paths, caption, open }) =>
         options.show(sessionId, paths, caption, open === true),
       show_session: ({ sessionId, target }) => options.showSession(sessionId, target),
+      own_session: ({ about }) => options.ownSession(about),
       open_view: ({ sessionId, what, target }) => options.openView(sessionId, what, target),
       move_lines: ({ sessionId, toSessionId, since, until }) =>
         options.moveLines(sessionId, toSessionId, since, until),
@@ -729,6 +732,8 @@ export const makeWorkerAgent = Effect.fnUntraced(function* (
      * for: how a session comes to know which directory and branch its work is in.
      */
     readonly checkout?: (sessionId: string, checkout: Checkout) => Effect.Effect<void>;
+    /** Called before each shell command, with the conversation the worker is working for. */
+    readonly command?: (sessionId: string) => Effect.Effect<void>;
     /**
      * The values of the secrets a command named, for the work this worker is doing now, or
      * the reasons they are not given. Without it the worker has no secrets.
@@ -805,6 +810,7 @@ export const makeWorkerAgent = Effect.fnUntraced(function* (
         withNews(
           noticingRepeats(params.command)(
             Effect.gen(function* () {
+              if (workingFor && options.command) yield* options.command(workingFor);
               const names = params.secrets ?? [];
               const run = shell(sandbox, (checkout) => {
                 const sessionId = workingFor;

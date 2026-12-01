@@ -123,6 +123,20 @@ export const ShowSession = Tool.make('show_session', {
   success: Schema.String,
 });
 
+export const OwnSession = Tool.make('own_session', {
+  description:
+    'Give a lookup that a worker is doing in the main room a session of its own, when a person asks for that ("do that in its own session", "move that to a session"). The work carries on in the new session with the same worker, a card for the session appears in the main room, and the person who asked still hears the result there. It only moves work that is running in the main room now.',
+  parameters: Schema.Struct({
+    about: Schema.optional(
+      Schema.String.annotate({
+        description:
+          'A few words of the request to move, when more than one lookup is running. Left out, the latest one is moved.',
+      }),
+    ),
+  }),
+  success: Schema.String,
+});
+
 export const MoveLines = Tool.make('move_lines', {
   description:
     'Move lines that were said in one conversation into the session they belong to, when a person says they were about other work ("that was about the preview work"). The lines leave this transcript, with a marker where they were, and appear in the other session at the times they were said. Only the owner, or the person who said every one of the lines, can ask for this.',
@@ -196,6 +210,7 @@ export const SpeakerTools = Toolkit.make(
   ShowSession,
   OpenView,
   MoveLines,
+  OwnSession,
   MakePage,
 );
 /** What every worker has. A provider's built-in tools (web search, …) are added per deployment. */
