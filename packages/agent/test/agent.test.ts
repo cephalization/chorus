@@ -168,6 +168,20 @@ describe('Classifier', () => {
     expect([decideOverlap(short), decideOverlap(long)]).toEqual(['continue', 'stop']);
   });
 
+  it('heuristics: a change or a long investigation wants a session, a lookup does not', async () => {
+    const own = (text: string) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const classifier = yield* Classifier;
+          return yield* classifier.ownSession({ transcript: [{ speaker: 'Sam', text }] });
+        }).pipe(Effect.provide(Classifier.heuristic)),
+      );
+    expect(await own('Coral, start implementing that')).toBe(1);
+    expect(await own('Coral, fix the flaky login test')).toBe(1);
+    expect(await own('Coral, what open issues are there in the chorus repo')).toBe(0);
+    expect(await own('Coral, what is the address of the staging server')).toBe(0);
+  });
+
   it('uses the decision model, and falls back to heuristics when it fails', async () => {
     let fail = false;
     const model = Layer.effect(
@@ -584,6 +598,7 @@ describe('AgentRuntime', () => {
         }),
       overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
       about: () => Effect.succeed(0),
+      ownSession: () => Effect.succeed(1),
     }),
   );
 
@@ -828,6 +843,7 @@ describe('AgentRuntime', () => {
           ),
         overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
         about: () => Effect.succeed(0),
+        ownSession: () => Effect.succeed(1),
       }),
     );
     const events = await Effect.runPromise(
@@ -1015,6 +1031,7 @@ describe('AgentRuntime', () => {
           }),
         overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
         about: () => Effect.succeed(0),
+        ownSession: () => Effect.succeed(1),
       }),
     );
     await Effect.runPromise(
@@ -1074,6 +1091,7 @@ describe('AgentRuntime', () => {
           }),
         overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
         about: () => Effect.succeed(0),
+        ownSession: () => Effect.succeed(1),
       }),
     );
     let made = 0;
@@ -1199,6 +1217,7 @@ describe('AgentRuntime', () => {
             }),
           overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
           about: () => Effect.succeed(0),
+          ownSession: () => Effect.succeed(1),
         }),
       );
       const sessions = Layer.effect(
@@ -1283,6 +1302,7 @@ describe('AgentRuntime', () => {
         overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
         about: ({ transcript }) =>
           Effect.succeed(transcript.at(-1)!.text.includes('lunch') ? 0.05 : 0.95),
+        ownSession: () => Effect.succeed(1),
       }),
     );
     const events = await Effect.runPromise(
@@ -1440,6 +1460,7 @@ describe('AgentRuntime', () => {
           }),
         overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
         about: () => Effect.succeed(0),
+        ownSession: () => Effect.succeed(1),
       }),
     );
     await Effect.runPromise(
@@ -1506,6 +1527,7 @@ describe('AgentRuntime', () => {
           }),
         overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
         about: () => Effect.succeed(0),
+        ownSession: () => Effect.succeed(1),
       }),
     );
     const told = () => prompts.filter((p) => p.includes('background worker finished'));

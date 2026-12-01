@@ -162,6 +162,31 @@ export const AboutDecision = Decision.make({
   },
 });
 
+/**
+ * Does work asked for in the main room want a session of its own? Quick lookups are done in
+ * the main room; long research and changes to code get a session, so that their progress and
+ * results do not take over the room's conversation.
+ */
+export const OwnSessionDecision = Decision.make({
+  input: Schema.Struct({ transcript: Schema.Array(Line), last: Line }),
+  decisions: {
+    ownSession: Decision.probability({
+      instructions:
+        '`last` (the latest line of `transcript`) asks for work in a room where several people talk. Is it long work that would take over the conversation if it were done and reported there?',
+      criteria: {
+        true: 'It asks to change something: write, fix, refactor, implement, add tests, review a pull request, rebase, commit, push, set something up. Or it asks for research with many steps: investigate a bug, compare options in depth, read through a codebase, prepare a report or plan.',
+        false:
+          'It is a quick lookup with a short answer: list open issues or pull requests, check a version, a status, a setting or a date, find one fact, say what one file or function does, file a single issue that was just described.',
+      },
+    }),
+  },
+});
+
+/** Without a model: a line that asks for a change or a long investigation wants a session. */
+const LONG_WORK =
+  /\b(?:implement\w*|build\w*|writ\w*|fix\w*|refactor\w*|chang\w*|add(?:s|ed|ing)?|remov\w*|delet\w*|review\w*|rebas\w*|commit\w*|push\w*|merg\w*|test\w*|debug\w*|investigat\w*|migrat\w*|upgrad\w*|set ?up|research\w*|prototyp\w*|design\w*)\b/i;
+const heuristicOwnSession = (last: string) => (LONG_WORK.test(last) ? 1 : 0);
+
 const STOP_WORDS = new Set(
   'the a an and or but to of in on for with is are was be it this that we you i can could would should please do does did have has what how why when where which about at as from by not so if then there here just'.split(
     ' ',
@@ -269,6 +294,10 @@ export class Classifier extends Context.Service<
       readonly work: string;
       readonly transcript: ReadonlyArray<TranscriptLine>;
     }) => Effect.Effect<number>;
+    /** P(the work the last line of `transcript` asks for wants a session of its own). */
+    readonly ownSession: (input: {
+      readonly transcript: ReadonlyArray<TranscriptLine>;
+    }) => Effect.Effect<number>;
   }
 >()('@chorus/agent/Classifier') {
   /**
@@ -330,6 +359,16 @@ export class Classifier extends Context.Service<
               .pipe(Effect.map(({ answers }) => answers.about.probability)),
             () => heuristicAbout(work, transcript.at(-1)?.text ?? ''),
           ),
+        ownSession: ({ transcript }) =>
+          guarded(
+            'ownSession',
+            model
+              .decide(OwnSessionDecision, {
+                input: { transcript, last: transcript.at(-1) ?? { speaker: '', text: '' } },
+              })
+              .pipe(Effect.map(({ answers }) => answers.ownSession.probability)),
+            () => heuristicOwnSession(transcript.at(-1)?.text ?? ''),
+          ),
       });
     }),
   );
@@ -342,6 +381,8 @@ export class Classifier extends Context.Service<
       overlap: (input) => Effect.succeed(heuristicOverlap(input.agent, input.said.text)),
       about: ({ work, transcript }) =>
         Effect.succeed(heuristicAbout(work, transcript.at(-1)?.text ?? '')),
+      ownSession: ({ transcript }) =>
+        Effect.succeed(heuristicOwnSession(transcript.at(-1)?.text ?? '')),
     }),
   );
 }
