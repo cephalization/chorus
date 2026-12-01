@@ -21,6 +21,14 @@ const gatewayPlugin = (): Plugin => ({
       zero: new URL(process.env.ZERO_URL ?? 'http://127.0.0.1:4848'),
       web: new URL(process.env.WEB_HOST_URL ?? 'http://127.0.0.1:8091'),
       sandbox: process.env.SANDBOX_URL ? new URL(process.env.SANDBOX_URL) : undefined,
+      publicUrl: process.env.CONSOLE_URL || undefined,
+      sso:
+        process.env.EXECUTOR_SSO_SECRET && process.env.EXECUTOR_PUBLIC_URL
+          ? {
+              clientSecret: process.env.EXECUTOR_SSO_SECRET,
+              redirectUri: `${process.env.EXECUTOR_PUBLIC_URL.replace(/\/+$/, '')}/api/auth/callback/sso`,
+            }
+          : undefined,
     });
     server.middlewares.use((req, res, next) => {
       gateway.request(req, res).then((handled) => handled || next(), next);

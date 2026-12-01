@@ -128,6 +128,7 @@ composed in one file: [`apps/chorus/src/main.ts`](./apps/chorus/src/main.ts).
 | [Agents](docs/agents.md)                   | The speaker and the workers, sessions, long sessions, development work      |
 | [Models](docs/models.md)                   | Providers, the Claude and ChatGPT subscriptions, what has been run live     |
 | [The sandbox and secrets](docs/sandbox.md) | What the worker's machine has, what it can reach, how credentials are kept  |
+| [Integrations](docs/integrations.md)       | Executor: apps, accounts and skills for the workers, connecting an account  |
 | [Classifier](docs/classifier.md)           | How a line is judged to be for the agent, interrupting, tuning              |
 | [Console](docs/console.md)                 | Its tabs, where its data comes from, phones, signing in, Tailscale          |
 | [Hosts and conversations](docs/hosts.md)   | The conversation file, the web host and voice calls, Discord, adding a host |

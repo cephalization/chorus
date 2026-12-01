@@ -8,6 +8,7 @@ import type {
 } from '@chorus/core/models';
 import { Copy, RefreshCw, Trash2 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
+import { Integrations } from '@/components/integrations';
 import { Frame } from '@/components/layout';
 import { Secrets } from '@/components/secrets';
 import { Row, Rows, Section, Sections } from '@/components/settings-layout';
@@ -528,10 +529,11 @@ const People = () => {
 };
 
 const TAB_KEY = 'chorus-settings-tab';
-type Tab = 'models' | 'secrets' | 'account' | 'people';
+type Tab = 'models' | 'secrets' | 'integrations' | 'account' | 'people';
 const TABS: ReadonlyArray<{ id: Tab; label: string; ownerOnly?: boolean }> = [
   { id: 'models', label: 'Models' },
   { id: 'secrets', label: 'Secrets' },
+  { id: 'integrations', label: 'Integrations' },
   { id: 'account', label: 'Account' },
   { id: 'people', label: 'People', ownerOnly: true },
 ];
@@ -550,8 +552,11 @@ const savedTab = (): string | null => {
 export const Settings = () => {
   const user = useUser();
   const tabs = TABS.filter((tab) => !tab.ownerOnly || user.owner);
-  const [tab, setTab] = useState<Tab>(
-    () => tabs.find((candidate) => candidate.id === savedTab())?.id ?? 'models',
+  const [tab, setTab] = useState<Tab>(() =>
+    // Executor sends the browser back here after a connection: show how it went.
+    new URLSearchParams(location.search).has('executor')
+      ? 'integrations'
+      : (tabs.find((candidate) => candidate.id === savedTab())?.id ?? 'models'),
   );
   return (
     <Tabs
@@ -567,7 +572,7 @@ export const Settings = () => {
       className="@container h-full gap-0"
     >
       <Frame>
-        {/* The strip scrolls sideways when the tab is too narrow for the four names. */}
+        {/* The strip scrolls sideways when the tab is too narrow for the tab names. */}
         <div className="shrink-0 overflow-x-auto border-b px-2 @3xl:px-4">
           <TabsList variant="line" className="h-10">
             {tabs.map(({ id, label }) => (
@@ -585,6 +590,9 @@ export const Settings = () => {
             </TabsContent>
             <TabsContent value="secrets">
               <Secrets />
+            </TabsContent>
+            <TabsContent value="integrations">
+              <Integrations />
             </TabsContent>
             <TabsContent value="account">
               <Account />

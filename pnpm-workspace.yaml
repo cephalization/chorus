@@ -5,6 +5,7 @@ packages:
 catalogMode: prefer
 
 catalog:
+  '@better-auth/oauth-provider': 1.7.27
   '@effect/ai-anthropic': 4.1.4
   '@effect/ai-openai': 4.1.4
   '@effect/ai-openai-compat': 4.1.4

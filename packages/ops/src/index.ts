@@ -19,6 +19,7 @@ import {
 } from './files.ts';
 import { makeProjector, type OpsEvent } from './project.ts';
 import type { RuntimeRow } from './rows.ts';
+import { ExecutorStore, executorLayer } from './executor.ts';
 import {
   SecretStore,
   credentialReason,
@@ -32,6 +33,14 @@ export * from './rows.ts';
 export { makeProjector, type Batch, type OpsEvent, type Projector } from './project.ts';
 export { batchStatements, insertStatement, openDb, type OpsDb } from './db.ts';
 export { schemaSql } from './schema.ts';
+export {
+  ExecutorStore,
+  executorLayer,
+  makeExecutor,
+  memoryGrants,
+  type ExecutorService,
+  type Grant,
+} from './executor.ts';
 export {
   SecretStore,
   makeSecretStore,
@@ -256,6 +265,10 @@ export type OpsOptions = {
  *   DELETE /api/secrets?name= delete one
  *   POST   /api/secrets/move  { path, shared }: the owner moves a file's NAME=value lines
  *                             into the store and the file is deleted
+ *   GET    /api/executor      whether there is an Executor, and the asker's connection to it
+ *   DELETE /api/executor      end the asker's connection
+ *   POST   /api/executor/connect   { base }: where to send the browser to connect
+ *   GET    /api/executor/callback  where Executor sends the browser back; redirects to Settings
  *   anything in `ApiRoutes`   routes other features add, such as /api/models
  */
 const server = (options: OpsOptions) =>
@@ -266,6 +279,7 @@ const server = (options: OpsOptions) =>
       const feed = yield* InboxFeed;
       const routes = Option.getOrUndefined(yield* Effect.serviceOption(ApiRoutes));
       const secrets = Option.getOrUndefined(yield* Effect.serviceOption(SecretStore));
+      const executor = Option.getOrUndefined(yield* Effect.serviceOption(ExecutorStore));
 
       if (ops.recording) {
         yield* Effect.forkScoped(
@@ -334,6 +348,38 @@ const server = (options: OpsOptions) =>
         if (route) {
           const answer = await route({ method: req.method ?? 'GET', url, header, json: body });
           return json(res, answer.status, answer.body);
+        }
+        if (url.pathname === '/api/executor' || url.pathname.startsWith('/api/executor/')) {
+          // Nothing here is an error when there is no Executor: the console asks to find out.
+          if (!executor) return json(res, 200, { enabled: false });
+          const who = {
+            id: header('x-chorus-user-id') ?? '',
+            name: decodeURIComponent(header('x-chorus-user-name') ?? '') || 'Someone',
+            owner: header('x-chorus-user-owner') === '1',
+          };
+          if (!who.id) return json(res, 401, { error: 'sign in first' });
+          if (url.pathname === '/api/executor' && req.method === 'GET') {
+            return json(res, 200, { enabled: true, ...executor.status(who) });
+          }
+          if (url.pathname === '/api/executor' && req.method === 'DELETE') {
+            await executor.disconnect(who);
+            return json(res, 200, { enabled: true, ...executor.status(who) });
+          }
+          if (url.pathname === '/api/executor/connect' && req.method === 'POST') {
+            const { base } = (await body()) as { base?: unknown };
+            // The browser names the page's origin on a POST, and the console checked it.
+            const started = await executor.connect(
+              who,
+              header('origin') ?? '',
+              typeof base === 'string' ? base : '',
+            );
+            return json(res, 'error' in started ? 400 : 200, started);
+          }
+          if (url.pathname === '/api/executor/callback' && req.method === 'GET') {
+            const location = await executor.callback(who, url.searchParams);
+            return void res.writeHead(302, { location, 'cache-control': 'no-store' }).end();
+          }
+          return json(res, 404, { error: 'not found' });
         }
         if (url.pathname === '/api/secrets' || url.pathname === '/api/secrets/move') {
           if (!secrets) return json(res, 404, { error: 'this deployment has no secret store' });
@@ -518,5 +564,7 @@ export const Ops = {
   ).pipe(Layer.provideMerge(store)),
   /** The secret store: `SecretStore` for the server here, `Secrets` for the agents. */
   secrets: secretsLayer,
+  /** Integrations: `ExecutorStore` for the server here, `Integrations` for the agents. */
+  executor: executorLayer,
   server,
 };

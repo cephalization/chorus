@@ -100,6 +100,20 @@ export type ConversationEvent =
       readonly agent: string;
     }
   | {
+      /**
+       * A worker called a tool of the integrations service, or ran a program there, with the
+       * connection of the person this conversation's work is for.
+       */
+      readonly type: 'integration_used';
+      readonly t: number;
+      /** The tool's path (`tools.github.issues.create`), or `program` for a program. */
+      readonly what: string;
+      readonly agent: string;
+      /** The person whose connection it was made with. */
+      readonly by: string;
+      readonly ok: boolean;
+    }
+  | {
       /** The session stopped being listed as open (its work is finished, or it was idle), or was opened again. */
       readonly type: 'archived' | 'reopened';
       readonly t: number;

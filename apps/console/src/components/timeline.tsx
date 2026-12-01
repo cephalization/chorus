@@ -8,6 +8,7 @@ import {
   Mic,
   Pencil,
   Play,
+  Plug,
   Split,
   Square,
   Volume2,
@@ -149,6 +150,16 @@ const describe = (row: TimelineEvent): [LucideIcon, Tone, ReactNode] => {
             <>
               A command by {f.agent} was given {f.names.length === 1 ? 'the secret' : 'the secrets'}{' '}
               {f.names.join(', ')}
+            </>,
+          ];
+        case 'integration_used':
+          return [
+            Plug,
+            f.ok ? 'info' : 'warn',
+            <>
+              {f.agent} {f.what === 'program' ? 'ran a program in Executor' : <>called {f.what}</>}{' '}
+              as {f.by}
+              {f.ok ? '' : ', which failed'}
             </>,
           ];
         case 'archived':

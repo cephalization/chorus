@@ -21,6 +21,10 @@ services:
       WEB_HOST_PORT: '8091'
       OPS_DATABASE_URL: postgres://postgres:${OPS_DB_PASSWORD:-chorus}@postgres:5432/chorus
       SANDBOX_URL: ${SANDBOX_URL:-http://sandbox:8070}
+      # Integrations: where the runtime reaches Executor, and where a browser does.
+      EXECUTOR_URL: ${EXECUTOR_URL:-http://executor:4400}
+      EXECUTOR_PUBLIC_URL: ${EXECUTOR_PUBLIC_URL:-http://localhost:4400}
+    networks: [default, integrations]
     volumes:
       - chorus-data:/data
       # Sign-ins the runtime keeps and refreshes (Codex's, for a ChatGPT plan), and the key
@@ -70,6 +74,10 @@ services:
       AUTH_DATABASE_URL: postgres://postgres:${OPS_DB_PASSWORD:-chorus}@postgres:5432/chorus
       CONSOLE_URL: ${CONSOLE_URL:-}
       CONSOLE_BASE: ${CONSOLE_BASE:-}
+      # Single sign-on for Executor: with a secret set (and CONSOLE_URL an https address),
+      # the console signs people in to Executor with their console account.
+      EXECUTOR_SSO_SECRET: ${EXECUTOR_SSO_SECRET:-}
+      EXECUTOR_PUBLIC_URL: ${EXECUTOR_PUBLIC_URL:-http://localhost:4400}
       # The preview: a second port that shows whichever server the worker is running in its
       # sandbox (`preview <port>` there), to signed-in people. PREVIEW_URL is its address when
       # that is not this host on PREVIEW_PORT, e.g. behind a proxy or a tunnel.
@@ -81,14 +89,25 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3000/api/console/status').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
     ports:
       - '${CONSOLE_BIND:-127.0.0.1}:${CONSOLE_PORT:-3000}:3000'
       - '${CONSOLE_BIND:-127.0.0.1}:${PREVIEW_PORT:-3001}:3001'
     restart: unless-stopped
 
   # Optional: the console on your tailnet, over HTTPS, as a machine of its own
-  # (https://<TS_HOSTNAME>.<your-tailnet>.ts.net, and the preview on port 3001 of the same
-  # name). Turn it on with COMPOSE_PROFILES=tailscale and TS_AUTHKEY in .env. It forwards to the
+  # (https://<TS_HOSTNAME>.<your-tailnet>.ts.net, the preview on port 3001 of the same name
+  # and Executor on port 4400; set EXECUTOR_PUBLIC_URL to that last address). Turn it on with COMPOSE_PROFILES=tailscale and TS_AUTHKEY in .env. It forwards to the
   # console by name; services/tailscale/serve.json says which ports. Its login is kept in a
   # volume, so the key is used once.
   tailscale:
@@ -102,6 +121,7 @@ services:
       TS_SERVE_CONFIG: /config/serve.json
       # No kernel networking: nothing here routes traffic, it only answers and forwards.
       TS_USERSPACE: 'true'
+    networks: [default, integrations]
     volumes:
       - tailscale-state:/var/lib/tailscale
       - ./services/tailscale/serve.json:/config/serve.json:ro
@@ -161,6 +181,42 @@ services:
     shm_size: 1g
     restart: unless-stopped
 
+  # Integrations: Executor (https://executor.sh) keeps the apps the workers can call (a service
+  # with an API, a remote MCP server), the accounts those apps sign in with, and skills. It has
+  # its own page at http://localhost:4400 and its own sign-in: the first person to open it
+  # makes its administrator account, so open it before publishing the port any wider. Each
+  # console account then connects to it once under Settings, Integrations, and the runtime
+  # calls it with the connection of whoever asked for the work. EXECUTOR_PUBLIC_URL is the
+  # address people's browsers open it at when that is not http://localhost:4400; it has to be
+  # exact, because Executor's sign-in is tied to it.
+  #
+  # It is on a network of its own with the runtime (and the Tailscale machine), so an app
+  # added to it cannot reach the database, the sandbox or the console. Everything it stores is
+  # in its volume: back that up before changing the image tag, which is a beta.
+  executor:
+    image: ghcr.io/usefulsoftwareco/executor-selfhost:2.0.0-beta.79
+    init: true
+    environment:
+      BETTER_AUTH_URL: ${EXECUTOR_PUBLIC_URL:-http://localhost:4400}
+      # Single sign-on with console accounts, when EXECUTOR_SSO_SECRET is set: Executor reads
+      # the console's description of itself over HTTPS at CONSOLE_URL, once, when it starts.
+      # So it starts after the console, and has to be restarted if that address was not
+      # answering then (its log says "SSO is unavailable"). EXECUTOR_SSO_DOMAINS lists the
+      # email domains whose console accounts get an Executor account the first time.
+      SSO_DISCOVERY_URL: ${EXECUTOR_SSO_SECRET:+${CONSOLE_URL:-}/api/auth/.well-known/openid-configuration}
+      SSO_CLIENT_ID: ${EXECUTOR_SSO_SECRET:+executor}
+      SSO_CLIENT_SECRET: ${EXECUTOR_SSO_SECRET:-}
+      SSO_ALLOWED_DOMAINS: ${EXECUTOR_SSO_SECRET:+${EXECUTOR_SSO_DOMAINS:-}}
+    depends_on:
+      console:
+        condition: service_healthy
+    networks: [integrations]
+    volumes:
+      - executor-data:/app/data
+    ports:
+      - '${EXECUTOR_BIND:-127.0.0.1}:${EXECUTOR_PORT:-4400}:4400'
+    restart: unless-stopped
+
   # Speech to text: Parakeet behind an OpenAI-style /v1/audio/transcriptions.
   stt:
     image: ghcr.io/achetronic/parakeet:0.11.0-int8
@@ -195,7 +251,11 @@ services:
       PHOENIX_WORKING_DIR: /mnt/data
     restart: unless-stopped
 
+networks:
+  integrations:
+
 volumes:
+  executor-data:
   chorus-data:
   chorus-secrets:
   ops-db:

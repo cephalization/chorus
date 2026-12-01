@@ -43,9 +43,17 @@ if (!databaseUrl) {
   console.error('AUTH_DATABASE_URL is not set: the console keeps its accounts in Postgres.');
   process.exit(1);
 }
+/** Single sign-on for Executor: on when its secret and its address are both set. */
+const ssoSecret = process.env.EXECUTOR_SSO_SECRET;
+const executorUrl = (process.env.EXECUTOR_PUBLIC_URL ?? '').replace(/\/+$/, '');
 const gateway = await makeGateway({
   databaseUrl,
   publicUrl: process.env.CONSOLE_URL || undefined,
+  base,
+  sso:
+    ssoSecret && executorUrl
+      ? { clientSecret: ssoSecret, redirectUri: `${executorUrl}/api/auth/callback/sso` }
+      : undefined,
   ops: new URL(process.env.OPS_URL ?? 'http://chorus:8090'),
   zero: new URL(process.env.ZERO_URL ?? 'http://zero:4848'),
   web: new URL(process.env.WEB_HOST_URL ?? 'http://chorus:8091'),

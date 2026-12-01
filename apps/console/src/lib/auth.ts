@@ -2,6 +2,7 @@
  * Who is signed in. Accounts live with the console's server (server/auth.ts); the browser
  * holds a session cookie and nothing else.
  */
+import { oauthProviderClient } from '@better-auth/oauth-provider/client';
 import { inferAdditionalFields } from 'better-auth/client/plugins';
 import { createAuthClient } from 'better-auth/react';
 import { createContext, useContext } from 'react';
@@ -9,7 +10,12 @@ import { at } from './base.ts';
 
 export const auth = createAuthClient({
   baseURL: `${location.origin}${at('/api/auth')}`,
-  plugins: [inferAdditionalFields({ user: { role: { type: 'string', input: false } } })],
+  plugins: [
+    inferAdditionalFields({ user: { role: { type: 'string', input: false } } }),
+    // Someone sent here to sign in on the way to Executor (single sign-on) is sent on to it
+    // once they have: the sign-in request carries what the address they arrived at asked for.
+    oauthProviderClient(),
+  ],
 });
 
 /** The header a new account's invite code is sent in (matches the server). */

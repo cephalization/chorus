@@ -95,4 +95,4 @@ export const app = Layer.unwrap(
     yield* Effect.logInfo('DISCORD_TOKEN is not set: browser sessions only');
     return Web;
   }),
-).pipe(Layer.provide([InboxFeed.layer, Ops.activity, Ops.secrets, ApiRoutes.layer]));
+).pipe(Layer.provide([InboxFeed.layer, Ops.activity, Ops.secrets, Ops.executor, ApiRoutes.layer]));

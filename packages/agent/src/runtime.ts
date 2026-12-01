@@ -6,7 +6,14 @@ import {
   repoOf,
   type ConversationEvent,
 } from '@chorus/conversations';
-import { Activity, ApiRoutes, MAIN_SESSION_ID, Secrets, SessionMaker } from '@chorus/core';
+import {
+  Activity,
+  ApiRoutes,
+  Integrations,
+  MAIN_SESSION_ID,
+  Secrets,
+  SessionMaker,
+} from '@chorus/core';
 import { PAGE_STYLE_GUIDE } from '@chorus/core/page-style';
 import { mkdir, readdir, readFile, stat, statfs, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
@@ -303,6 +310,7 @@ export const AgentRuntime = Layer.effectDiscard(
      * not talking over anyone.
      */
     const secrets = yield* Secrets;
+    const integrations = yield* Integrations;
     /** A note's text for an agent's turn, without the value of any secret a command wrote into it. */
     const readNote = (home: string, path: string, maxChars: number) =>
       readNoteFile(home, path, maxChars).then((text) =>
@@ -424,7 +432,7 @@ export const AgentRuntime = Layer.effectDiscard(
       makeSpeakerAgent({
         name: index === 0 ? 'speaker' : `speaker-${index + 1}`,
         role: 'speaker',
-        system: (webSearch) => speakerPrompt(cfg.name, webSearch),
+        system: (webSearch) => speakerPrompt(cfg.name, webSearch, integrations.enabled),
         maxSteps: cfg.maxSteps,
         maxHistory: cfg.maxHistory,
         show: (sessionId, paths, caption, open) => show(sessionId, paths, caption, open),
@@ -648,6 +656,9 @@ export const AgentRuntime = Layer.effectDiscard(
      * own (keyed by the line that asked), with its own row, worker turn and asker.
      */
     const jobs = new Map<string, Job>();
+    /** A work row's id: the time it started, and never the same one twice in a millisecond. */
+    let lastJobAt = 0;
+    const jobId = () => (lastJobAt = Math.max(Date.now(), lastJobAt + 1)).toString(36);
     const jobKey = (sessionId: string, key: string) =>
       sessionId === MAIN_SESSION_ID ? `${MAIN_SESSION_ID}:${key}` : sessionId;
     const jobsIn = (sessionId: string) =>
@@ -935,7 +946,7 @@ export const AgentRuntime = Layer.effectDiscard(
       return makeWorkerAgent({
         name,
         role: 'worker',
-        system: (webSearch) => workerPrompt(cfg.name, webSearch),
+        system: (webSearch) => workerPrompt(cfg.name, webSearch, integrations.enabled),
         maxSteps: cfg.workerMaxSteps,
         maxHistory: cfg.maxHistory,
         home: resolve(cfg.home),
@@ -976,6 +987,37 @@ export const AgentRuntime = Layer.effectDiscard(
                 Effect.as(taken),
               );
           }),
+        // An integration is called with the connection of whoever asked for the work; calls
+        // that act (a tool, a program) are written into the conversation they were made for.
+        ...(integrations.enabled
+          ? {
+              integrations: (tool, args, named) =>
+                Effect.gen(function* () {
+                  const job = named ? jobOf(named, name) : undefined;
+                  const sessionId = job?.sessionId ?? named;
+                  const answer = yield* Effect.promise(() =>
+                    integrations.call(tool, args, job?.askerId),
+                  );
+                  if (sessionId && (tool === 'call' || tool === 'execute')) {
+                    const calls = args.calls as { readonly path?: unknown } | undefined;
+                    yield* inbox
+                      .append(sessionId, {
+                        type: 'integration_used',
+                        t: Date.now(),
+                        what:
+                          tool === 'call' && typeof calls?.path === 'string'
+                            ? calls.path.slice(0, 200)
+                            : 'program',
+                        agent: name,
+                        by: job?.by ?? 'Someone',
+                        ok: answer.ok,
+                      })
+                      .pipe(Effect.orElseSucceed(() => undefined));
+                  }
+                  return secrets.scrub(answer.text);
+                }),
+            }
+          : {}),
       }).pipe(Scope.provide(within), Effect.provide(services));
     };
     /** May another worker be started? */
@@ -1240,7 +1282,7 @@ export const AgentRuntime = Layer.effectDiscard(
         const at = jobKey(sessionId, key);
         const fresh = !jobs.has(at);
         const job: Job = jobs.get(at) ?? {
-          id: Date.now().toString(36),
+          id: jobId(),
           sessionId,
           key: at,
           slot,

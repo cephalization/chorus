@@ -1,6 +1,11 @@
 import { readFile } from 'node:fs/promises';
 import { Speaker, type SayResult } from '@chorus/conversations';
-import { Activity, type SecretsTaken, type VoiceOutputError } from '@chorus/core';
+import {
+  Activity,
+  type IntegrationTool,
+  type SecretsTaken,
+  type VoiceOutputError,
+} from '@chorus/core';
 import type { UpstreamError } from '@chorus/speech';
 import {
   Cause,
@@ -28,7 +33,7 @@ import { CodexSessions } from './codex.ts';
 import { stringFields } from './json-fields.ts';
 import { AgentModels, type AgentRole, type Engine } from './models.ts';
 import { Sandbox, WorkerSandbox, workspaceFile, type Checkout } from './sandbox.ts';
-import { SpeakerTools, WorkerTools } from './tools.ts';
+import { ExecutorTools, SpeakerTools, WorkerTools } from './tools.ts';
 import { WebFetch } from './web.ts';
 
 export type TurnOptions = {
@@ -742,6 +747,15 @@ export const makeWorkerAgent = Effect.fnUntraced(function* (
       names: ReadonlyArray<string>,
       sessionId: string | undefined,
     ) => Effect.Effect<SecretsTaken>;
+    /**
+     * Call a tool of the integrations service (Executor) for the work this worker is doing
+     * now; the answer is what the worker reads. Without it the worker has no such tools.
+     */
+    readonly integrations?: (
+      tool: IntegrationTool,
+      args: Record<string, unknown>,
+      sessionId: string | undefined,
+    ) => Effect.Effect<string>;
   },
 ) {
   const sandbox = yield* WorkerSandbox;
@@ -803,78 +817,112 @@ export const makeWorkerAgent = Effect.fnUntraced(function* (
       }
       return imageResult(type, bytes.toString('base64'), `The image at ${path}:`);
     });
-  const loop = yield* makeLoop(
-    options,
-    withHandlers(WorkerTools, {
-      bash: (params) =>
-        withNews(
-          noticingRepeats(params.command)(
-            Effect.gen(function* () {
-              if (workingFor && options.command) yield* options.command(workingFor);
-              const names = params.secrets ?? [];
-              const run = shell(sandbox, (checkout) => {
-                const sessionId = workingFor;
-                return sessionId && options.checkout
-                  ? options.checkout(sessionId, checkout)
-                  : Effect.void;
-              });
-              if (names.length === 0) return yield* run(params);
-              const taken = yield* (
-                options.secrets?.(names, workingFor) ??
-                  Effect.succeed<SecretsTaken>({
-                    env: {},
-                    refused: ['This worker has no secret store.'],
-                  })
-              );
-              if (taken.refused.length) {
-                return `Not run. ${taken.refused.join(' ')} Say so in your handoff; do not look for another way in.`;
-              }
-              return yield* run(params, taken.env);
-            }),
-          ),
-        ),
-      web_fetch: ({ url }) =>
-        withNews(
-          web.fetch(url).pipe(
-            Effect.map(
-              (page) =>
-                `${UNTRUSTED}\n\nURL: ${page.url}\n\n${page.text}${page.truncated ? '\n\n(The page continues; this is the first part.)' : ''}`,
-            ),
-            Effect.catch((error) => Effect.succeed(`Could not fetch ${url}: ${error.reason}`)),
-          ),
-        ),
-      progress: ({ sessionId, text }) =>
-        withNews(Effect.as(options.progress(sessionId, text), 'The speaker has been told.')),
-      show: ({ sessionId, paths, caption, open }) =>
-        withNews(options.show(sessionId, paths, caption, open === true)),
-      page: (params) => withNews(options.page(params)),
-      preview: ({ sessionId, port }) =>
-        withNews(
+  /** A value given as JSON text, or the sentence that says it was not JSON. */
+  const parsed = (text: string): { readonly value: unknown } | { readonly problem: string } => {
+    try {
+      return { value: JSON.parse(text) as unknown };
+    } catch (error) {
+      return { problem: `Not run: input is not JSON (${String(error)}).` };
+    }
+  };
+  /** Only what was given: Executor reads a key that is present as meant. */
+  const given = (params: Record<string, unknown>) =>
+    Object.fromEntries(Object.entries(params).filter(([, value]) => value !== undefined));
+  const integration = (tool: IntegrationTool, args: Record<string, unknown>) =>
+    withNews(Effect.suspend(() => options.integrations!(tool, args, workingFor)));
+  const executor: Tools | undefined = options.integrations && {
+    base: ExecutorTools,
+    handlers: {
+      executor_search: (params) => integration('search', given(params)),
+      executor_describe: ({ paths }) => integration('describe', { paths }),
+      executor_call: ({ path, input }) => {
+        const value = parsed(input || '{}');
+        return 'problem' in value
+          ? Effect.succeed(value.problem)
+          : integration('call', { calls: { path, input: value.value } });
+      },
+      executor_execute: ({ code }) => integration('execute', { code }),
+      executor_skills: (params) => integration('skills', given(params)),
+    } satisfies Toolkit.HandlersFrom<(typeof ExecutorTools)['tools']>,
+  };
+  const worker = withHandlers(WorkerTools, {
+    bash: (params) =>
+      withNews(
+        noticingRepeats(params.command)(
           Effect.gen(function* () {
-            if (!/^[A-Za-z0-9_-]{1,80}$/.test(sessionId)) return 'Not a conversation id.';
-            const wanted = Number.isInteger(port) && port > 0 && port < 65536 ? port : undefined;
-            if (port !== 0 && wanted === undefined) return 'Not a port: give 1 to 65535, or 0.';
-            // The sandbox passes the preview on; it has to know before people are told.
-            const set = yield* sandbox.exec(`preview ${wanted ?? 'off'} --for ${sessionId}`);
-            if (set.exitCode !== 0) {
-              return `The preview could not be set: ${set.stderr || set.stdout || `exit code ${set.exitCode}`}`;
+            if (workingFor && options.command) yield* options.command(workingFor);
+            const names = params.secrets ?? [];
+            const run = shell(sandbox, (checkout) => {
+              const sessionId = workingFor;
+              return sessionId && options.checkout
+                ? options.checkout(sessionId, checkout)
+                : Effect.void;
+            });
+            if (names.length === 0) return yield* run(params);
+            const taken = yield* (
+              options.secrets?.(names, workingFor) ??
+                Effect.succeed<SecretsTaken>({
+                  env: {},
+                  refused: ['This worker has no secret store.'],
+                })
+            );
+            if (taken.refused.length) {
+              return `Not run. ${taken.refused.join(' ')} Say so in your handoff; do not look for another way in.`;
             }
-            if (wanted !== undefined) {
-              const answers = yield* sandbox.exec(
-                `curl -s -o /dev/null -m 5 -w '%{http_code}' http://127.0.0.1:${wanted}/ || true`,
-              );
-              if (!/^[1-5]\d\d$/.test(answers.stdout.trim())) {
-                yield* sandbox.exec(`preview off --for ${sessionId}`);
-                return `Nothing answers on port ${wanted} in the sandbox, so no preview was set. Start the server with bgrun, check it with curl, then call preview again.`;
-              }
-            }
-            return yield* options.preview(sessionId, wanted);
+            return yield* run(params, taken.env);
           }),
         ),
-      view_image: ({ path }) => viewImage(path),
-      handoff: ({ sessionId, summary, notePath }) =>
-        Effect.as(options.handoff(sessionId, summary, notePath), 'The speaker has been told.'),
-    }),
+      ),
+    web_fetch: ({ url }) =>
+      withNews(
+        web.fetch(url).pipe(
+          Effect.map(
+            (page) =>
+              `${UNTRUSTED}\n\nURL: ${page.url}\n\n${page.text}${page.truncated ? '\n\n(The page continues; this is the first part.)' : ''}`,
+          ),
+          Effect.catch((error) => Effect.succeed(`Could not fetch ${url}: ${error.reason}`)),
+        ),
+      ),
+    progress: ({ sessionId, text }) =>
+      withNews(Effect.as(options.progress(sessionId, text), 'The speaker has been told.')),
+    show: ({ sessionId, paths, caption, open }) =>
+      withNews(options.show(sessionId, paths, caption, open === true)),
+    page: (params) => withNews(options.page(params)),
+    preview: ({ sessionId, port }) =>
+      withNews(
+        Effect.gen(function* () {
+          if (!/^[A-Za-z0-9_-]{1,80}$/.test(sessionId)) return 'Not a conversation id.';
+          const wanted = Number.isInteger(port) && port > 0 && port < 65536 ? port : undefined;
+          if (port !== 0 && wanted === undefined) return 'Not a port: give 1 to 65535, or 0.';
+          // The sandbox passes the preview on; it has to know before people are told.
+          const set = yield* sandbox.exec(`preview ${wanted ?? 'off'} --for ${sessionId}`);
+          if (set.exitCode !== 0) {
+            return `The preview could not be set: ${set.stderr || set.stdout || `exit code ${set.exitCode}`}`;
+          }
+          if (wanted !== undefined) {
+            const answers = yield* sandbox.exec(
+              `curl -s -o /dev/null -m 5 -w '%{http_code}' http://127.0.0.1:${wanted}/ || true`,
+            );
+            if (!/^[1-5]\d\d$/.test(answers.stdout.trim())) {
+              yield* sandbox.exec(`preview off --for ${sessionId}`);
+              return `Nothing answers on port ${wanted} in the sandbox, so no preview was set. Start the server with bgrun, check it with curl, then call preview again.`;
+            }
+          }
+          return yield* options.preview(sessionId, wanted);
+        }),
+      ),
+    view_image: ({ path }) => viewImage(path),
+    handoff: ({ sessionId, summary, notePath }) =>
+      Effect.as(options.handoff(sessionId, summary, notePath), 'The speaker has been told.'),
+  });
+  const loop = yield* makeLoop(
+    options,
+    executor
+      ? {
+          base: Toolkit.merge(worker.base, executor.base) as Toolkit.Toolkit<any>,
+          handlers: { ...worker.handlers, ...executor.handlers },
+        }
+      : worker,
   );
   nearlyFull = loop.nearlyFull;
   return {

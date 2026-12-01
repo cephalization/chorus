@@ -401,7 +401,7 @@ export class SecretStore extends Context.Service<SecretStore, SecretStoreService
   '@chorus/ops/SecretStore',
 ) {}
 
-const settings = Config.all({
+export const settings = Config.all({
   database: Config.Redacted('OPS_DATABASE_URL').pipe(Config.option),
   key: Config.Redacted('SECRETS_KEY').pipe(Config.option),
   dir: Config.String('SECRETS_DIR').pipe(Config.withDefault(join(homedir(), '.config', 'chorus'))),

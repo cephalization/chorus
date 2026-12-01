@@ -1,7 +1,8 @@
 /**
  * Everything the console serves besides its own files, behind sign-in:
  *
- *   /api/auth/*          sign-in, sign-up, sign-out, the current session (public)
+ *   /api/auth/*          sign-in, sign-up, sign-out, the current session (public); with single
+ *                        sign-on for Executor, the OpenID Connect provider's endpoints too
  *   /api/console/*       people and the invite code
  *   /api/zero/query      named queries, for the sync server
  *   /api/web/*           browser sessions, with WebSockets -> WEB_HOST_URL
@@ -14,12 +15,16 @@
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { Readable } from 'node:stream';
-import { makeAuth, type User } from './auth.ts';
+import { makeAuth, type Sso, type User } from './auth.ts';
 import { handleQuery } from './query.ts';
 
 export type GatewayOptions = {
   readonly databaseUrl: string;
   readonly publicUrl?: string | undefined;
+  /** The path the console is served under, when it is not the top of its address. */
+  readonly base?: string | undefined;
+  /** Single sign-on for Executor, when the deployment has set its secret. */
+  readonly sso?: Sso | undefined;
   readonly ops: URL;
   readonly zero: URL;
   readonly web: URL;

@@ -1,7 +1,8 @@
 {
   "TCP": {
     "443": { "HTTPS": true },
-    "3001": { "HTTPS": true }
+    "3001": { "HTTPS": true },
+    "4400": { "HTTPS": true }
   },
   "Web": {
     "${TS_CERT_DOMAIN}:443": {
@@ -9,6 +10,9 @@
     },
     "${TS_CERT_DOMAIN}:3001": {
       "Handlers": { "/": { "Proxy": "http://console:3001" } }
+    },
+    "${TS_CERT_DOMAIN}:4400": {
+      "Handlers": { "/": { "Proxy": "http://executor:4400" } }
     }
   }
 }

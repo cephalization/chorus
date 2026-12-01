@@ -16,7 +16,7 @@ it updates live:
 | Activity   | What the runtime did, newest first                                                             |
 | Classifier | Every decision with its probabilities, the reply/maybe/ignore split, latency                   |
 | System     | CPU, memory, event loop delay, speech and agent latencies, counters, deployment settings       |
-| Settings   | Models, secrets, your account, and for the owner: accounts and the invite code                 |
+| Settings   | Models, secrets, integrations, your account, and for the owner: accounts and the invite code   |
 
 Everything a person looks at is a tab that can be moved, split and closed. Tabs are opened
 from the side panel's four lists (Sessions, Files, Agents, Monitor) or by name from the

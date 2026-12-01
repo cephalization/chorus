@@ -6,12 +6,14 @@
  * code, which the owner reads and replaces in the console. Sessions are cookies; everything
  * the console serves except the app itself and the sign-in endpoints asks for one.
  */
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from 'node:http';
+import { oauthProvider } from '@better-auth/oauth-provider';
 import { betterAuth } from 'better-auth';
 import { APIError, createAuthMiddleware } from 'better-auth/api';
 import { getMigrations } from 'better-auth/db/migration';
 import { fromNodeHeaders, toNodeHandler } from 'better-auth/node';
+import { jwt } from 'better-auth/plugins';
 import pg from 'pg';
 
 export type Role = 'owner' | 'member';
@@ -38,6 +40,23 @@ export type Auth = {
   readonly newInvite: () => Promise<string>;
 };
 
+/**
+ * Single sign-on for Executor, the integrations service: the console answers as an OpenID
+ * Connect provider with Executor as its one client, so that "Continue with SSO" on Executor's
+ * sign-in page signs a person in with their console account and makes their Executor account
+ * the first time. It needs the console's address to be fixed and HTTPS (`publicUrl`), because
+ * Executor reads the provider's description from it and accepts nothing else.
+ */
+export type Sso = {
+  /** The secret Executor proves itself with; the same value is its SSO_CLIENT_SECRET. */
+  readonly clientSecret: string;
+  /** Where Executor takes the browser back: `<its address>/api/auth/callback/sso`. */
+  readonly redirectUri: string;
+};
+/** The client id Executor signs in as: its SSO_CLIENT_ID. */
+export const SSO_CLIENT = 'executor';
+const hashed = (secret: string) => createHash('sha256').update(secret).digest('base64url');
+
 const same = (a: string, b: string) => {
   const x = Buffer.from(a);
   const y = Buffer.from(b);
@@ -50,7 +69,16 @@ export const makeAuth = async (options: {
   readonly databaseUrl: string;
   /** The address people open the console at, when it is fixed (enables secure cookies on HTTPS). */
   readonly publicUrl?: string | undefined;
+  /** The path the console is served under, when it is not the top of its address. */
+  readonly base?: string | undefined;
+  readonly sso?: Sso | undefined;
 }): Promise<Auth> => {
+  const sso = options.sso && options.publicUrl?.startsWith('https://') ? options.sso : undefined;
+  if (options.sso && !sso) {
+    console.warn(
+      'Single sign-on for Executor is off: it needs CONSOLE_URL to be an https address.',
+    );
+  }
   const pool = new pg.Pool({
     connectionString: options.databaseUrl,
     options: '-c search_path=auth',
@@ -109,6 +137,39 @@ export const makeAuth = async (options: {
       cookieCache: { enabled: true, maxAge: 300 },
     },
     advanced: { cookiePrefix: 'chorus' },
+    ...(sso
+      ? {
+          // The JWT plugin's own route would hand a browser a token signed like an ID token.
+          disabledPaths: ['/token'],
+          plugins: [
+            jwt({
+              disableSettingJwtHeader: true,
+              jwks: { keyPairConfig: { alg: 'RS256' } },
+            }),
+            oauthProvider({
+              // Someone not signed in is sent to the console, which shows its sign-in.
+              loginPage: `${options.base ?? ''}/`,
+              consentPage: `${options.base ?? ''}/`,
+              scopes: ['openid', 'profile', 'email'],
+              // Executor on this machine is opened at http://localhost:4400: that one address
+              // is accepted as it is, and no other without TLS.
+              allowInsecureRedirectUri: (url) => url.href === sso.redirectUri,
+              // Executor's secret is given in the environment, so its hash is computed the
+              // same way here as where the client is written below.
+              storeClientSecret: { hash: async (secret) => hashed(secret) },
+              cachedTrustedClients: new Set([SSO_CLIENT]),
+              // Accounts here are made by the owner or with the owner's invite code, and that
+              // is what the console vouches for: nobody is sent a message to prove an address.
+              customIdTokenClaims: ({ user }) => ({
+                email: user.email,
+                email_verified: true,
+                name: user.name,
+              }),
+              customUserInfoClaims: () => ({ email_verified: true }),
+            }),
+          ],
+        }
+      : {}),
     hooks: {
       before: createAuthMiddleware(async (ctx) => {
         if (ctx.path !== '/sign-up/email') return;
@@ -133,6 +194,35 @@ export const makeAuth = async (options: {
 
   const migrations = await getMigrations(auth.options);
   await migrations.runMigrations();
+
+  if (sso) {
+    // Executor sends its secret in the body of the token request, which is what the client is
+    // written as accepting.
+    // Executor is the one client, written here rather than registered: its id and secret are
+    // the deployment's settings, it is the console's own service, and nobody is asked to consent.
+    const now = new Date();
+    await pool.query(
+      `insert into auth."oauthClient"
+         ("id", "clientId", "clientSecret", "name", "redirectUris", "skipConsent", "disabled",
+          "applicationType", "tokenEndpointAuthMethod", "grantTypes", "responseTypes", "scopes",
+          "requirePKCE", "createdAt", "updatedAt")
+       values ($1, $1, $2, 'Executor', $3::jsonb, true, false, 'web', 'client_secret_post',
+               $4::jsonb, $5::jsonb, $6::jsonb, false, $7, $7)
+       on conflict ("id") do update set
+         "clientSecret" = excluded."clientSecret", "redirectUris" = excluded."redirectUris",
+         "tokenEndpointAuthMethod" = excluded."tokenEndpointAuthMethod",
+         "updatedAt" = excluded."updatedAt"`,
+      [
+        SSO_CLIENT,
+        hashed(sso.clientSecret),
+        JSON.stringify([sso.redirectUri]),
+        JSON.stringify(['authorization_code']),
+        JSON.stringify(['code']),
+        JSON.stringify(['openid', 'profile', 'email']),
+        now,
+      ],
+    );
+  }
 
   const handler = toNodeHandler(auth);
   return {

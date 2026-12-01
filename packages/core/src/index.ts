@@ -421,3 +421,32 @@ export const Secrets = Context.Reference<{
     scrub: (text) => text,
   }),
 });
+
+/** The tools of the integrations service (Executor) a worker can call. */
+export type IntegrationTool = 'skills' | 'search' | 'describe' | 'call' | 'execute';
+
+/**
+ * The integrations service, as the agents' side of the runtime uses it: the apps, accounts and
+ * skills people keep in Executor, called with the connection of the person the work is for.
+ * The runtime holds each person's connection; a worker never sees it. With nothing provided
+ * there are no integrations.
+ */
+export const Integrations = Context.Reference<{
+  /** Whether this deployment has the service at all. */
+  readonly enabled: boolean;
+  /**
+   * Call one tool with the connection of the console account `accountId`. Never rejects:
+   * `ok` is false with a sentence the worker can act on (the person has not connected, the
+   * service did not answer, the tool reported an error).
+   */
+  readonly call: (
+    tool: IntegrationTool,
+    args: Record<string, unknown>,
+    accountId: string | undefined,
+  ) => Promise<{ readonly ok: boolean; readonly text: string }>;
+}>('@chorus/core/Integrations', {
+  defaultValue: () => ({
+    enabled: false,
+    call: async () => ({ ok: false, text: 'This deployment has no integrations service.' }),
+  }),
+});

@@ -8,6 +8,7 @@
     "build": "vp build"
   },
   "dependencies": {
+    "@better-auth/oauth-provider": "catalog:",
     "@fontsource-variable/geist": "^5.2.0",
     "@fontsource-variable/geist-mono": "^5.2.0",
     "@pierre/diffs": "1.6.4",

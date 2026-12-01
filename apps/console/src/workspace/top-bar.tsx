@@ -75,7 +75,11 @@ const VIEWS: ReadonlyArray<{ pane: Pane; label: string; words: string }> = [
   { pane: { kind: 'system' }, label: 'System', words: 'monitor cpu memory' },
   { pane: { kind: 'agents' }, label: 'Agents: latest turns', words: 'speaker worker' },
   { pane: { kind: 'details' }, label: 'Details of the session used last', words: 'info' },
-  { pane: { kind: 'settings' }, label: 'Settings', words: 'models account people secrets' },
+  {
+    pane: { kind: 'settings' },
+    label: 'Settings',
+    words: 'models account people secrets integrations executor',
+  },
 ];
 
 /**
