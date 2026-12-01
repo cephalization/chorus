@@ -1,5 +1,7 @@
 # Chorus
 
+![The Chorus console: the list of sessions grouped by what they need, the main room's transcript with a piece of work a worker finished, and the agents beside it](docs/images/console.png)
+
 An agent you talk to, on your own machine, for software development. You open a session in the
 browser, alone or with collaborators, and type or join its voice call. A speaker agent answers
 aloud; background workers read and change code in a sandbox, run it, and show what they did.
@@ -79,7 +81,7 @@ Nothing needs a public port. Conversations are written to the `chorus-data` volu
   only when the owner asked for the work to be delivered.
 - **Seeing what happened.** Each piece of work is a row in the transcript with the worker's
   latest report. Files, pages and screenshots a worker shows open beside the conversation, a
-  running server has a preview, and the owner has a terminal in the sandbox.
+  running server has a preview, and there is a terminal in the sandbox.
 - **Finding things.** The "Go to" field (⌘K or Ctrl K) opens any session, file, agent or view
   by name. The console works on a phone.
 
@@ -92,7 +94,8 @@ Nothing needs a public port. Conversations are written to the `chorus-data` volu
   again, and removed from command output. A command that was given a secret can still send it
   somewhere, so give a token the narrowest scope that does the work.
 - **Everyone with an account sees everything.** Every session, transcript and file, and the
-  model settings. Only the owner manages accounts, and only the owner has a terminal.
+  model settings, and anyone can open a terminal in the sandbox. Only the owner manages
+  accounts.
 - **Who may ask for what is an instruction, not a mechanism.** The agents are told that pushes,
   pull requests and deletions need the owner to have asked. Nothing stops a model that
   ignores it.
