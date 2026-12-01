@@ -121,6 +121,8 @@ export const makeProjector = (options: ProjectorOptions) => {
           spaceId: null,
           repo: null,
           previewPort: null,
+          checkoutDir: null,
+          checkoutBranch: null,
           callers: {},
           archivedAt: null,
           work: null,
@@ -371,6 +373,19 @@ export const makeProjector = (options: ProjectorOptions) => {
         };
         break;
       }
+      case 'checkout':
+        s.checkoutDir = e.dir;
+        s.checkoutBranch = e.branch;
+        line(
+          live,
+          e.t,
+          'note',
+          `The worker is working in ${e.dir.replace(/^\/data(?=\/)/, '')}${e.branch ? ` on branch ${e.branch}` : ''}`,
+        );
+        break;
+      case 'edited':
+        line(live, e.t, 'note', `${e.by} edited ${e.path} in the console`);
+        break;
       case 'repo':
         s.repo = e.repo;
         line(

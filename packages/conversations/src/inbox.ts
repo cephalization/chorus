@@ -177,6 +177,23 @@ export type ConversationEvent =
       readonly by?: string | undefined;
     }
   | {
+      /**
+       * The git checkout this session's worker is using: the directory and branch its last
+       * command ended in. The latest one counts. `dir` is as the sandbox sees it.
+       */
+      readonly type: 'checkout';
+      readonly t: number;
+      readonly dir: string;
+      readonly branch: string | null;
+    }
+  | {
+      /** A person changed a file of this session's checkout in the console. */
+      readonly type: 'edited';
+      readonly t: number;
+      readonly path: string;
+      readonly by: string;
+    }
+  | {
       /** A participant stopped the agent's speech on purpose (a stop button). */
       readonly type: 'interrupt';
       readonly t: number;

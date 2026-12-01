@@ -81,7 +81,8 @@ Nothing needs a public port. Conversations are written to the `chorus-data` volu
   only when the owner asked for the work to be delivered.
 - **Seeing what happened.** Each piece of work is a row in the transcript with the worker's
   latest report. Files, pages and screenshots a worker shows open beside the conversation, a
-  running server has a preview, and there is a terminal in the sandbox.
+  running server has a preview, and there is a terminal in the sandbox. A session's Changes
+  tab shows the diff of what its worker changed, where you can comment on lines and edit files.
 - **Finding things.** The "Go to" field (⌘K or Ctrl K) opens any session, file, agent or view
   by name. The console works on a phone.
 

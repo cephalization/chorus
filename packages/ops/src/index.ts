@@ -15,6 +15,7 @@ import {
   readFileUnder,
   removeFileUnder,
   writeFileUnder,
+  writtenAt,
 } from './files.ts';
 import { makeProjector, type OpsEvent } from './project.ts';
 import type { RuntimeRow } from './rows.ts';
@@ -245,7 +246,9 @@ export type OpsOptions = {
  *   GET    /api/file/raw?path=  the file's bytes: pictures, sound and video inline (with Range),
  *                             anything else as a download
  *   PUT    /api/file?path=    write a file (the request body is its contents); one under files/ that
- *                             looks like a credential is refused with 409 unless &anyway=1
+ *                             looks like a credential is refused with 409 unless &anyway=1.
+ *                             With &since=<mtime>, the write is refused with 412 when the file
+ *                             was written after that: an editor does not overwrite newer work
  *   DELETE /api/file?path=    delete a file
  *   GET    /api/secrets       the secrets by name (never a value), and, for the owner, the
  *                             files under /files that look like credentials
@@ -404,6 +407,20 @@ const server = (options: OpsOptions) =>
               error: `This looks like ${reason}. A file here can be read by every agent and by everyone signed in.`,
               credential: reason,
             });
+          }
+          // An editor says when it read the file; anything written since is not overwritten.
+          const since = url.searchParams.get('since');
+          if (since !== null) {
+            const now = await writtenAt(ops.home, path);
+            if (now === undefined || now !== Math.round(Number(since))) {
+              return json(res, 412, {
+                error:
+                  now === undefined
+                    ? 'This file was deleted while you were editing it.'
+                    : 'This file was changed on disk while you were editing it.',
+                changed: true,
+              });
+            }
           }
           const written = await writeFileUnder(ops.home, path, content);
           if (!written) return json(res, 400, { error: 'that path cannot be written' });

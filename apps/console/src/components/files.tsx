@@ -3,11 +3,13 @@
  * load this module lazily.
  */
 import { File as CodeFile, MultiFileDiff } from '@pierre/diffs/react';
+import type { GitStatusEntry } from '@pierre/trees';
 import { FileTree as PierreTree, useFileTree } from '@pierre/trees/react';
-import { FileQuestion, FolderTree, Trash2, Upload } from 'lucide-react';
+import { FileQuestion, FolderTree, Pencil, Trash2, Upload } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent } from 'react';
 import { AddFile } from '@/components/add-file';
 import { Blank } from '@/components/blank';
+import { FileEditor } from '@/components/file-editor';
 import { Frame, PaneHeader } from '@/components/layout';
 import { AgentMarkdown } from '@/components/markdown';
 import { PageFrame, isPage } from '@/components/page-frame';
@@ -30,6 +32,7 @@ import {
   UPLOAD_FOLDER,
   deleteFile,
   expandedWithin,
+  inRepository,
   listUnder,
   joinPath,
   putFile,
@@ -64,18 +67,26 @@ const treeStyle = {
   '--trees-font-size-override': '13px',
 } as CSSProperties;
 
-const Tree = ({
+export const Tree = ({
   paths,
   selected,
   onOpen,
   onExpand,
+  status,
+  search = true,
+  budget = 60,
 }: {
   /** Files, and directories listed without their contents (those end in a slash). */
   paths: readonly string[];
   selected?: string | undefined;
   onOpen: (path: string) => void;
   /** A directory listed without its contents was picked: fetch them. */
-  onExpand: (directory: string) => void;
+  onExpand?: ((directory: string) => void) | undefined;
+  /** How git sees some of the files (added, modified, …), marked on their rows. */
+  status?: readonly GitStatusEntry[] | undefined;
+  search?: boolean;
+  /** About how many rows to show open at first. */
+  budget?: number;
 }) => {
   const latest = useRef(paths);
   const handlers = useRef({ onOpen, onExpand });
@@ -84,18 +95,19 @@ const Tree = ({
   const awaited = useRef(new Set<string>());
   const { model } = useFileTree({
     paths,
-    search: true,
+    search,
     density: 'compact',
     icons: 'standard',
     initialExpansion: 'closed',
-    initialExpandedPaths: expandedWithin(paths, 60, selected),
+    initialExpandedPaths: expandedWithin(paths, budget, selected),
+    ...(status ? { gitStatus: status } : {}),
     ...(selected ? { initialSelectedPaths: [selected] } : {}),
     onSelectionChange: (picked) => {
       const path = picked[0];
       if (!path || !latest.current.includes(path)) return;
       if (!path.endsWith('/')) return handlers.current.onOpen(path);
       awaited.current.add(path);
-      handlers.current.onExpand(path);
+      handlers.current.onExpand?.(path);
     },
   });
   const key = paths.join('\n');
@@ -112,7 +124,9 @@ const Tree = ({
     for (const dir of fetched) awaited.current.delete(dir);
     if (added.length + removed.length > 400 && !fetched.length) {
       // A repository arrived or left: start again from a tree that fits.
-      return model.resetPaths(paths, { initialExpandedPaths: expandedWithin(paths, 60, selected) });
+      return model.resetPaths(paths, {
+        initialExpandedPaths: expandedWithin(paths, budget, selected),
+      });
     }
     model.batch([
       ...removed.map((path) => ({ type: 'remove', path }) as const),
@@ -123,6 +137,10 @@ const Tree = ({
       if (item && 'expand' in item) item.expand();
     }
   }, [key]);
+  const statusKey = status?.map((entry) => `${entry.path}:${entry.status}`).join('\n');
+  useEffect(() => {
+    if (status) model.setGitStatus(status);
+  }, [statusKey]);
   return <PierreTree model={model} className="h-full" style={treeStyle} />;
 };
 
@@ -290,6 +308,8 @@ export const FileViewer = ({
   // Markdown and generated pages open drawn; their source is one click away.
   const drawn = path.endsWith('.md') || isPage(path);
   const [view, setView] = useState<View>(drawn ? 'rendered' : 'file');
+  /** The file as it was read when the person began editing it. */
+  const [editing, setEditing] = useState<FileContent>();
 
   useEffect(() => {
     let stale = false;
@@ -319,6 +339,11 @@ export const FileViewer = ({
   // The version changes when the file is written again, so the picture or sound is reloaded.
   const source = `${rawUrl(file.path)}&v=${Math.round(file.mtime)}`;
   const shown = view === 'changes' && !changed ? 'file' : view;
+  // The conversations are the runtime's record, and a repository's files are edited from the
+  // session working on them.
+  const repository = inRepository(file.path);
+  const editable =
+    !file.binary && !file.truncated && !repository && !file.path.startsWith('conversations/');
   const options = {
     theme: THEMES,
     themeType: dark ? 'dark' : 'light',
@@ -337,8 +362,23 @@ export const FileViewer = ({
         }
       >
         {file.truncated && <ToneBadge tone="warn">first 512 KB</ToneBadge>}
-        {changed && <ToneBadge tone="live">changed since you opened it</ToneBadge>}
-        {!file.binary && (
+        {changed && !editing && <ToneBadge tone="live">changed since you opened it</ToneBadge>}
+        {repository && !file.binary && (
+          <ToneBadge
+            tone="muted"
+            className="hidden @md:inline-flex"
+            title="A file of a repository is edited from the Changes tab of the session working on it, which knows the checkout and branch in use."
+          >
+            read-only here
+          </ToneBadge>
+        )}
+        {editable && !editing && (
+          <Button variant="outline" size="sm" onClick={() => setEditing(file)}>
+            <Pencil />
+            <span className="sr-only @md:not-sr-only">Edit</span>
+          </Button>
+        )}
+        {!file.binary && !editing && (
           <Tabs value={shown} onValueChange={(next) => setView(next as View)}>
             <TabsList>
               {drawn && (
@@ -351,62 +391,78 @@ export const FileViewer = ({
             </TabsList>
           </Tabs>
         )}
-        {!file.path.startsWith('conversations/') && (
+        {!file.path.startsWith('conversations/') && !editing && (
           <Delete path={file.path} onDeleted={onDeleted} />
         )}
       </PaneHeader>
-      <div
-        className={cn(
-          'min-h-0 flex-1',
-          shown === 'rendered' && isPage(file.path) ? 'overflow-hidden' : 'overflow-auto',
-        )}
-      >
-        {file.binary && media ? (
-          <div className="flex min-h-full items-center justify-center p-6">
-            {media === 'image' ? (
-              <img src={source} alt={file.path} className="max-w-full rounded-md border" />
-            ) : media === 'audio' ? (
-              <audio src={source} controls preload="metadata" className="w-full max-w-xl" />
-            ) : (
-              <video
-                src={source}
-                controls
-                preload="metadata"
-                className="max-h-full max-w-full rounded-md border"
-              />
-            )}
-          </div>
-        ) : file.binary ? (
-          <Blank icon={FileQuestion} title="Not a text file" className="h-full">
-            <p>Its contents are not shown. Agents can still read it from their shell.</p>
-            <Button variant="outline" size="sm" asChild>
-              <a href={rawUrl(file.path)} download>
-                Download
-              </a>
-            </Button>
-          </Blank>
-        ) : shown === 'rendered' && isPage(file.path) ? (
-          <PageFrame path={file.path} version={Math.round(file.mtime)} />
-        ) : shown === 'rendered' ? (
-          <div className="mx-auto max-w-3xl p-6">
-            <AgentMarkdown text={file.content} />
-          </div>
-        ) : shown === 'changes' ? (
-          <MultiFileDiff
-            oldFile={{ name: file.path, contents: opened.current ?? '' }}
-            newFile={{ name: file.path, contents: file.content }}
-            options={{ ...options, diffStyle: 'unified' }}
-          />
-        ) : (
-          <CodeFile
-            file={{
-              name: file.path.endsWith('.jsonl') ? `${file.path}.json` : file.path,
-              contents: file.content,
+      {editing ? (
+        <div className="min-h-0 flex-1">
+          <FileEditor
+            based={editing}
+            disk={file}
+            onClose={() => setEditing(undefined)}
+            onSaved={(_, content) => {
+              // The person's own save is not "changed since you opened it".
+              opened.current = content;
+              setFile({ ...file, content });
+              setEditing(undefined);
             }}
-            options={options}
           />
-        )}
-      </div>
+        </div>
+      ) : (
+        <div
+          className={cn(
+            'min-h-0 flex-1',
+            shown === 'rendered' && isPage(file.path) ? 'overflow-hidden' : 'overflow-auto',
+          )}
+        >
+          {file.binary && media ? (
+            <div className="flex min-h-full items-center justify-center p-6">
+              {media === 'image' ? (
+                <img src={source} alt={file.path} className="max-w-full rounded-md border" />
+              ) : media === 'audio' ? (
+                <audio src={source} controls preload="metadata" className="w-full max-w-xl" />
+              ) : (
+                <video
+                  src={source}
+                  controls
+                  preload="metadata"
+                  className="max-h-full max-w-full rounded-md border"
+                />
+              )}
+            </div>
+          ) : file.binary ? (
+            <Blank icon={FileQuestion} title="Not a text file" className="h-full">
+              <p>Its contents are not shown. Agents can still read it from their shell.</p>
+              <Button variant="outline" size="sm" asChild>
+                <a href={rawUrl(file.path)} download>
+                  Download
+                </a>
+              </Button>
+            </Blank>
+          ) : shown === 'rendered' && isPage(file.path) ? (
+            <PageFrame path={file.path} version={Math.round(file.mtime)} />
+          ) : shown === 'rendered' ? (
+            <div className="mx-auto max-w-3xl p-6">
+              <AgentMarkdown text={file.content} />
+            </div>
+          ) : shown === 'changes' ? (
+            <MultiFileDiff
+              oldFile={{ name: file.path, contents: opened.current ?? '' }}
+              newFile={{ name: file.path, contents: file.content }}
+              options={{ ...options, diffStyle: 'unified' }}
+            />
+          ) : (
+            <CodeFile
+              file={{
+                name: file.path.endsWith('.jsonl') ? `${file.path}.json` : file.path,
+                contents: file.content,
+              }}
+              options={options}
+            />
+          )}
+        </div>
+      )}
     </Frame>
   );
 };

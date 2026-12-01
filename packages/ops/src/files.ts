@@ -249,6 +249,20 @@ export const writeFileUnder = async (
   }
 };
 
+/**
+ * When the file at a browser-supplied path was last written, in whole milliseconds, or
+ * undefined when there is no file there that may be written.
+ */
+export const writtenAt = async (root: string, path: string): Promise<number | undefined> => {
+  try {
+    const full = await writable(root, path);
+    const info = full ? await stat(full).catch(() => undefined) : undefined;
+    return info?.isFile() ? Math.round(info.mtimeMs) : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 /** Delete one file under `root`. False when there was nothing that may be deleted. */
 export const removeFileUnder = async (root: string, path: string): Promise<boolean> => {
   try {

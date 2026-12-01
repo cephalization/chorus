@@ -2,9 +2,12 @@ import { useQuery } from '@rocicorp/zero/react';
 import {
   Archive,
   ArchiveRestore,
+  Ellipsis,
+  FolderGit2,
   Info,
   ListChecks,
   MessagesSquare,
+  FileDiff,
   MonitorPlay,
   Pin,
   VolumeX,
@@ -17,13 +20,20 @@ import { CallControls, CallerNames, Callers } from '@/components/call';
 import { Composer } from '@/components/composer';
 import { DecisionSplit } from '@/components/decisions';
 import { Facts, Frame, PaneHeader, Stack } from '@/components/layout';
-import { RepoTag } from '@/components/repo-tag';
+import { RepoDialog } from '@/components/repo-tag';
 import { Panel } from '@/components/stat';
 import { Dot, ToneBadge } from '@/components/status';
 import { MoveBar } from '@/components/move-lines';
 import { Transcript, type Selecting, type TranscriptLine } from '@/components/transcript';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { previewAddress, previewOf, useUser } from '@/lib/auth';
 import {
@@ -82,6 +92,12 @@ const Details = ({ session, pinned }: { session: Session; pinned: boolean }) => 
               ['Room', session.roomId || '–'],
               ['Space', session.spaceId ?? '–'],
               ['Repository', session.repo ?? '–'],
+              [
+                'Checkout',
+                session.checkoutDir
+                  ? `${session.checkoutDir.replace(/^\/data(?=\/)/, '')}${session.checkoutBranch ? ` · ${session.checkoutBranch}` : ''}`
+                  : '–',
+              ],
               ['Preview', session.previewPort ? `sandbox port ${session.previewPort}` : '–'],
               ['Started', dateTime(session.startedAt)],
               ['Duration', <Elapsed since={session.startedAt} until={session.endedAt} />],
@@ -231,6 +247,7 @@ const Conversation = ({ session }: { session: Session }) => {
 
   // Choosing lines to move to another session: the owner any line, others their own.
   const [choosing, setChoosing] = useState(false);
+  const [repoOpen, setRepoOpen] = useState(false);
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
   const selecting = useMemo<Selecting | undefined>(
     () =>
@@ -315,6 +332,18 @@ const Conversation = ({ session }: { session: Session }) => {
           ) : live || web ? (
             <>
               Started <Ago t={session.startedAt} />
+              {session.repo && (
+                <>
+                  {' · '}
+                  <span className="font-mono">{session.repo}</span>
+                </>
+              )}
+              {session.checkoutBranch && (
+                <>
+                  {' · '}
+                  <span className="font-mono">{session.checkoutBranch}</span>
+                </>
+              )}
             </>
           ) : (
             `${dateTime(session.startedAt)} · ended: ${session.endReason ?? 'unknown'}`
@@ -327,8 +356,24 @@ const Conversation = ({ session }: { session: Session }) => {
             {live ? 'live' : 'ended'}
           </ToneBadge>
         )}
+        {session.checkoutDir && (
+          <Button
+            variant="ghost"
+            size="sm"
+            title={`What the worker has changed${session.checkoutBranch ? ` on ${session.checkoutBranch}` : ''}`}
+            onClick={() =>
+              open(
+                { kind: 'changes', id: session.id },
+                { beside: tabId({ kind: 'session', id: session.id }) },
+              )
+            }
+          >
+            <FileDiff />
+            <span className="sr-only @xl:not-sr-only">Changes</span>
+          </Button>
+        )}
         {session.previewPort != null && previews && (
-          <Button variant="outline" size="sm" asChild>
+          <Button variant="ghost" size="sm" asChild>
             <a
               href={previewOf(previews, session.id)}
               target="_blank"
@@ -336,31 +381,9 @@ const Conversation = ({ session }: { session: Session }) => {
               title={`Open the server the worker is showing (port ${session.previewPort} in the sandbox)`}
             >
               <MonitorPlay />
-              <span className="sr-only @md:not-sr-only">Preview</span>
+              <span className="sr-only @xl:not-sr-only">Preview</span>
             </a>
           </Button>
-        )}
-        {web && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant={choosing ? 'secondary' : 'ghost'}
-                size="icon"
-                className="size-8"
-                aria-label="Choose lines to move to another session"
-                aria-pressed={choosing}
-                onClick={() => {
-                  setChoosing((on) => !on);
-                  setChosen(new Set());
-                }}
-              >
-                <ListChecks />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom" className="max-w-64">
-              Choose lines that belong in another session and move them there.
-            </TooltipContent>
-          </Tooltip>
         )}
         {joinable && visible && !hears && !inCall && (
           <Tooltip>
@@ -379,27 +402,57 @@ const Conversation = ({ session }: { session: Session }) => {
             </TooltipContent>
           </Tooltip>
         )}
-        {!main && <RepoTag session={session} />}
-        {!main && (
-          <Tooltip>
-            <TooltipTrigger asChild>
+        {(web || !main) && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
               <Button
                 variant="ghost"
                 size="icon"
-                className="size-8"
-                aria-label={session.archivedAt ? 'Open this session again' : 'Archive this session'}
-                onClick={() => void setArchived(session.id, !session.archivedAt).catch(() => {})}
+                className="relative size-8"
+                aria-label="More for this session: move lines, repository, archive"
               >
-                {session.archivedAt ? <ArchiveRestore /> : <Archive />}
+                <Ellipsis />
+                <span
+                  className="absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
+                  aria-hidden="true"
+                />
               </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom" className="max-w-64">
-              {session.archivedAt
-                ? 'List this session as open again.'
-                : 'Stop listing this session as open. Nothing is deleted, and talking in it opens it again.'}
-            </TooltipContent>
-          </Tooltip>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-64">
+              {web && (
+                <DropdownMenuItem
+                  onSelect={() => {
+                    setChoosing((on) => !on);
+                    setChosen(new Set());
+                  }}
+                >
+                  <ListChecks />
+                  {choosing ? 'Stop choosing lines' : 'Choose lines to move…'}
+                </DropdownMenuItem>
+              )}
+              {!main && (
+                <DropdownMenuItem onSelect={() => setRepoOpen(true)}>
+                  <FolderGit2 />
+                  {session.repo ? 'Change the repository…' : 'Set a repository…'}
+                </DropdownMenuItem>
+              )}
+              {!main && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      void setArchived(session.id, !session.archivedAt).catch(() => {})
+                    }
+                  >
+                    {session.archivedAt ? <ArchiveRestore /> : <Archive />}
+                    {session.archivedAt ? 'Open this session again' : 'Archive this session'}
+                  </DropdownMenuItem>
+                </>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
         )}
+        {!main && <RepoDialog session={session} open={repoOpen} onOpenChange={setRepoOpen} />}
         {web && (
           <>
             {joinable ? (

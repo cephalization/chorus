@@ -41,8 +41,15 @@ import {
   isStopPhrase,
   type TranscriptLine,
 } from './classifier.ts';
+import { addChangesRoutes, checkoutOf, isSessionCheckout } from './changes.ts';
 import { pagePrompt, speakerPrompt, titlePrompt, workerPrompt } from './prompts.ts';
-import { Sandbox, WorkerSandbox, readNote as readNoteFile, workspaceFile } from './sandbox.ts';
+import {
+  Sandbox,
+  WorkerSandbox,
+  readNote as readNoteFile,
+  workspaceFile,
+  type Checkout,
+} from './sandbox.ts';
 import { WebFetch } from './web.ts';
 import { AgentModels, type AgentRole } from './models.ts';
 
@@ -846,6 +853,25 @@ export const AgentRuntime = Layer.effectDiscard(
           ? 'The preview is off.'
           : `People can open it with the Preview button of this conversation in the console (port ${port}). Tell them it is there.`;
       });
+    /** The checkout last recorded for each conversation, so most commands record nothing. */
+    const recorded = new Map<string, string>();
+    /**
+     * A worker's command ended in this git checkout while it worked for a conversation: when
+     * that is a new directory or branch for the conversation, it is written into it.
+     */
+    const checkout = (sessionId: string, at: Checkout) =>
+      Effect.gen(function* () {
+        const key = `${at.dir}\n${at.branch ?? ''}`;
+        if (recorded.get(sessionId) === key) return;
+        const events = yield* inbox.read(sessionId).pipe(Effect.orElseSucceed(() => []));
+        if (events.length === 0 || !isSessionCheckout(events, at)) return;
+        recorded.set(sessionId, key);
+        const last = checkoutOf(events);
+        if (last?.dir === at.dir && last.branch === at.branch) return;
+        yield* inbox
+          .append(sessionId, { type: 'checkout', t: Date.now(), dir: at.dir, branch: at.branch })
+          .pipe(Effect.orElseSucceed(() => undefined));
+      });
     const realHome = realpath(resolve(cfg.home)).catch(() => resolve(cfg.home));
 
     const makeWorker = (index: number, within: Scope.Scope) =>
@@ -860,6 +886,7 @@ export const AgentRuntime = Layer.effectDiscard(
         progress,
         show,
         preview,
+        checkout,
         page: (request) => page(request),
         // A secret is given for the conversation the worker is working for, on behalf of
         // whoever asked for that work; each use is written into that conversation.
@@ -2032,6 +2059,15 @@ export const AgentRuntime = Layer.effectDiscard(
         id: request.header('x-chorus-user-id') ?? '',
         name: decodeURIComponent(request.header('x-chorus-user-name') ?? '') || 'Someone',
         owner: request.header('x-chorus-user-owner') === '1',
+      });
+      const sandboxUrl = yield* Config.String('SANDBOX_URL').pipe(Config.option);
+      addChangesRoutes(routes.value, {
+        home: () => realHome,
+        sandboxUrl: Option.getOrUndefined(sandboxUrl) || undefined,
+        read: (sessionId) => Effect.runPromise(inbox.read(sessionId)),
+        append: (sessionId, event) => Effect.runPromise(inbox.append(sessionId, event)),
+        scrub: secrets.scrub,
+        tell: (sessionId, line) => jobs.get(sessionId)?.slot.agent.tell(line, false),
       });
       // PUT { sessionId, archived }: anyone signed in archives a session or opens it again.
       // Nothing is deleted by it, and a new message in the session undoes it.

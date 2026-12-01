@@ -1,10 +1,15 @@
 import { useQuery } from '@rocicorp/zero/react';
-import { FolderGit2 } from 'lucide-react';
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
-import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field';
+import { Field, FieldError, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Spinner } from '@/components/ui/spinner';
 import { at } from '@/lib/base';
 import { queries } from '@/zero/queries';
@@ -58,22 +63,34 @@ export const RecentRepos = ({
   ) : null;
 
 /**
- * The session's repository in its header: shows `owner/name`, and opens a form to set, change
- * or remove it. The agents are told the repository at the start of each of their turns.
+ * A form to set, change or remove the repository a session is about, opened from the menu in
+ * the session's header. The agents are told the repository at the start of each of their turns.
  */
-export const RepoTag = ({ session }: { session: Session }) => {
-  const [open, setOpen] = useState(false);
+export const RepoDialog = ({
+  session,
+  open,
+  onOpenChange,
+}: {
+  session: Session;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) => {
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const recent = useRecentRepos(session.repo);
+  useEffect(() => {
+    if (!open) return;
+    setValue(session.repo ?? '');
+    setError(undefined);
+  }, [open]);
 
   const save = async (repo: string) => {
     setBusy(true);
     setError(undefined);
     try {
       await setSessionRepo(session.id, repo);
-      setOpen(false);
+      onOpenChange(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -86,30 +103,14 @@ export const RepoTag = ({ session }: { session: Session }) => {
   };
 
   return (
-    <Popover
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        if (next) {
-          setValue(session.repo ?? '');
-          setError(undefined);
-        }
-      }}
-    >
-      <PopoverTrigger asChild>
-        <Button
-          variant="ghost"
-          size="sm"
-          className={session.repo ? 'max-w-56 font-mono text-xs' : 'text-muted-foreground'}
-          title={session.repo ? `Repository: ${session.repo}` : 'Set the repository'}
-        >
-          <FolderGit2 />
-          <span className={session.repo ? 'hidden truncate @md:inline' : 'sr-only @xl:not-sr-only'}>
-            {session.repo ?? 'Repository'}
-          </span>
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent align="end" className="w-80">
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Repository</DialogTitle>
+          <DialogDescription>
+            The agents work in this repository unless someone names another one.
+          </DialogDescription>
+        </DialogHeader>
         <form onSubmit={submit} className="flex flex-col gap-3">
           <Field>
             <FieldLabel htmlFor={`repo-${session.id}`}>GitHub repository</FieldLabel>
@@ -122,9 +123,6 @@ export const RepoTag = ({ session }: { session: Session }) => {
               autoComplete="off"
               spellCheck={false}
             />
-            <FieldDescription>
-              The agents work in this repository unless someone names another one.
-            </FieldDescription>
             {error && <FieldError>{error}</FieldError>}
           </Field>
           <RecentRepos repos={recent} onPick={setValue} />
@@ -150,7 +148,7 @@ export const RepoTag = ({ session }: { session: Session }) => {
             </Button>
           </div>
         </form>
-      </PopoverContent>
-    </Popover>
+      </DialogContent>
+    </Dialog>
   );
 };

@@ -2,8 +2,14 @@
 // processes they ask to leave running, and passes one port on to whoever opens the preview.
 // One dependency, `ws`, for the terminals' sockets.
 //
-//   POST /exec        { command, timeoutMs?, cwd?, env? }  ->  { stdout, stderr, exitCode, timedOut }
+//   POST /exec        { command, timeoutMs?, cwd?, env?, where? }  ->  { stdout, stderr, exitCode, timedOut }
 //                     One process group per command; whatever it leaves behind is killed.
+//                     With `where`, the answer also has `checkout`: the git checkout the
+//                     command's shell was in when it ended ({ dir, branch, origin }), if any.
+//   POST /changes     { dir }  ->  { dir, branch, base, against, files }   what the checkout at
+//                     `dir` has that its default branch does not, committed or not
+//   POST /changes/file { dir, base, path }  ->  { content, binary, truncated }   the file as it
+//                     was at `base`; content is null when it was not there
 //   POST /bg/start    { name, command, cwd?, env? }  a process that outlives the command
 //   GET  /bg          the processes started that way, running or ended
 //   GET  /bg/logs     ?name=&lines=                  the end of one's output
@@ -21,8 +27,18 @@
 //
 // A second listener (SANDBOX_PREVIEW_PORT, 8071) forwards every request and WebSocket to the
 // port previewed for the conversation named in the request's `x-chorus-preview` header. The `bgrun` and `preview` commands in the image call this API.
-import { spawn } from 'node:child_process';
-import { closeSync, mkdirSync, openSync, readFileSync, statSync } from 'node:fs';
+import { execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import {
+  closeSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { createServer, request } from 'node:http';
 import { connect } from 'node:net';
 import { join } from 'node:path';
@@ -57,11 +73,121 @@ const collector = () => {
   };
 };
 
-const run = ({ command, timeoutMs, cwd, env }, onChild) =>
+/** Run git with these arguments in `dir`; its output, or undefined when it failed. */
+const git = (dir, args, maxBuffer = 4 * 1024 * 1024, encoding = 'utf8') =>
+  new Promise((resolve) => {
+    execFile(
+      'git',
+      ['-C', dir, ...args],
+      { timeout: 15_000, maxBuffer, encoding, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } },
+      (error, stdout) => resolve(error ? undefined : stdout),
+    );
+  });
+
+/** The git checkout a directory is in: its top directory, branch and origin. */
+const checkoutAt = async (dir) => {
+  const top = (await git(dir, ['rev-parse', '--show-toplevel']))?.trim();
+  if (!top) return undefined;
+  const branch = (await git(top, ['symbolic-ref', '--short', '-q', 'HEAD']))?.trim();
+  const origin = (await git(top, ['remote', 'get-url', 'origin']))?.trim();
+  return { dir: top, branch: branch || null, origin: origin || null };
+};
+
+/** A directory a person's request named, if it is one inside the workspace. */
+const workspaceDir = (dir) => {
+  try {
+    const root = realpathSync(WORKDIR);
+    const real = realpathSync(String(dir));
+    return (real === root || real.startsWith(`${root}/`)) && statSync(real).isDirectory()
+      ? real
+      : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * The commit a checkout's changes are counted from: where its branch left the repository's
+ * default branch. `against` names that branch.
+ */
+const baseOf = async (dir) => {
+  const head = (
+    await git(dir, ['symbolic-ref', '--short', '-q', 'refs/remotes/origin/HEAD'])
+  )?.trim();
+  for (const against of [head, 'origin/main', 'origin/master', 'main', 'master']) {
+    if (!against) continue;
+    const base = (await git(dir, ['merge-base', 'HEAD', against]))?.trim();
+    if (base) return { base, against };
+  }
+  return undefined;
+};
+
+const STATUS = { A: 'added', D: 'deleted', M: 'modified', R: 'renamed', T: 'modified' };
+const MAX_CHANGED = 2000;
+
+/** Every file the checkout has changed since its base, and files git does not know yet. */
+const changes = async (dir) => {
+  const checkout = await checkoutAt(dir);
+  if (!checkout) return undefined;
+  const found = await baseOf(checkout.dir);
+  if (!found) return { ...checkout, base: null, against: null, files: [] };
+  const files = [];
+  // -z: NUL between fields, and a rename is three of them (status, from, to).
+  const diff = (await git(checkout.dir, ['diff', '--name-status', '-z', '-M', found.base])) ?? '';
+  const fields = diff.split('\0');
+  for (let i = 0; i < fields.length - 1;) {
+    const code = fields[i++];
+    const status = STATUS[code[0]];
+    if (code[0] === 'R' || code[0] === 'C') {
+      const from = fields[i++];
+      const path = fields[i++];
+      files.push(code[0] === 'R' ? { path, status: 'renamed', from } : { path, status: 'added' });
+    } else {
+      const path = fields[i++];
+      if (status && path) files.push({ path, status });
+    }
+  }
+  const untracked =
+    (await git(checkout.dir, ['ls-files', '--others', '--exclude-standard', '-z'])) ?? '';
+  for (const path of untracked.split('\0')) if (path) files.push({ path, status: 'untracked' });
+  return {
+    ...checkout,
+    base: found.base,
+    against: found.against,
+    files: files.slice(0, MAX_CHANGED),
+    ...(files.length > MAX_CHANGED ? { more: files.length - MAX_CHANGED } : {}),
+  };
+};
+
+const MAX_SHOWN = 512 * 1024;
+
+/** One file as it was at a commit. `content` is null when the commit does not have it. */
+const fileAt = async (dir, base, path) => {
+  if (!/^[0-9a-f]{7,64}$/.test(String(base))) return undefined;
+  if (typeof path !== 'string' || !path || path.includes('\0') || path.startsWith('-')) {
+    return undefined;
+  }
+  const bytes = await git(dir, ['show', `${base}:${path}`], 32 * 1024 * 1024, 'buffer');
+  if (!bytes) return { content: null, binary: false, truncated: false };
+  const binary = bytes.subarray(0, 8192).includes(0);
+  return {
+    content: binary ? '' : bytes.subarray(0, MAX_SHOWN).toString('utf8'),
+    binary,
+    truncated: bytes.length > MAX_SHOWN,
+  };
+};
+
+const run = ({ command, timeoutMs, cwd, env, where }, onChild) =>
   new Promise((resolve) => {
     const stdout = collector();
     const stderr = collector();
-    const child = spawn('bash', ['-c', command], {
+    // Each command is a new shell, so the directory it ended in is written down as it exits.
+    // A command that sets its own EXIT trap replaces this one, and then nothing is reported.
+    const whereFile = where ? join(tmpdir(), `where-${randomUUID()}`) : undefined;
+    const script = whereFile
+      ? `trap 'pwd -P > ${whereFile} 2>/dev/null' EXIT; ${command}`
+      : command;
+    const child = spawn('bash', ['-c', script], {
       cwd: cwd ?? WORKDIR,
       // Variables for this one command (the secrets it named), over the service's own.
       ...(env && typeof env === 'object' ? { env: { ...process.env, ...env } } : {}),
@@ -90,14 +216,25 @@ const run = ({ command, timeoutMs, cwd, env }, onChild) =>
       clearTimeout(timer);
       resolve({ stdout: '', stderr: String(error), exitCode: 127, timedOut: false });
     });
-    child.on('close', (code, signal) => {
+    child.on('close', async (code, signal) => {
       clearTimeout(timer);
       kill(); // background jobs the command left behind
+      let checkout;
+      if (whereFile) {
+        try {
+          const ended = readFileSync(whereFile, 'utf8').trim();
+          rmSync(whereFile, { force: true });
+          checkout = ended ? await checkoutAt(ended) : undefined;
+        } catch {
+          // The shell was killed before it could say, or the command replaced the trap.
+        }
+      }
       resolve({
         stdout: stdout.text(),
         stderr: stderr.text(),
         exitCode: code ?? (signal ? 137 : 1),
         timedOut,
+        ...(checkout ? { checkout } : {}),
       });
     });
   });
@@ -397,6 +534,17 @@ const api = createServer(async (req, res) => {
       if (port === undefined) previews.delete(session);
       else previews.set(session, port);
       return json(res, 200, { previews: Object.fromEntries(previews) });
+    }
+    if (url.pathname === '/changes' || url.pathname === '/changes/file') {
+      const dir = workspaceDir(input.dir);
+      if (!dir) return json(res, 404, { error: 'no such directory in the workspace' });
+      const answer =
+        url.pathname === '/changes'
+          ? await changes(dir)
+          : await fileAt(dir, input.base, input.path);
+      return answer
+        ? json(res, 200, answer)
+        : json(res, 404, { error: 'not a git checkout, or not a file in it' });
     }
     if (url.pathname !== '/exec') return json(res, 404, { error: 'not found' });
     if (typeof input.command !== 'string') return json(res, 400, { error: 'command is required' });

@@ -40,6 +40,8 @@ create table if not exists session (
 );
 alter table session add column if not exists repo text;
 alter table session add column if not exists preview_port integer;
+alter table session add column if not exists checkout_dir text;
+alter table session add column if not exists checkout_branch text;
 alter table session add column if not exists callers jsonb not null default '{}';
 alter table session add column if not exists archived_at double precision;
 alter table session add column if not exists work jsonb;

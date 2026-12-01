@@ -9,11 +9,26 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vite-plus/test';
-import { listFiles, readFileUnder, removeFileUnder, writeFileUnder } from '../src/files.ts';
+import {
+  listFiles,
+  readFileUnder,
+  removeFileUnder,
+  writeFileUnder,
+  writtenAt,
+} from '../src/files.ts';
 
 const text = (s: string) => new TextEncoder().encode(s);
 
 describe('workspace files', () => {
+  it('says when a file was last written, which is what a read of it reports', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'chorus-files-'));
+    await writeFileUnder(root, 'notes/a.md', text('one'));
+    const read = await readFileUnder(root, 'notes/a.md');
+    expect(await writtenAt(root, 'notes/a.md')).toBe(Math.round(read!.mtime));
+    expect(await writtenAt(root, 'notes/missing.md')).toBeUndefined();
+    expect(await writtenAt(root, '../outside')).toBeUndefined();
+  });
+
   it('writes a file with its directories, readable by its owner only, and deletes it', async () => {
     const root = mkdtempSync(join(tmpdir(), 'chorus-files-'));
     const written = await writeFileUnder(root, '/files/keys/token', text('abc'));

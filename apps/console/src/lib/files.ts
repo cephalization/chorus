@@ -22,10 +22,25 @@ export class LooksLikeCredential extends Error {
   }
 }
 
+/** The runtime did not write a file because it was written again after the editor read it. */
+export class ChangedOnDisk extends Error {}
+
+/**
+ * Whether a file belongs to a repository's checkout. Those are changed from a session's
+ * Changes tab, which knows the checkout and branch its worker is using; the Files tab shows
+ * every checkout there is and cannot say which one a session's work is in.
+ */
+export const inRepository = (path: string) => /^work\/repos\/[^/]+\//.test(path);
+
 const answer = async <A>(res: Response): Promise<A> => {
   if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string; credential?: string };
+    const body = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      credential?: string;
+      changed?: boolean;
+    };
     const message = body.error ?? `the file API answered ${res.status}`;
+    if (body.changed) throw new ChangedOnDisk(message);
     throw body.credential ? new LooksLikeCredential(message, body.credential) : new Error(message);
   }
   return (await res.json()) as A;
@@ -57,6 +72,15 @@ export const readFile = (path: string) => fetch(url(path)).then(answer<FileConte
  */
 export const putFile = (path: string, content: Blob | string, anyway = false) =>
   fetch(`${url(path)}${anyway ? '&anyway=1' : ''}`, { method: 'PUT', body: content }).then(
+    answer<FileInfo>,
+  );
+
+/**
+ * Save an edited file. `since` is the write time the editor read it at: when the file was
+ * written again after that, nothing is saved and `ChangedOnDisk` is thrown.
+ */
+export const saveFile = (path: string, content: string, since: number) =>
+  fetch(`${url(path)}&since=${Math.round(since)}`, { method: 'PUT', body: content }).then(
     answer<FileInfo>,
   );
 

@@ -4,10 +4,19 @@ import { Secrets } from '@chorus/core';
 import { Config, Context, Effect, Layer, Option, Semaphore } from 'effect';
 import { Bash, ReadWriteFs } from 'just-bash';
 
+/** A git checkout: its top directory, the branch it is on, and where its origin is. */
+export type Checkout = {
+  readonly dir: string;
+  readonly branch: string | null;
+  readonly origin: string | null;
+};
+
 export type ExecResult = {
   readonly stdout: string;
   readonly stderr: string;
   readonly exitCode: number;
+  /** Asked for with `where`: the git checkout the command's shell was in when it ended. */
+  readonly checkout?: Checkout | undefined;
 };
 
 export type ExecOptions = {
@@ -18,6 +27,11 @@ export type ExecOptions = {
    * the command line, so they are in no trace, and the output is scrubbed of them.
    */
   readonly env?: Readonly<Record<string, string>> | undefined;
+  /**
+   * Also report the git checkout the command ended in. Only the sandbox service does; a
+   * sandbox that cannot simply leaves `checkout` out.
+   */
+  readonly where?: boolean | undefined;
 };
 
 /**
@@ -163,11 +177,13 @@ export class WorkerSandbox extends Context.Service<WorkerSandbox, Sandbox['Servi
                   command,
                   timeoutMs: limit,
                   ...(options?.env ? { env: options.env } : {}),
+                  ...(options?.where ? { where: true } : {}),
                 }),
                 // The service enforces the limit; this only covers a service that stopped answering.
                 signal: AbortSignal.any([signal, AbortSignal.timeout(limit + 15_000)]),
               });
-              const body = (await res.json()) as Partial<ExecResult> & {
+              const body = (await res.json()) as Partial<Omit<ExecResult, 'checkout'>> & {
+                checkout?: Partial<Checkout>;
                 timedOut?: boolean;
                 error?: string;
               };
@@ -185,6 +201,15 @@ export class WorkerSandbox extends Context.Service<WorkerSandbox, Sandbox['Servi
                   maxOutput,
                 ),
                 exitCode: r.exitCode ?? 1,
+                ...(typeof r.checkout?.dir === 'string'
+                  ? {
+                      checkout: {
+                        dir: r.checkout.dir,
+                        branch: r.checkout.branch ?? null,
+                        origin: r.checkout.origin ?? null,
+                      },
+                    }
+                  : {}),
               })),
               Effect.catch((error) =>
                 Effect.succeed<ExecResult>({

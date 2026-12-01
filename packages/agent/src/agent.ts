@@ -27,7 +27,7 @@ import {
 import { CodexSessions } from './codex.ts';
 import { stringFields } from './json-fields.ts';
 import { AgentModels, type AgentRole, type Engine } from './models.ts';
-import { Sandbox, WorkerSandbox, workspaceFile } from './sandbox.ts';
+import { Sandbox, WorkerSandbox, workspaceFile, type Checkout } from './sandbox.ts';
 import { SpeakerTools, WorkerTools } from './tools.ts';
 import { WebFetch } from './web.ts';
 
@@ -456,21 +456,28 @@ const makeLoop = Effect.fnUntraced(function* (options: AgentOptions, tools: Tool
 });
 
 const shell =
-  (sandbox: Sandbox['Service']) =>
+  (
+    sandbox: Sandbox['Service'],
+    /** Given the git checkout each command ended in, when the sandbox reports one. */
+    ended?: (checkout: Checkout) => Effect.Effect<void>,
+  ) =>
   (
     params: { readonly command: string; readonly timeoutSeconds?: number | undefined },
     env?: Readonly<Record<string, string>>,
   ) =>
-    Effect.map(
-      sandbox.exec(params.command, {
+    Effect.gen(function* () {
+      const r = yield* sandbox.exec(params.command, {
         ...(params.timeoutSeconds ? { timeoutMs: Math.round(params.timeoutSeconds * 1000) } : {}),
         ...(env && Object.keys(env).length ? { env } : {}),
-      }),
-      (r) =>
+        ...(ended ? { where: true } : {}),
+      });
+      if (ended && r.checkout) yield* ended(r.checkout);
+      return (
         [r.stdout, r.stderr && `stderr: ${r.stderr}`, r.exitCode ? `exit code ${r.exitCode}` : '']
           .filter(Boolean)
-          .join('\n') || '(no output)',
-    );
+          .join('\n') || '(no output)'
+      );
+    });
 
 /** Everything that comes back from the web is somebody else's text. Say so, every time. */
 const UNTRUSTED =
@@ -718,6 +725,11 @@ export const makeWorkerAgent = Effect.fnUntraced(function* (
     /** Record which port a conversation's preview shows; `undefined` when it has none. */
     readonly preview: (sessionId: string, port: number | undefined) => Effect.Effect<string>;
     /**
+     * The git checkout a command of the worker ended in, for the conversation it is working
+     * for: how a session comes to know which directory and branch its work is in.
+     */
+    readonly checkout?: (sessionId: string, checkout: Checkout) => Effect.Effect<void>;
+    /**
      * The values of the secrets a command named, for the work this worker is doing now, or
      * the reasons they are not given. Without it the worker has no secrets.
      */
@@ -794,7 +806,13 @@ export const makeWorkerAgent = Effect.fnUntraced(function* (
           noticingRepeats(params.command)(
             Effect.gen(function* () {
               const names = params.secrets ?? [];
-              if (names.length === 0) return yield* shell(sandbox)(params);
+              const run = shell(sandbox, (checkout) => {
+                const sessionId = workingFor;
+                return sessionId && options.checkout
+                  ? options.checkout(sessionId, checkout)
+                  : Effect.void;
+              });
+              if (names.length === 0) return yield* run(params);
               const taken = yield* (
                 options.secrets?.(names, workingFor) ??
                   Effect.succeed<SecretsTaken>({
@@ -805,7 +823,7 @@ export const makeWorkerAgent = Effect.fnUntraced(function* (
               if (taken.refused.length) {
                 return `Not run. ${taken.refused.join(' ')} Say so in your handoff; do not look for another way in.`;
               }
-              return yield* shell(sandbox)(params, taken.env);
+              return yield* run(params, taken.env);
             }),
           ),
         ),

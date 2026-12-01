@@ -35,6 +35,9 @@ Chromium needs.
   shows its recent output again on return; it ends when its shell exits, when ended from the
   tab, or when the sandbox restarts. A terminal can read everything in the sandbox, including
   tokens placed in the workspace.
+- **Changes.** The console's Changes tab asks the sandbox which files a session's checkout
+  has changed (`git diff` against the commit where its branch left the default branch) and
+  for each file as it was at that commit. See [Console](console.md).
 - **Size.** `SANDBOX_MEMORY` (8g) and `SANDBOX_CPUS` (4) bound it.
 
 ## What the worker can reach

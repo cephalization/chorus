@@ -38,6 +38,9 @@ export type SessionRow = {
   repo: string | null;
   /** The sandbox port a worker is showing to the people in this session, if any. */
   previewPort: number | null;
+  /** The git checkout the session's worker is using, as the sandbox sees it, and its branch. */
+  checkoutDir: string | null;
+  checkoutBranch: string | null;
   /** Participant id to display name, for whoever is in the session's voice call now. */
   callers: Record<string, string>;
   /** When the session stopped being listed as open; null while it is listed. */

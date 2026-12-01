@@ -50,6 +50,8 @@ const session = table('session')
     spaceId: string().from('space_id').optional(),
     repo: string().optional(),
     previewPort: number().from('preview_port').optional(),
+    checkoutDir: string().from('checkout_dir').optional(),
+    checkoutBranch: string().from('checkout_branch').optional(),
     callers: json<Record<string, string>>(),
     archivedAt: number().from('archived_at').optional(),
     work: json<SessionWork>().optional(),

@@ -28,6 +28,7 @@ const Classifier = lazy(() =>
 );
 const Overview = lazy(() => import('@/panes/overview').then((m) => ({ default: m.Overview })));
 const PreviewPane = lazy(() => import('@/panes/preview').then((m) => ({ default: m.PreviewPane })));
+const ChangesPane = lazy(() => import('@/panes/changes').then((m) => ({ default: m.ChangesPane })));
 const Settings = lazy(() => import('@/panes/settings').then((m) => ({ default: m.Settings })));
 const System = lazy(() => import('@/panes/system').then((m) => ({ default: m.System })));
 
@@ -159,6 +160,8 @@ const Content = ({ tab }: { tab: TabNode<Pane> }) => {
       return <FileViewer path={pane.path} onDeleted={() => close(tab.id)} />;
     case 'preview':
       return <PreviewPane id={pane.id} />;
+    case 'changes':
+      return <ChangesPane id={pane.id} />;
     case 'terminal':
       return <TerminalPane id={pane.id} cwd={pane.cwd} />;
     case 'overview':

@@ -8,6 +8,7 @@ it updates live:
 | ---------- | ---------------------------------------------------------------------------------------------- |
 | Session    | One conversation: its transcript, work, files shown, the message box and the voice call        |
 | File       | A file of the workspace under `CHORUS_HOME`: text, a diff, a page, a picture, sound or video   |
+| Changes    | What a session's worker has changed: the changed files as a tree, and each one as a diff       |
 | Preview    | The server a worker is showing for a session                                                   |
 | Terminal   | A shell in the sandbox, for every account                                                     |
 | Agent      | One agent's turns: its prompt, the model output, its tool calls, tokens                        |
@@ -20,6 +21,27 @@ it updates live:
 Everything a person looks at is a tab that can be moved, split and closed. Tabs are opened
 from the side panel's four lists (Sessions, Files, Agents, Monitor) or by name from the
 "Go to" field (⌘K or Ctrl K) in the bar along the top.
+
+Editing files and reviewing changes:
+
+- **Files.** A text file opened from the Files list has an Edit button, except the
+  conversations (the runtime's record) and files inside a repository under `/work/repos`.
+  The editor is the one in [@pierre/diffs](https://diffs.com), which the console already draws
+  files and diffs with. Save (the button, or ⌘S / Ctrl S) sends the write time the file was
+  read at; when the file was written again since, by an agent or anyone else, nothing is
+  saved and the editor shows what is on disk now beside the edits.
+- **A session's checkout.** Each command a worker runs is a new shell, so the sandbox reports
+  the git checkout each one ended in, and the session keeps the latest directory and branch
+  (a session about a repository only counts checkouts of that repository). That is the
+  directory the Changes tab reads, whether the worker is in `/work/repos/<name>` or in a
+  worktree it added.
+- **Changes.** The Changes button in a session's header opens every file that differs from
+  where the branch left the repository's default branch, committed or not, with files git
+  does not know yet. A file there can be edited in that checkout: the save is noted in the
+  session's transcript and a worker at work in it is told to read the file again.
+- **Comments.** Select lines of a diff by their numbers to comment on them. Comments are kept
+  in the browser until "Send comments" types them into the session as one line, addressed to
+  the agent, with each file and line range.
 
 How it gets its data:
 

@@ -22,6 +22,25 @@ const projector = () => makeProjector({ boot: 'b', runtime: runtime() });
 const at = (t: number) => ({ t, agent: 'speaker', turn: 'speaker-1' });
 
 describe('projector', () => {
+  it("keeps the checkout a session's worker is using, and notes it and edits made in it", () => {
+    const p = projector();
+    p.take();
+    const feed = (event: object) =>
+      p.apply({ type: 'feed', conversationId: 's1', event } as Parameters<typeof p.apply>[0]);
+    feed({ type: 'session_started', t: 1, host: 'web', roomId: 'Fix the login' });
+    feed({ type: 'checkout', t: 2, dir: '/data/work/repos/app', branch: 'fix-login' });
+    feed({ type: 'edited', t: 3, path: 'src/login.ts', by: 'Sam' });
+    const batch = p.take()!;
+    expect(batch.upsert.session![0]).toMatchObject({
+      checkoutDir: '/data/work/repos/app',
+      checkoutBranch: 'fix-login',
+    });
+    expect(batch.upsert.line!.map((l) => l.text)).toEqual([
+      'The worker is working in /work/repos/app on branch fix-login',
+      'Sam edited src/login.ts in the console',
+    ]);
+  });
+
   it('draws the images sent with a line under it, and names a session by its latest title', () => {
     const p = projector();
     p.take();

@@ -150,6 +150,35 @@ export const resumeSession = async (sessionId: string): Promise<void> => {
 export const endSession = (sessionId: string) =>
   fetch(at(`/api/web/sessions/${encodeURIComponent(sessionId)}/end`), { method: 'POST' });
 
+/**
+ * Type one line into a session from outside its tab: a socket opened for that line. It
+ * resolves once the line is sent (false when the session could not be reached) and stays
+ * open a few seconds more, so that a caller who then opens the session's tab is not recorded
+ * as leaving and joining again.
+ */
+export const sayOnce = (sessionId: string, text: string) =>
+  new Promise<boolean>((resolve) => {
+    const url = new URL(
+      at(`/api/web/sessions/${encodeURIComponent(sessionId)}/socket`),
+      location.href,
+    );
+    url.protocol = url.protocol.replace('http', 'ws');
+    const ws = new WebSocket(url);
+    const giveUp = setTimeout(() => ws.close(), 10_000);
+    ws.onopen = () => {
+      clearTimeout(giveUp);
+      const message: ClientMessage = { type: 'text', text };
+      ws.send(JSON.stringify(message));
+      resolve(true);
+      setTimeout(() => ws.close(), 4000);
+    };
+    // Closed before it opened: the session could not be reached. After that, a no-op.
+    ws.onclose = () => {
+      clearTimeout(giveUp);
+      resolve(false);
+    };
+  });
+
 export type RoomState = 'idle' | 'connecting' | 'joined' | 'lost';
 
 /**

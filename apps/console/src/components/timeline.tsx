@@ -2,9 +2,11 @@ import {
   Bot,
   DoorOpen,
   Ear,
+  GitBranch,
   KeyRound,
   ListFilter,
   Mic,
+  Pencil,
   Play,
   Square,
   Volume2,
@@ -64,6 +66,23 @@ const describe = (row: TimelineEvent): [LucideIcon, Tone, ReactNode] => {
             ) : (
               <>{f.by ?? 'Someone'} removed the repository</>
             ),
+          ];
+        case 'checkout':
+          return [
+            GitBranch,
+            'muted',
+            <>
+              The worker is working in {f.dir.replace(/^\/data(?=\/)/, '')}
+              {f.branch ? ` on branch ${f.branch}` : ''}
+            </>,
+          ];
+        case 'edited':
+          return [
+            Pencil,
+            'info',
+            <>
+              {f.by} edited {f.path} in the console
+            </>,
           ];
         case 'utterance':
           return [
