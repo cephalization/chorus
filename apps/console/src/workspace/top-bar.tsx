@@ -84,7 +84,6 @@ const VIEWS: ReadonlyArray<{ pane: Pane; label: string; words: string }> = [
  */
 const useActions = () => {
   const { open, terminal } = useWorkspace();
-  const user = useUser();
   const focus = useFocus();
   const [session] = useQuery(queries.sessions.byId({ id: focus.sessionId ?? '' }));
   const [previews, setPreviews] = useState<string>();
@@ -94,18 +93,16 @@ const useActions = () => {
   const repo = session?.repo?.split('/')[1];
   const hasTerminal = [...focus.open].some((id) => id.startsWith('terminal:'));
   return {
-    /** Only the owner has a shell in the sandbox. */
-    terminal: user.owner
-      ? {
-          label: hasTerminal
-            ? 'Go to the terminal'
-            : repo
-              ? `New terminal in ${repo}`
-              : 'New terminal in the sandbox',
-          // A new one starts where the workers keep the repository of the session in view.
-          run: () => terminal(repo ? `/work/repos/${repo}` : undefined),
-        }
-      : undefined,
+    /** A shell in the sandbox, for every account. */
+    terminal: {
+      label: hasTerminal
+        ? 'Go to the terminal'
+        : repo
+          ? `New terminal in ${repo}`
+          : 'New terminal in the sandbox',
+      // A new one starts where the workers keep the repository of the session in view.
+      run: () => terminal(repo ? `/work/repos/${repo}` : undefined),
+    },
     preview:
       session && session.previewPort != null && previews
         ? {
@@ -198,15 +195,13 @@ const GoToList = ({ onOpenChange, actions, onNewSession }: Omit<GoToProps, 'open
             <Plus />
             New session
           </CommandItem>
-          {actions.terminal && (
-            <CommandItem
-              value="action terminal shell sandbox new"
-              onSelect={run(actions.terminal.run)}
-            >
-              <SquareTerminal />
-              {actions.terminal.label}
-            </CommandItem>
-          )}
+          <CommandItem
+            value="action terminal shell sandbox new"
+            onSelect={run(actions.terminal.run)}
+          >
+            <SquareTerminal />
+            {actions.terminal.label}
+          </CommandItem>
           {actions.preview && (
             <CommandItem value="action preview server worker" onSelect={run(actions.preview.run)}>
               <MonitorPlay />
@@ -601,11 +596,9 @@ export const TopBar = ({
           </span>
           <kbd className="font-mono text-[0.6875rem] max-md:hidden">{mac ? '⌘K' : 'Ctrl K'}</kbd>
         </Button>
-        {actions.terminal && (
-          <BarIcon label={actions.terminal.label} onClick={actions.terminal.run}>
-            <SquareTerminal />
-          </BarIcon>
-        )}
+        <BarIcon label={actions.terminal.label} onClick={actions.terminal.run}>
+          <SquareTerminal />
+        </BarIcon>
         {actions.preview && (
           <BarIcon
             label={actions.preview.label}

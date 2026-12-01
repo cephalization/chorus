@@ -26,14 +26,15 @@ Chromium needs.
   another origin. To reach it from another device, use the
   [Tailscale profile](console.md#on-your-tailnet), or publish that port the way you published the
   console and set `PREVIEW_URL` to its address.
-- **Terminal.** The owner can open a terminal with the button beside the console's "Go to"
+- **Terminal.** Anyone with an account can open a terminal with the button beside the console's "Go to"
   field, which selects the terminal already open when there is one: each is a tab
   with a real shell in the sandbox, as the same user the workers run as, with sudo, starting
   in the repository of the session in view. It is drawn by
   [ghostty-web](https://github.com/coder/ghostty-web), Ghostty's terminal core compiled to
   WebAssembly. A shell keeps running while its tab is closed or the page is reloaded and
   shows its recent output again on return; it ends when its shell exits, when ended from the
-  tab, or when the sandbox restarts. Other accounts cannot open one.
+  tab, or when the sandbox restarts. A terminal can read everything in the sandbox, including
+  tokens placed in the workspace.
 - **Size.** `SANDBOX_MEMORY` (8g) and `SANDBOX_CPUS` (4) bound it.
 
 ## What the worker can reach

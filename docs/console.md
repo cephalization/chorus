@@ -9,7 +9,7 @@ it updates live:
 | Session    | One conversation: its transcript, work, files shown, the message box and the voice call        |
 | File       | A file of the workspace under `CHORUS_HOME`: text, a diff, a page, a picture, sound or video   |
 | Preview    | The server a worker is showing for a session                                                   |
-| Terminal   | A shell in the sandbox, for the owner                                                          |
+| Terminal   | A shell in the sandbox, for every account                                                     |
 | Agent      | One agent's turns: its prompt, the model output, its tool calls, tokens                        |
 | Overview   | Live sessions, headline latencies, agent status, the activity feed                             |
 | Activity   | What the runtime did, newest first                                                             |
@@ -91,8 +91,8 @@ is served without an account, including the sync connection and the runtime's AP
 
 - The first account made is the owner. After that an account needs the invite code, which the
   owner reads and replaces in Settings. The owner can also remove accounts.
-- Every account can open every session and file and change the models; only the owner manages
-  people.
+- Every account can open every session and file, change the models and open a terminal in
+  the sandbox; only the owner manages people.
 - Accounts are an email and a password ([Better Auth](https://better-auth.com)), kept in the
   `auth` schema of the operations database, which the sync server does not follow. Emails are
   not verified and there is no password reset yet: the owner removes the account and the

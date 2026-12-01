@@ -151,7 +151,7 @@ export const TerminalPane = ({ id, cwd }: { id: string; cwd?: string | undefined
         }
       };
       socket.onclose = () =>
-        // A socket that never opened was turned away: terminals are the owner's.
+        // A socket that never opened was turned away: the deployment has no sandbox.
         setState((now) => (now === 'ended' ? now : opened ? 'lost' : 'refused'));
       terminal.onData((data) => {
         if (socket?.readyState === WebSocket.OPEN) socket.send(text.encode(data));
@@ -190,8 +190,7 @@ export const TerminalPane = ({ id, cwd }: { id: string; cwd?: string | undefined
   if (state === 'refused') {
     return (
       <Blank icon={SquareTerminal} title="No terminal here" className="h-full">
-        A terminal is a shell in the workers&apos; sandbox. Only the owner of this deployment can
-        open one, and the deployment needs a sandbox.
+        A terminal is a shell in the workers&apos; sandbox, and this deployment has no sandbox.
       </Blank>
     );
   }

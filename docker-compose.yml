@@ -74,7 +74,7 @@ services:
       # sandbox (`preview <port>` there), to signed-in people. PREVIEW_URL is its address when
       # that is not this host on PREVIEW_PORT, e.g. behind a proxy or a tunnel.
       SANDBOX_PREVIEW_URL: http://sandbox:8071
-      # The owner's terminals are shells in the sandbox, reached through the console.
+      # Terminals are shells in the sandbox, reached through the console.
       SANDBOX_URL: http://sandbox:8070
       PREVIEW_PUBLIC_PORT: ${PREVIEW_PORT:-3001}
       PREVIEW_URL: ${PREVIEW_URL:-}

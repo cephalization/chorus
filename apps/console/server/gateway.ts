@@ -249,10 +249,8 @@ export const makeGateway = async (options: GatewayOptions): Promise<Gateway> => 
       }
       if (path === '/api/terminals' || path === '/api/terminals/kill') {
         // A terminal is a shell in the sandbox with everything the workers have there,
-        // including the tokens people placed in the workspace: the owner's alone.
-        if (user.role !== 'owner') {
-          json(res, 403, { error: 'only the owner has terminals' });
-        } else if (!options.sandbox) {
+        // including the tokens people placed in the workspace. Every account may open one.
+        if (!options.sandbox) {
           json(res, 404, { error: 'this deployment has no sandbox' });
         } else {
           forward(req, res, options.sandbox, path.slice('/api'.length), {
@@ -329,8 +327,8 @@ export const makeGateway = async (options: GatewayOptions): Promise<Gateway> => 
         .then((user) => {
           if (!user) return void socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n');
           if (terminal) {
-            if (user.role !== 'owner' || !options.sandbox) {
-              return void socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+            if (!options.sandbox) {
+              return void socket.end('HTTP/1.1 404 Not Found\r\n\r\n');
             }
             // Only what a socket needs goes on: the sandbox is not given the console's cookies.
             const { cookie: _cookie, authorization: _auth, ...passed } = req.headers;
