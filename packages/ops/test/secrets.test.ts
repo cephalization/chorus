@@ -90,6 +90,10 @@ describe('secret store', () => {
     expect(others.env).toEqual({});
     expect(others.refused.join(' ')).toContain('belongs to Tony');
     expect(store.take(['GH_TOKEN'], { sessionId: 's', askerId: undefined }).env).toEqual({});
+    // Its owner allowed their accounts for work in this session: anyone's work there gets it.
+    expect(
+      store.take(['GH_TOKEN'], { sessionId: 's', askerId: 'u2', allowedIds: new Set(['u1']) }).env,
+    ).toEqual({ GH_TOKEN: TOKEN });
     const missing = store.take(['NOPE'], { sessionId: 's', askerId: 'u1' });
     expect(missing.refused[0]).toContain('The secrets that exist: GH_TOKEN, NPM_TOKEN.');
     expect(JSON.stringify([others, missing])).not.toContain(TOKEN);

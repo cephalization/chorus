@@ -124,6 +124,7 @@ export const makeProjector = (options: ProjectorOptions) => {
           checkoutDir: null,
           checkoutBranch: null,
           callers: {},
+          accounts: {},
           archivedAt: null,
           work: null,
           startedAt: t,
@@ -274,6 +275,19 @@ export const makeProjector = (options: ProjectorOptions) => {
           JSON.stringify({ sessionId: e.sessionId, title: e.title, linked: true }),
         );
         break;
+      case 'accounts': {
+        const { [e.byId]: _was, ...others } = s.accounts;
+        s.accounts = e.allowed ? { ...others, [e.byId]: e.by } : others;
+        line(
+          live,
+          e.t,
+          'note',
+          e.allowed
+            ? `${e.by} allowed their accounts for work in this session`
+            : `${e.by} stopped allowing their accounts for work in this session`,
+        );
+        break;
+      }
       case 'archived':
         s.archivedAt = e.t;
         line(

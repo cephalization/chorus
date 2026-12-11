@@ -76,6 +76,27 @@ A call is made with the connection of the person who asked for the work, the sam
 secret is given for. So each person's work reaches the apps they may use in Executor, with
 the accounts they linked there (or accounts an app's editor linked for everyone).
 
+Work can use another person's connection when that person allowed it for the session:
+
+- **Allowing it.** Each person does this for themselves, per session: "Let work others ask
+  for here use my accounts" in the menu at the top of the session (the same switch is in
+  the session's details), or by saying so in the
+  conversation ("use my GitHub for this"), which the speaker records with `share_accounts`.
+  It covers that person's Executor connection and their secrets, for work anyone asks for
+  in that session, until they turn it off the same way. Nobody can turn it on for another.
+- **Choosing whose.** The worker's Executor tools take `as`, a person's name. The worker
+  sets it when the conversation makes clear whose accounts are meant ("open the pull
+  request under Nick's account"). Left out, the call is made as the person who asked. A
+  name that is neither the asker nor someone who allowed their accounts is refused, and
+  the worker reports that the person needs to allow it.
+- **What is recorded.** Allowing and withdrawing are events in the session's timeline, with
+  how it was done. Each call that acts names the person whose connection it used.
+- **What the spoken way rests on.** The runtime records it only for a person who has a line
+  of their own in that conversation in the last three minutes; the speaker model decides
+  that the line meant it. A line credited to the wrong person (one microphone picking up
+  another person's voice) could therefore allow the wrong person's accounts. The menu item
+  does not have this weakness: it is tied to the signed-in account.
+
 - Work asked for by someone who has not connected gets no integrations: the tool answers
   that they can connect under Settings, Integrations, and the worker says so.
 - Work asked for from somewhere the console did not verify an account (Discord) gets none.

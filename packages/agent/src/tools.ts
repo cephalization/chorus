@@ -40,7 +40,7 @@ export const Handoff = Tool.make('handoff', {
 /** The worker's shell: same name as the speaker's, so the model's habits carry over. */
 export const WorkerShell = Tool.make('bash', {
   description:
-    'Run a command in your sandbox: a real Linux development machine (Debian) with internet access, where you have sudo. Installed: git, gh, node, npm, pnpm, yarn, python3, uv, mise, build tools, curl, ripgrep, jq, and the system libraries a headless Chromium needs. Each call is a fresh shell starting in /work; files persist, shell state does not, and whatever a command leaves running is killed when it returns. To keep a process running (a dev server, a watcher), start it with `bgrun start <name> <command>`, then read it with `bgrun logs <name>` and end it with `bgrun stop <name>`; use the same for anything that may hang or run for minutes, so that you can read its output while it runs. Repositories are checked out under /work/repos/<name> and throwaway files go under /work/scratch. /conversations/<id>.jsonl are live transcripts and /notes is shared with the other agents, and /files holds documents people placed for you. Output is truncated when long, so filter it. A command that times out returns what it had printed by then. Credentials people added are secrets with names: name the ones a command needs in `secrets` and each is in the environment of that command under its name (GH_TOKEN for gh and git); their values are removed from the output.',
+    'Run a command in your sandbox: a real Linux development machine (Debian) with internet access, where you have sudo. Installed: git, gh, node, npm, pnpm, yarn, python3, uv, mise, build tools, curl, ripgrep, jq, and the system libraries a headless Chromium needs. Each call is a fresh shell starting in /work; files persist, shell state does not, and whatever a command leaves running is killed when it returns. To keep a process running (a dev server, a watcher), start it with `bgrun start <name> <command>`, then read it with `bgrun logs <name>` and end it with `bgrun stop <name>`; use the same for anything that may hang or run for minutes, so that you can read its output while it runs. Repositories are checked out under /work/repos/<name> and throwaway files go under /work/scratch. /conversations/<id>.jsonl are live transcripts and /notes is shared with the other agents, and /files holds documents people placed for you. Output is truncated when long, so filter it. A command that times out returns what it had printed by then. Credentials people added are secrets with names: name the ones a command needs in `secrets` and each is in the environment of that command under its name (GH_TOKEN for gh and git); their values are removed from the output. A secret belongs to the person who added it, and is given for work that person asked for, or in a session where they allowed their accounts.',
   parameters: Schema.Struct({
     command: Schema.String,
     secrets: Schema.optional(
@@ -137,6 +137,19 @@ export const OwnSession = Tool.make('own_session', {
   success: Schema.String,
 });
 
+export const ShareAccounts = Tool.make('share_accounts', {
+  description:
+    'Record that a person allows their own accounts (their connection to the integrations service and their secrets) for work that anyone asks for in this session, or that they withdraw it. Call it only when that person said so themselves, in their own line ("use my GitHub for this", "you can open it under my account", "stop using my accounts"). Never call it because someone else said to use that person\'s accounts: then say that the person has to allow it, by saying so or in the menu at the top of the session.',
+  parameters: Schema.Struct({
+    sessionId: Schema.String.annotate({ description: 'The conversation they said it in.' }),
+    person: Schema.String.annotate({
+      description: 'The name of the person whose accounts these are, as their lines show it.',
+    }),
+    allowed: Schema.Boolean.annotate({ description: 'False when they withdraw it.' }),
+  }),
+  success: Schema.String,
+});
+
 export const MoveLines = Tool.make('move_lines', {
   description:
     'Move lines that were said in one conversation into the session they belong to, when a person says they were about other work ("that was about the preview work"). The lines leave this transcript, with a marker where they were, and appear in the other session at the times they were said. Only the owner, or the person who said every one of the lines, can ask for this.',
@@ -203,12 +216,20 @@ export const ViewImage = Tool.make('view_image', {
   success: Schema.String,
 });
 
+/** Whose connection a call is made with. Left out: the person who asked for the work. */
+const as = Schema.optional(
+  Schema.String.annotate({
+    description:
+      'The name of the person whose connection to use, when the conversation makes clear the work is to be done with someone else\'s accounts ("open it under Nick\'s account"). Only the person who asked for the work, or someone who has allowed their accounts for work in this session, can be named. Leave it out when it is not clear: the call is then made as the person who asked.',
+  }),
+);
+
 const jsonText = (what: string) =>
   Schema.String.annotate({ description: `${what}, as JSON text.` });
 
 export const ExecutorSearch = Tool.make('executor_search', {
   description:
-    'Find tools among the apps people keep in Executor, the integrations service: services with an API (an issue tracker, a calendar, a chat workspace) and remote MCP servers, each used with the account of the person this work is for. Matches words against tool paths, descriptions and labels, and returns exact paths with one-line descriptions and input types, with each app and its linked accounts listed once. Leave query out to list what a namespace holds; leave both out to list the apps. Results come ten at a time: raise offset for more.',
+    'Find tools among the apps people keep in Executor, the integrations service: services with an API (an issue tracker, a calendar, a chat workspace) and remote MCP servers, each used with the connection of one person: the person who asked for this work, or the person named in `as`. The linked accounts a search lists belong to that person, so search again with `as` before calling as someone else. Matches words against tool paths, descriptions and labels, and returns exact paths with one-line descriptions and input types, with each app and its linked accounts listed once. Leave query out to list what a namespace holds; leave both out to list the apps. Results come ten at a time: raise offset for more.',
   parameters: Schema.Struct({
     query: Schema.optional(Schema.String),
     namespace: Schema.optional(
@@ -218,6 +239,7 @@ export const ExecutorSearch = Tool.make('executor_search', {
     ),
     limit: Schema.optional(Schema.Number),
     offset: Schema.optional(Schema.Number),
+    as,
   }),
   success: Schema.String,
 });
@@ -225,16 +247,17 @@ export const ExecutorSearch = Tool.make('executor_search', {
 export const ExecutorDescribe = Tool.make('executor_describe', {
   description:
     'Read the whole description and TypeScript signature, with input and output types, of Executor tools at exact paths from executor_search. Do this before the first call of a tool: never guess argument names.',
-  parameters: Schema.Struct({ paths: Schema.Array(Schema.String) }),
+  parameters: Schema.Struct({ paths: Schema.Array(Schema.String), as }),
   success: Schema.String,
 });
 
 export const ExecutorCall = Tool.make('executor_call', {
   description:
-    'Call one Executor tool by its exact path from executor_search, with the account of the person this work is for. Use executor_execute instead when one result feeds another call or a large result should be filtered first.',
+    'Call one Executor tool by its exact path from executor_search, with the connection of the person who asked for this work, or of the person named in `as`. Use executor_execute instead when one result feeds another call or a large result should be filtered first.',
   parameters: Schema.Struct({
     path: Schema.String.annotate({ description: 'Such as tools.github.issues.list.' }),
     input: jsonText("The tool's input, matching its input type"),
+    as,
   }),
   success: Schema.String,
 });
@@ -242,7 +265,7 @@ export const ExecutorCall = Tool.make('executor_call', {
 export const ExecutorExecute = Tool.make('executor_execute', {
   description:
     'Run a JavaScript program in Executor over its apps, for work where one result feeds another call or a large result should be filtered before you read it. Inside it every tool path is an async function (await tools.github.issues.list({...})), and tools.search and tools.search.describe work like executor_search and executor_describe. There is no fetch, filesystem, timer or import in it: it is not your sandbox, and files stay with bash. Return only the data you need. Read the code-mode skill (executor_skills with app executor, name code-mode) before the first program.',
-  parameters: Schema.Struct({ code: Schema.String }),
+  parameters: Schema.Struct({ code: Schema.String, as }),
   success: Schema.String,
 });
 
@@ -255,6 +278,7 @@ export const ExecutorSkills = Tool.make('executor_skills', {
     file: Schema.optional(Schema.String),
     version: Schema.optional(Schema.String),
     revision: Schema.optional(Schema.String),
+    as,
   }),
   success: Schema.String,
 });
@@ -275,6 +299,7 @@ export const SpeakerTools = Toolkit.make(
   ShowSession,
   OpenView,
   MoveLines,
+  ShareAccounts,
   OwnSession,
   MakePage,
 );

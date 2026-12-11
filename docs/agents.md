@@ -201,7 +201,8 @@ owner and collaborators discussing, planning and pairing on a repository.
   worker names it on the `git` and `gh` commands that need it. Without one it stops at local
   commits.
 - **Other services.** A deployment with an Executor gives workers its apps and skills,
-  called with the connection of whoever asked for the work. See [Integrations](integrations.md).
+  called with the connection of whoever asked for the work, or of a person who allowed
+  their accounts for the session and whom the worker named. See [Integrations](integrations.md).
 - **Authorship.** Commits are authored as the owner, and collaborators who took part in the
   work are credited with `Co-authored-by` trailers. `/notes/people.md` holds each person's
   name, GitHub login and commit email. The worker reads it, looks for missing details in the

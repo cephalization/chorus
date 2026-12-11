@@ -45,6 +45,7 @@ alter table session add column if not exists checkout_branch text;
 alter table session add column if not exists callers jsonb not null default '{}';
 alter table session add column if not exists archived_at double precision;
 alter table session add column if not exists work jsonb;
+alter table session add column if not exists accounts jsonb not null default '{}';
 create index if not exists session_started on session (started_at);
 
 create table if not exists line (
@@ -158,7 +159,7 @@ create table if not exists counter (
 /** Columns stored as JSON, per table: the writer has to say so for each value. */
 export const jsonColumns: Readonly<Record<string, ReadonlyArray<string>>> = {
   runtime: ['counters'],
-  session: ['participants', 'callers', 'work'],
+  session: ['participants', 'callers', 'work', 'accounts'],
   classification: ['verdict'],
   entry: ['params'],
   event: ['data'],

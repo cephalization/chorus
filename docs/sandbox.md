@@ -75,7 +75,9 @@ under **Secrets**, each with a name that is the environment variable a command g
   values are put in the environment of that one command. The model sees names only.
 - **Who may use one.** A secret belongs to the person who added it. By default it is given
   only to work that person asked for while signed in to the console; its owner can allow it
-  for everyone's work. Work asked for in Discord is not tied to a console account, so it gets
+  for everyone's work, or allow all their accounts for the work in one session (in the menu
+  at the top of the session, or by saying so there: see [Integrations](integrations.md)).
+  Work asked for in Discord is not tied to a console account, so it gets
   only secrets allowed for everyone. A command that names a secret it may not have is not run.
 - **What is removed.** The value, its URL-encoded form and its base64 forms are replaced with
   `[secret NAME]` in every command's output (the speaker's shell included), in notes handed

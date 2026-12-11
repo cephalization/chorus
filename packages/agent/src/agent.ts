@@ -552,6 +552,12 @@ export const makeSpeakerAgent = Effect.fnUntraced(function* (
       since: number,
       until: number | undefined,
     ) => Effect.Effect<string>;
+    /** Record that a person allowed, or withdrew, their accounts for a conversation's work. */
+    readonly shareAccounts: (
+      sessionId: string,
+      person: string,
+      allowed: boolean,
+    ) => Effect.Effect<string>;
     readonly page: PageMaker;
   },
 ) {
@@ -612,6 +618,8 @@ export const makeSpeakerAgent = Effect.fnUntraced(function* (
       open_view: ({ sessionId, what, target }) => options.openView(sessionId, what, target),
       move_lines: ({ sessionId, toSessionId, since, until }) =>
         options.moveLines(sessionId, toSessionId, since, until),
+      share_accounts: ({ sessionId, person, allowed }) =>
+        options.shareAccounts(sessionId, person, allowed),
       page: (params) => options.page(params),
       respond: (params, context) =>
         Effect.suspend(() => {
@@ -755,6 +763,8 @@ export const makeWorkerAgent = Effect.fnUntraced(function* (
       tool: IntegrationTool,
       args: Record<string, unknown>,
       sessionId: string | undefined,
+      /** The person whose connection the worker named; left out, the person who asked. */
+      as: string | undefined,
     ) => Effect.Effect<string>;
   },
 ) {
@@ -828,21 +838,27 @@ export const makeWorkerAgent = Effect.fnUntraced(function* (
   /** Only what was given: Executor reads a key that is present as meant. */
   const given = (params: Record<string, unknown>) =>
     Object.fromEntries(Object.entries(params).filter(([, value]) => value !== undefined));
-  const integration = (tool: IntegrationTool, args: Record<string, unknown>) =>
-    withNews(Effect.suspend(() => options.integrations!(tool, args, workingFor)));
+  const integration = (
+    tool: IntegrationTool,
+    args: Record<string, unknown>,
+    as: string | undefined,
+  ) =>
+    withNews(
+      Effect.suspend(() => options.integrations!(tool, args, workingFor, as?.trim() || undefined)),
+    );
   const executor: Tools | undefined = options.integrations && {
     base: ExecutorTools,
     handlers: {
-      executor_search: (params) => integration('search', given(params)),
-      executor_describe: ({ paths }) => integration('describe', { paths }),
-      executor_call: ({ path, input }) => {
+      executor_search: ({ as, ...params }) => integration('search', given(params), as),
+      executor_describe: ({ paths, as }) => integration('describe', { paths }, as),
+      executor_call: ({ path, input, as }) => {
         const value = parsed(input || '{}');
         return 'problem' in value
           ? Effect.succeed(value.problem)
-          : integration('call', { calls: { path, input: value.value } });
+          : integration('call', { calls: { path, input: value.value } }, as);
       },
-      executor_execute: ({ code }) => integration('execute', { code }),
-      executor_skills: (params) => integration('skills', given(params)),
+      executor_execute: ({ code, as }) => integration('execute', { code }, as),
+      executor_skills: ({ as, ...params }) => integration('skills', given(params), as),
     } satisfies Toolkit.HandlersFrom<(typeof ExecutorTools)['tools']>,
   };
   const worker = withHandlers(WorkerTools, {

@@ -407,7 +407,12 @@ export const Secrets = Context.Reference<{
    */
   readonly take: (
     names: ReadonlyArray<string>,
-    use: { readonly sessionId: string | undefined; readonly askerId: string | undefined },
+    use: {
+      readonly sessionId: string | undefined;
+      readonly askerId: string | undefined;
+      /** Accounts whose owners allowed their secrets for anyone's work in this conversation. */
+      readonly allowedIds?: ReadonlySet<string> | undefined;
+    },
   ) => SecretsTaken;
   /** `text` with every secret's value replaced by `[secret NAME]`, in plain and encoded forms. */
   readonly scrub: (text: string) => string;

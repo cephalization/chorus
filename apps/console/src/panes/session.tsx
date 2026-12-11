@@ -5,6 +5,7 @@ import {
   Ellipsis,
   FolderGit2,
   Info,
+  KeyRound,
   ListChecks,
   MessagesSquare,
   FileDiff,
@@ -29,11 +30,14 @@ import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { Field, FieldContent, FieldDescription, FieldLabel } from '@/components/ui/field';
+import { Switch } from '@/components/ui/switch';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { previewAddress, previewOf, useUser } from '@/lib/auth';
 import {
@@ -45,7 +49,7 @@ import {
   upload,
   type Draft,
 } from '@/lib/attachments';
-import { setArchived } from '@/lib/sessions';
+import { setAccounts, setArchived } from '@/lib/sessions';
 import { cn } from '@/lib/utils';
 import { dateTime, initials, shortId } from '@/lib/format';
 import { unlockAudio, useIdentity, useRoom, type Identity } from '@/lib/room';
@@ -67,6 +71,60 @@ export const isMain = (session: Pick<Session, 'id'>) => session.id === MAIN_SESS
 export const sessionTitle = (session: Session) =>
   isMain(session) ? MAIN_ROOM_NAME : session.roomId || shortId(session.id);
 const title = sessionTitle;
+
+/**
+ * Whose accounts work in a session may use besides the asker's. Each person sets it for
+ * themselves; nobody can turn it on for another.
+ */
+const Accounts = ({ session }: { session: Session }) => {
+  const who = useIdentity();
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string>();
+  const mine = who.id in session.accounts;
+  const others = Object.entries(session.accounts).filter(([id]) => id !== who.id);
+  const id = `accounts-${session.id}`;
+  return (
+    <Panel
+      title="Whose accounts work here uses"
+      description="Work uses the secrets and integrations of whoever asked for it"
+    >
+      <Stack>
+        <Field orientation="horizontal">
+          <Switch
+            id={id}
+            checked={mine}
+            disabled={busy}
+            onCheckedChange={(next) => {
+              setBusy(true);
+              setProblem(undefined);
+              setAccounts(session.id, next).then(
+                () => setBusy(false),
+                (error: unknown) => {
+                  setBusy(false);
+                  setProblem(error instanceof Error ? error.message : 'Could not change it.');
+                },
+              );
+            }}
+          />
+          <FieldContent>
+            <FieldLabel htmlFor={id}>Work others ask for here may use my accounts</FieldLabel>
+            <FieldDescription>
+              On: when the conversation calls for it (“open it under my account”), a worker in this
+              session can use your secrets and your Executor connection, whoever asked. Each use is
+              written to the timeline with your name.
+            </FieldDescription>
+          </FieldContent>
+        </Field>
+        {problem && <p className="text-destructive text-sm">{problem}</p>}
+        {others.length > 0 && (
+          <p className="text-muted-foreground text-sm">
+            Also allowed by {others.map(([, name]) => name).join(', ')}.
+          </p>
+        )}
+      </Stack>
+    </Panel>
+  );
+};
 
 const Details = ({ session, pinned }: { session: Session; pinned: boolean }) => {
   const { open } = useWorkspace();
@@ -126,6 +184,7 @@ const Details = ({ session, pinned }: { session: Session; pinned: boolean }) => 
             <p className="text-muted-foreground text-sm">Nobody.</p>
           )}
         </Panel>
+        <Accounts session={session} />
         {!pinned && (
           <Button
             variant="outline"
@@ -402,6 +461,24 @@ const Conversation = ({ session }: { session: Session }) => {
             </TooltipContent>
           </Tooltip>
         )}
+        {Object.keys(session.accounts).length > 0 && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <ToneBadge tone="warn" className="gap-1.5">
+                <KeyRound className="size-3.5" />
+                <span className="sr-only @md:not-sr-only">
+                  {Object.values(session.accounts).join(', ')}
+                </span>
+              </ToneBadge>
+            </TooltipTrigger>
+            <TooltipContent side="bottom" className="max-w-64">
+              Work anyone asks for here may use the accounts of{' '}
+              {Object.values(session.accounts).join(', ')}: their secrets and their Executor
+              connection. Each person turns this on and off for themselves, in the menu next to
+              this.
+            </TooltipContent>
+          </Tooltip>
+        )}
         {(web || !main) && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -409,7 +486,7 @@ const Conversation = ({ session }: { session: Session }) => {
                 variant="ghost"
                 size="icon"
                 className="relative size-8"
-                aria-label="More for this session: move lines, repository, archive"
+                aria-label="More for this session: move lines, repository, accounts, archive"
               >
                 <Ellipsis />
                 <span
@@ -436,6 +513,12 @@ const Conversation = ({ session }: { session: Session }) => {
                   {session.repo ? 'Change the repository…' : 'Set a repository…'}
                 </DropdownMenuItem>
               )}
+              <DropdownMenuCheckboxItem
+                checked={who.id in session.accounts}
+                onCheckedChange={(next) => void setAccounts(session.id, next).catch(() => {})}
+              >
+                Let work others ask for here use my accounts
+              </DropdownMenuCheckboxItem>
               {!main && (
                 <>
                   <DropdownMenuSeparator />
