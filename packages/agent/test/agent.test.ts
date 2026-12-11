@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { Floor, Inbox, InboxFeed, Speaker, publishing } from '@chorus/conversations';
 import {
   Activity,
+  Integrations,
   Secrets,
   SessionMaker,
   VoiceOutput,
@@ -787,6 +788,102 @@ describe('AgentRuntime', () => {
     // The value reached no model and no event; the note the speaker is handed is scrubbed too.
     expect(JSON.stringify([worker, speaker, events])).not.toContain(value);
     expect(speaker.join('\n')).toContain('[secret GH_TOKEN]');
+  });
+
+  it("uses another person's accounts only when that person allowed them for the session", async () => {
+    const home = mkdtempSync(join(tmpdir(), 'chorus-'));
+    mkdirSync(join(home, 'notes'));
+    const calls: Array<{ tool: string; accountId: string | undefined }> = [];
+    const taken: Array<ReadonlyArray<string>> = [];
+    const services = Layer.mergeAll(
+      Layer.succeed(Integrations, {
+        enabled: true,
+        call: async (tool, _args, accountId) => {
+          calls.push({ tool, accountId });
+          return { ok: true, text: `done as ${accountId}` };
+        },
+      }),
+      Layer.succeed(Secrets, {
+        list: () => [],
+        take: (_names, use): SecretsTaken => {
+          taken.push([...(use.allowedIds ?? [])]);
+          return { env: {}, refused: [] };
+        },
+        scrub: (text) => text,
+      }),
+    );
+    const speaker: string[] = [];
+    const worker: string[] = [];
+    const create = { path: 'tools.github.pulls.create', input: '{}' };
+    const model = Layer.effect(
+      LanguageModel.LanguageModel,
+      LanguageModel.make({
+        generateText: () => Effect.succeed([]),
+        streamText: ({ prompt }) => {
+          const last = JSON.stringify(prompt.content.at(-1));
+          if (!JSON.stringify(prompt.content[0]).includes('background worker for')) {
+            speaker.push(last);
+            const step = [
+              // Sam cannot allow Nick's accounts: Nick has said nothing here.
+              () => call('s1', 'share_accounts', { sessionId: 's', person: 'Nick', allowed: true }),
+            ][speaker.length - 1];
+            // Later turns: Nick's own line came, so it is recorded.
+            if (last.includes('use my account')) {
+              return Stream.fromIterable(
+                call(`s${speaker.length}`, 'share_accounts', {
+                  sessionId: 's',
+                  person: 'nick',
+                  allowed: true,
+                }),
+              );
+            }
+            return Stream.fromIterable(step ? step() : [finish('stop')]);
+          }
+          worker.push(last);
+          const step = [
+            () => call('w1', 'executor_call', { ...create, as: 'Nick' }),
+            () => call('w2', 'executor_call', create),
+            () => call('w3', 'bash', { command: 'sleep 0.4' }),
+            () => call('w4', 'executor_call', { ...create, as: 'nick' }),
+            () => call('w5', 'bash', { command: 'true', secrets: ['NICK_TOKEN'] }),
+            () =>
+              call('w6', 'handoff', { sessionId: 's', summary: 'Done.', notePath: '/notes/s.md' }),
+          ][worker.length - 1];
+          return Stream.fromIterable(step ? step() : [finish('stop')]);
+        },
+      }),
+    );
+    const events = await Effect.runPromise(
+      Effect.gen(function* () {
+        const inbox = yield* Inbox;
+        yield* Effect.sleep('20 millis');
+        yield* inbox.append('s', say('Sam', "Coral, open the pull request under Nick's account"));
+        yield* Effect.sleep('250 millis');
+        yield* inbox.append('s', say('Nick', 'Coral, yes, use my account for it'));
+        yield* Effect.sleep('1200 millis');
+        return yield* inbox.read('s');
+      }).pipe(
+        Effect.provide(stack(model, home, [], 0, { classifier: asksForWork, secrets: services })),
+      ),
+    );
+    // Named before Nick allowed it: refused, and the call was not made as anyone.
+    expect(worker[1]).toContain('Nick has not allowed their accounts');
+    expect(worker[1]).toContain('Calls can be made as: Sam');
+    expect(speaker.join('\n')).toContain('Not recorded: Nick has said nothing here');
+    // Nobody named: the person who asked. Named after Nick said so: Nick.
+    expect(calls).toEqual([
+      { tool: 'call', accountId: 'Sam' },
+      { tool: 'call', accountId: 'Nick' },
+    ]);
+    expect(worker.join('\n')).toContain('Nick has allowed their accounts for work in this session');
+    expect(taken).toEqual([['Nick']]);
+    expect(events.filter((e) => e.type === 'accounts')).toMatchObject([
+      { by: 'Nick', byId: 'Nick', allowed: true, how: 'said' },
+    ]);
+    expect(events.filter((e) => e.type === 'integration_used')).toMatchObject([
+      { what: 'tools.github.pulls.create', by: 'Sam' },
+      { what: 'tools.github.pulls.create', by: 'Nick' },
+    ]);
   });
 
   it('gives a busy worker what is said, reports its progress, and shows its files', async () => {
@@ -1896,6 +1993,7 @@ describe('AgentRuntime', () => {
       'show_session',
       'open_view',
       'move_lines',
+      'share_accounts',
       'own_session',
       'page',
     ]);
@@ -1982,7 +2080,17 @@ describe('AgentRuntime', () => {
       'handoff',
     ];
     expect(opened.map((o) => o.tools.map((t) => t.name))).toEqual([
-      ['respond', 'bash', 'show', 'show_session', 'open_view', 'move_lines', 'own_session', 'page'],
+      [
+        'respond',
+        'bash',
+        'show',
+        'show_session',
+        'open_view',
+        'move_lines',
+        'share_accounts',
+        'own_session',
+        'page',
+      ],
       workerTools,
     ]);
     expect(opened[0]!.webSearch).toBe(true);

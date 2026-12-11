@@ -162,6 +162,15 @@ const describe = (row: TimelineEvent): [LucideIcon, Tone, ReactNode] => {
               {f.ok ? '' : ', which failed'}
             </>,
           ];
+        case 'accounts':
+          return [
+            KeyRound,
+            'warn',
+            <>
+              {f.by} {f.allowed ? 'allowed' : 'stopped allowing'} their accounts for work in this
+              session ({f.how === 'said' ? 'by saying so' : 'in the console'})
+            </>,
+          ];
         case 'archived':
           return [DoorOpen, 'muted', <>The session was archived</>];
         case 'reopened':

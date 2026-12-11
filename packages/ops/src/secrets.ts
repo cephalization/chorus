@@ -279,7 +279,12 @@ export type SecretStoreService = {
   readonly remove: (name: string, who: SecretUser) => Promise<SecretAnswer<null>>;
   readonly take: (
     names: ReadonlyArray<string>,
-    use: { readonly sessionId: string | undefined; readonly askerId: string | undefined },
+    use: {
+      readonly sessionId: string | undefined;
+      readonly askerId: string | undefined;
+      /** Accounts whose owners allowed their secrets for anyone's work in this conversation. */
+      readonly allowedIds?: ReadonlySet<string> | undefined;
+    },
   ) => SecretsTaken;
   readonly scrub: (text: string) => string;
 };
@@ -372,9 +377,13 @@ export const makeSecretStore = (
                 : 'No secrets have been added.'
             }`,
           );
-        } else if (!secret.shared && secret.ownerId !== use.askerId) {
+        } else if (
+          !secret.shared &&
+          secret.ownerId !== use.askerId &&
+          !use.allowedIds?.has(secret.ownerId)
+        ) {
           refused.push(
-            `The secret ${name} belongs to ${secret.owner} and is only for work ${secret.owner} asked for from the console. ${secret.owner} can allow it for everyone's work in Settings.`,
+            `The secret ${name} belongs to ${secret.owner} and is only for work ${secret.owner} asked for from the console. ${secret.owner} can allow their accounts for work in this session (in the menu at the top of the session, or by saying so here), or allow this secret for everyone's work in Settings.`,
           );
         } else {
           env[name] = secret.value;

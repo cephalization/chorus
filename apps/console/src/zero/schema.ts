@@ -53,6 +53,7 @@ const session = table('session')
     checkoutDir: string().from('checkout_dir').optional(),
     checkoutBranch: string().from('checkout_branch').optional(),
     callers: json<Record<string, string>>(),
+    accounts: json<Record<string, string>>(),
     archivedAt: number().from('archived_at').optional(),
     work: json<SessionWork>().optional(),
     startedAt: number().from('started_at'),

@@ -114,6 +114,19 @@ export type ConversationEvent =
       readonly ok: boolean;
     }
   | {
+      /**
+       * A person allowed their own accounts (their connection to the integrations service and
+       * their secrets) for work anyone asks for in this conversation, or withdrew that.
+       */
+      readonly type: 'accounts';
+      readonly t: number;
+      readonly by: string;
+      readonly byId: string;
+      readonly allowed: boolean;
+      /** In the console's switch, or by saying so in the conversation. */
+      readonly how: 'console' | 'said';
+    }
+  | {
       /** The session stopped being listed as open (its work is finished, or it was idle), or was opened again. */
       readonly type: 'archived' | 'reopened';
       readonly t: number;

@@ -43,6 +43,11 @@ export type SessionRow = {
   checkoutBranch: string | null;
   /** Participant id to display name, for whoever is in the session's voice call now. */
   callers: Record<string, string>;
+  /**
+   * Account id to display name, for each person who allowed their accounts (integrations
+   * connection and secrets) for work anyone asks for in this session.
+   */
+  accounts: Record<string, string>;
   /** When the session stopped being listed as open; null while it is listed. */
   archivedAt: number | null;
   /** The latest piece of work a worker did or is doing for the session. */

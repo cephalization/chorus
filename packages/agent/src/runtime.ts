@@ -264,6 +264,17 @@ const who = (said: Extract<ConversationEvent, { type: 'utterance' }>) =>
   said.owner ? `${said.speaker} (the owner)` : said.speaker;
 
 /**
+ * Who, besides the person asking, has allowed their accounts for a conversation's work, as a
+ * sentence for the start of an agent's turn. Empty when nobody else has.
+ */
+const accountsLine = (shared: ReadonlyMap<string, string>, askerId?: string) => {
+  const names = [...shared].filter(([id]) => id !== askerId).map(([, name]) => name);
+  return names.length
+    ? ` Besides the person asking, ${names.join(' and ')} ${names.length === 1 ? 'has' : 'have'} allowed their accounts for work in this session.`
+    : '';
+};
+
+/**
  * Free space on the disk holding the workspace, as a sentence for the start of an agent's turn.
  * Empty when it cannot be read.
  */
@@ -440,6 +451,7 @@ export const AgentRuntime = Layer.effectDiscard(
         ownSession: (about) => moveLookup(about),
         openView: (sessionId, what, target) => openView(sessionId, what, target),
         moveLines: (sessionId, to, since, until) => moveBySpeaker(sessionId, to, since, until),
+        shareAccounts: (sessionId, person, allowed) => shareBySpeaker(sessionId, person, allowed),
         page: (request) => page(request),
       }).pipe(Scope.provide(scope), Effect.provide(speakerServices));
     const voices: Voice[] = [
@@ -546,9 +558,10 @@ export const AgentRuntime = Layer.effectDiscard(
           const events = yield* inbox.read(sessionId);
           const disk = yield* diskLine(cfg.home, cfg.diskLowGb);
           const sessions = sessionId === MAIN_SESSION_ID ? yield* sessionsLine : '';
+          const accounts = accountsLine(yield* sharedIn(sessionId));
           yield* speak(
             sessionId,
-            `${why}\nConversation ${sessionId} (/conversations/${sessionId}.jsonl).${attendance(events)}${repoLine(events)}${disk}${workLine(sessionId)}${sessions} New lines:\n${unseen(sessionId, events)}`,
+            `${why}\nConversation ${sessionId} (/conversations/${sessionId}.jsonl).${attendance(events)}${repoLine(events)}${disk}${workLine(sessionId)}${accounts}${sessions} New lines:\n${unseen(sessionId, events)}`,
             { waitMs: options.waitMs, recap: recap(sessionId) },
           );
         }).pipe(
@@ -802,6 +815,141 @@ export const AgentRuntime = Layer.effectDiscard(
         );
       });
 
+    /**
+     * The people who allowed their own accounts (their connection to the integrations service
+     * and their secrets) for work anyone asks for in a conversation: account id to name. Read
+     * from the conversation's events the first time, so that it holds across a restart.
+     */
+    const sharing = new Map<string, Map<string, string>>();
+    const sharedIn = (sessionId: string) =>
+      Effect.gen(function* () {
+        const held = sharing.get(sessionId);
+        if (held) return held;
+        const events = yield* inbox.read(sessionId).pipe(Effect.orElseSucceed(() => []));
+        const made = new Map<string, string>();
+        for (const e of events) {
+          if (e.type !== 'accounts') continue;
+          if (e.allowed) made.set(e.byId, e.by);
+          else made.delete(e.byId);
+        }
+        const now = sharing.get(sessionId) ?? made;
+        sharing.set(sessionId, now);
+        return now;
+      });
+    /** The conversations whose allowances count for a job: where it runs, and where it was asked. */
+    const sharedFor = (job: Job | undefined, sessionId: string | undefined) =>
+      Effect.gen(function* () {
+        const all = new Map<string, string>();
+        for (const id of new Set([sessionId, job?.sessionId, job?.origin?.sessionId])) {
+          if (!id) continue;
+          for (const [accountId, name] of yield* sharedIn(id)) all.set(accountId, name);
+        }
+        return all;
+      });
+    /** A person allows their accounts for a conversation's work, or withdraws that. */
+    const setAccounts = (
+      sessionId: string,
+      who: { readonly id: string; readonly name: string },
+      allowed: boolean,
+      how: 'console' | 'said',
+    ) =>
+      Effect.gen(function* () {
+        const held = yield* sharedIn(sessionId);
+        if (held.has(who.id) === allowed) return false;
+        if (allowed) held.set(who.id, who.name);
+        else held.delete(who.id);
+        yield* inbox
+          .append(sessionId, {
+            type: 'accounts',
+            t: Date.now(),
+            by: who.name,
+            byId: who.id,
+            allowed,
+            how,
+          })
+          .pipe(Effect.orElseSucceed(() => undefined));
+        // Workers busy with this conversation's work read it with their next tool result.
+        for (const job of jobs.values()) {
+          if (job.sessionId !== sessionId && job.origin?.sessionId !== sessionId) continue;
+          job.slot.agent.tell(
+            allowed
+              ? `${who.name} has allowed their accounts for work in this session: where the conversation makes clear something is to be done with ${who.name}'s accounts, pass as: ${JSON.stringify(who.name)} to the executor tools, and name ${who.name}'s secrets on commands. Otherwise keep using the accounts of the person who asked.`
+              : `${who.name} no longer allows their accounts for work in this session: make no more calls as ${who.name}.`,
+            false,
+          );
+        }
+        return true;
+      });
+    /**
+     * Whose connection a worker's call is made with: the person who asked for the work, or
+     * the person the worker named, when that person asked for it or allowed their accounts.
+     */
+    const accountFor = (
+      job: Job | undefined,
+      sessionId: string | undefined,
+      as: string | undefined,
+    ) =>
+      Effect.gen(function* () {
+        const asker = { id: job?.askerId, name: job?.by ?? 'Someone' };
+        if (!as) return asker;
+        const shared = yield* sharedFor(job, sessionId);
+        const people: Array<{ id: string | undefined; name: string }> = [
+          ...(job?.askerId ? [asker] : []),
+          ...[...shared].filter(([id]) => id !== job?.askerId).map(([id, name]) => ({ id, name })),
+        ];
+        const want = as.trim().toLowerCase();
+        const exact = people.filter((p) => p.name.toLowerCase() === want);
+        // A first name is enough when it fits one person only.
+        const found = exact.length
+          ? exact
+          : people.filter((p) => p.name.toLowerCase().split(/\s+/).includes(want));
+        if (found.length === 1) return found[0]!;
+        return {
+          refused: `Not run: ${as} has not allowed their accounts for work in this session${
+            found.length > 1 ? ' (or the name fits more than one person)' : ''
+          }. ${as} can allow it by saying so in the conversation, or in the menu at the top of the session. Calls can be made as: ${
+            people.map((p) => p.name).join(', ') ||
+            'nobody, since this work is not tied to a console account'
+          }. Report this; do not make the call as someone else unless a person says to.`,
+        };
+      });
+    /** The speaker's `share_accounts`: only for a person whose own recent line it follows. */
+    const SAID_WITHIN = 180_000;
+    const shareBySpeaker = (sessionId: string, person: string, allowed: boolean) =>
+      Effect.gen(function* () {
+        const events = yield* inbox.read(sessionId).pipe(Effect.orElseSucceed(() => []));
+        const since = Date.now() - SAID_WITHIN;
+        const want = person.trim().toLowerCase();
+        const lines = events.flatMap((e) =>
+          e.type === 'utterance' && e.t >= since && !e.movedFrom ? [e] : [],
+        );
+        const theirs = lines.filter(
+          (e) =>
+            e.speaker.toLowerCase() === want || e.speaker.toLowerCase().split(/\s+/).includes(want),
+        );
+        const ids = new Set(theirs.map((e) => e.speakerId));
+        if (ids.size !== 1) {
+          return `Not recorded: ${
+            ids.size
+              ? 'that name fits more than one person here'
+              : `${person} has said nothing here in the last few minutes`
+          }. Only ${person} can allow ${person}'s accounts: by saying so, or in the menu at the top of the session.`;
+        }
+        const last = theirs.at(-1)!;
+        const changed = yield* setAccounts(
+          sessionId,
+          { id: last.speakerId, name: last.speaker },
+          allowed,
+          'said',
+        );
+        if (!allowed) {
+          return changed
+            ? `Recorded: work in this session no longer uses ${last.speaker}'s accounts.`
+            : `${last.speaker}'s accounts were not allowed here, so nothing changed.`;
+        }
+        return `${changed ? 'Recorded' : 'Already recorded'}: work in this session may use ${last.speaker}'s accounts when the conversation calls for it. Workers busy here have been told. ${last.speaker} can turn it off by saying so or in the menu at the top of the session.`;
+      });
+
     /** Put files in a conversation's transcript, for the people in it to look at. */
     /** The person a conversation's latest line came from: who "the person who asked" is. */
     const askerOf = (events: ReadonlyArray<ConversationEvent>) => {
@@ -969,34 +1117,39 @@ export const AgentRuntime = Layer.effectDiscard(
         // A secret is given for the conversation the worker is working for, on behalf of
         // whoever asked for that work; each use is written into that conversation.
         secrets: (names, named) =>
-          Effect.suspend(() => {
+          Effect.gen(function* () {
             const job = named ? jobOf(named, name) : undefined;
             const sessionId = job?.sessionId ?? named;
-            const askerId = job?.askerId;
-            const taken = secrets.take(names, { sessionId, askerId });
-            if (taken.refused.length || !sessionId) return Effect.succeed(taken);
-            return inbox
+            const shared = yield* sharedFor(job, sessionId);
+            const taken = secrets.take(names, {
+              sessionId,
+              askerId: job?.askerId,
+              allowedIds: new Set(shared.keys()),
+            });
+            if (taken.refused.length || !sessionId) return taken;
+            yield* inbox
               .append(sessionId, {
                 type: 'secret_used',
                 t: Date.now(),
                 names: Object.keys(taken.env),
                 agent: name,
               })
-              .pipe(
-                Effect.orElseSucceed(() => undefined),
-                Effect.as(taken),
-              );
+              .pipe(Effect.orElseSucceed(() => undefined));
+            return taken;
           }),
-        // An integration is called with the connection of whoever asked for the work; calls
-        // that act (a tool, a program) are written into the conversation they were made for.
+        // An integration is called with the connection of whoever asked for the work, or of a
+        // person the worker named who allowed their accounts here; calls that act (a tool, a
+        // program) are written into the conversation they were made for.
         ...(integrations.enabled
           ? {
-              integrations: (tool, args, named) =>
+              integrations: (tool, args, named, as) =>
                 Effect.gen(function* () {
                   const job = named ? jobOf(named, name) : undefined;
                   const sessionId = job?.sessionId ?? named;
+                  const account = yield* accountFor(job, sessionId, as);
+                  if ('refused' in account) return account.refused;
                   const answer = yield* Effect.promise(() =>
-                    integrations.call(tool, args, job?.askerId),
+                    integrations.call(tool, args, account.id),
                   );
                   if (sessionId && (tool === 'call' || tool === 'execute')) {
                     const calls = args.calls as { readonly path?: unknown } | undefined;
@@ -1009,7 +1162,7 @@ export const AgentRuntime = Layer.effectDiscard(
                             ? calls.path.slice(0, 200)
                             : 'program',
                         agent: name,
-                        by: job?.by ?? 'Someone',
+                        by: account.name,
                         ok: answer.ok,
                       })
                       .pipe(Effect.orElseSucceed(() => undefined));
@@ -1256,7 +1409,10 @@ export const AgentRuntime = Layer.effectDiscard(
             );
           }
         }
-        const names = secrets.list().map((s) => s.name);
+        // With whose each is: the worker names a person's secret when their accounts are meant.
+        const names = secrets
+          .list()
+          .map((s) => `${s.name} (${s.owner}'s${s.shared ? ", for everyone's work" : ''})`);
         if (names.length) {
           parts.push(
             `Secrets that exist, by name: ${names.join(', ')}. To use one, name it in the secrets of the bash call that needs it.`,
@@ -1347,11 +1503,12 @@ export const AgentRuntime = Layer.effectDiscard(
             );
           });
         const before = fresh ? yield* earlier(sessionId, job.id, continuing) : '';
+        const accounts = accountsLine(yield* sharedFor(job, sessionId), job.askerId);
         yield* FiberMap.run(
           work,
           `${sessionId}:${key}`,
         )(
-          slot.agent.runTurn(message + before, sessionId).pipe(
+          slot.agent.runTurn(message + accounts + before, sessionId).pipe(
             Effect.onExit((exit) =>
               done(exit._tag === 'Failure' && !Cause.hasInterruptsOnly(exit.cause)),
             ),
@@ -2395,6 +2552,18 @@ export const AgentRuntime = Layer.effectDiscard(
         }
         await Effect.runPromise(setArchived(sessionId, body.archived === true, who.name));
         return { status: 200, body: { archived: body.archived === true } };
+      });
+      // PUT { sessionId, allowed }: the signed-in person allows their own accounts for work
+      // anyone asks for in a conversation, or withdraws that. Nobody can do it for another.
+      routes.value.add('/api/session-accounts', async (request) => {
+        if (request.method !== 'PUT') return { status: 405, body: { error: 'method not allowed' } };
+        const who = asker(request);
+        const body = (await request.json()) as { sessionId?: unknown; allowed?: unknown };
+        const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
+        if (!who.id) return { status: 401, body: { error: 'sign in first' } };
+        if (!known.has(sessionId)) return { status: 404, body: { error: 'no such session' } };
+        await Effect.runPromise(setAccounts(sessionId, who, body.allowed === true, 'console'));
+        return { status: 200, body: { allowed: body.allowed === true } };
       });
       // POST { from, sessionId | title, ts }: move lines into another session, or a new one.
       routes.value.add('/api/lines-move', async (request) => {
