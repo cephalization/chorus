@@ -211,11 +211,14 @@ const makeLoop = Effect.fnUntraced(function* (options: AgentOptions, tools: Tool
               ),
           }),
         ),
+        // Logged with its trace: the model is given one line, which does not say where.
         Effect.catchCause((cause) =>
-          Effect.succeed<ToolResult>({
-            text: `The tool failed: ${String(Cause.squash(cause))}`,
-            failed: true,
-          }),
+          Effect.logWarning('tool failed', Cause.pretty(cause)).pipe(
+            Effect.as<ToolResult>({
+              text: `The tool failed: ${String(Cause.squash(cause))}`,
+              failed: true,
+            }),
+          ),
         ),
       ),
     );
@@ -558,6 +561,12 @@ export const makeSpeakerAgent = Effect.fnUntraced(function* (
       person: string,
       allowed: boolean,
     ) => Effect.Effect<string>;
+    /** Start a worker on what a person asked for; answers with what happened. */
+    readonly startWork: (
+      sessionId: string,
+      request: string,
+      separate: boolean,
+    ) => Effect.Effect<string>;
     readonly page: PageMaker;
   },
 ) {
@@ -620,6 +629,8 @@ export const makeSpeakerAgent = Effect.fnUntraced(function* (
         options.moveLines(sessionId, toSessionId, since, until),
       share_accounts: ({ sessionId, person, allowed }) =>
         options.shareAccounts(sessionId, person, allowed),
+      start_work: ({ sessionId, request, separate }) =>
+        options.startWork(sessionId, request, separate === true),
       page: (params) => options.page(params),
       respond: (params, context) =>
         Effect.suspend(() => {

@@ -28,6 +28,15 @@ workspace:
   | `view_image(path)`            | Lets the model look at an image (Claude subscription only) |
   | `handoff(sessionId, summary)` | Tells the speaker the work is ready                        |
 
+  Work starts in two ways. The classifier starts it when a line that is being answered scores
+  at or above `AGENT_RESEARCH_THRESHOLD` for needing work. The speaker starts it with
+  `start_work(sessionId, request, separate?)` when its turn says no worker was started and
+  the line asks for work (a short go-ahead for work that was being discussed, for example).
+  With `separate`, the work gets a new session and a worker of its own, beside work already
+  running: that is what a request for parallel work does. Every speaker turn states whether
+  a worker started on the line, a busy worker was given it, or none was started, and the
+  speaker may say work has started only when its turn or `start_work` says so.
+
   A worker is started whenever work is asked for while every existing one is busy. A worker
   with nothing to do for `AGENT_WORKER_IDLE_MINUTES` (default 10) is stopped, except the last
   one; its messages go with it, and the conversation's files and summary remain. There is no limit on how many run at once unless
