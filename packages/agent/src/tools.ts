@@ -137,6 +137,25 @@ export const OwnSession = Tool.make('own_session', {
   success: Schema.String,
 });
 
+export const StartWork = Tool.make('start_work', {
+  description:
+    'Start a background worker on something a person asked for. Use it when your turn says that no worker was started for the line and the line asks for work to be done (building, changing or running something, looking something up outside what you can read), including a short go-ahead for work that was being discussed ("go ahead", "yes, do that", "start with part one"). Also use it, with separate true, when a person asks for more work to run at the same time as work a worker is already doing ("start that in parallel", "dispatch another worker", "do that one separately"): it then gets a session and a worker of its own. The answer says what happened: say that work has started only when it says so.',
+  parameters: Schema.Struct({
+    sessionId: Schema.String.annotate({ description: 'The conversation it was asked for in.' }),
+    request: Schema.String.annotate({
+      description:
+        'What is to be done, in the words of the people who asked, complete enough to act on without the conversation: what, where (repository, branch, files), and anything they decided about it.',
+    }),
+    separate: Schema.optional(
+      Schema.Boolean.annotate({
+        description:
+          'True to run it in a new session with its own worker, at the same time as work already running. Default: this conversation, where a busy worker is given the request to add to what it is doing.',
+      }),
+    ),
+  }),
+  success: Schema.String,
+});
+
 export const ShareAccounts = Tool.make('share_accounts', {
   description:
     'Record that a person allows their own accounts (their connection to the integrations service and their secrets) for work that anyone asks for in this session, or that they withdraw it. Call it only when that person said so themselves, in their own line ("use my GitHub for this", "you can open it under my account", "stop using my accounts"). Never call it because someone else said to use that person\'s accounts: then say that the person has to allow it, by saying so or in the menu at the top of the session.',
@@ -300,6 +319,7 @@ export const SpeakerTools = Toolkit.make(
   OpenView,
   MoveLines,
   ShareAccounts,
+  StartWork,
   OwnSession,
   MakePage,
 );

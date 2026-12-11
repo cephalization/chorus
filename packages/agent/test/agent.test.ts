@@ -790,6 +790,138 @@ describe('AgentRuntime', () => {
     expect(speaker.join('\n')).toContain('[secret GH_TOKEN]');
   });
 
+  it('lets the speaker start work the classifier did not, and separate work beside a busy worker', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'chorus-'));
+    mkdirSync(join(home, 'notes'));
+    // Meant for the agent, and just under what starts a worker by itself.
+    const noWork = Layer.succeed(
+      Classifier,
+      Classifier.of({
+        turn: () =>
+          Effect.succeed({
+            complete: 1,
+            namesAgent: 1,
+            toSomeoneElse: 0,
+            answersAgent: 0,
+            onAgentTopic: 1,
+            toAgent: 1,
+            expectsResponse: 1,
+            needsResearch: 0.7,
+          }),
+        overlap: () => Effect.succeed({ wantsStop: 0, toAgent: 0 }),
+        about: () => Effect.succeed(0),
+        ownSession: () => Effect.succeed(1),
+      }),
+    );
+    let made = 0;
+    const sessions = Layer.effect(
+      SessionMaker,
+      Effect.gen(function* () {
+        const inbox = yield* Inbox;
+        return {
+          create: ({ title }: { readonly title: string }) =>
+            Effect.gen(function* () {
+              const sessionId = `made-${++made}`;
+              yield* inbox
+                .append(sessionId, {
+                  type: 'session_started',
+                  t: Date.now(),
+                  host: 'web',
+                  roomId: title,
+                })
+                .pipe(Effect.orDie);
+              return { sessionId, host: 'web', roomId: title };
+            }),
+          reopen: () => Effect.succeed(true),
+        };
+      }),
+    );
+    const speaker: string[] = [];
+    const worker: string[] = [];
+    const model = Layer.effect(
+      LanguageModel.LanguageModel,
+      LanguageModel.make({
+        generateText: () => Effect.succeed([]),
+        streamText: ({ prompt }) => {
+          const last = JSON.stringify(prompt.content.at(-1));
+          if (!JSON.stringify(prompt.content[0]).includes('background worker for')) {
+            speaker.push(last);
+            if (last.includes('Go ahead') && last.includes('said:')) {
+              return Stream.fromIterable(
+                call(`s${speaker.length}`, 'start_work', {
+                  sessionId: 's',
+                  request: 'Build tasks part one in a new worktree',
+                }),
+              );
+            }
+            if (last.includes('in parallel') && last.includes('said:')) {
+              return Stream.fromIterable(
+                call(`s${speaker.length}`, 'start_work', {
+                  sessionId: 's',
+                  request: 'Start result shaping',
+                  separate: true,
+                }),
+              );
+            }
+            return Stream.fromIterable([finish('stop')]);
+          }
+          worker.push(last);
+          // The first worker stays busy; the second ends at once.
+          return Stream.fromIterable(
+            worker.length === 1 ? call('w1', 'bash', { command: 'sleep 0.8' }) : [finish('stop')],
+          );
+        },
+      }),
+    );
+    const [here, there] = await Effect.runPromise(
+      Effect.gen(function* () {
+        const inbox = yield* Inbox;
+        yield* Effect.sleep('20 millis');
+        yield* inbox.append('s', say('Sam', 'Go ahead, Coral.'));
+        yield* Effect.sleep('300 millis');
+        yield* inbox.append('s', say('Sam', 'Coral, start result shaping in parallel.'));
+        yield* Effect.sleep('1500 millis');
+        return [yield* inbox.read('s'), yield* inbox.read('made-1')] as const;
+      }).pipe(
+        Effect.provide(
+          stack(model, home, [], 0, {
+            classifier: noWork,
+            sessions,
+            env: { AGENT_WORKERS: '2' },
+          }),
+        ),
+      ),
+    );
+    // The speaker is told outright that nothing started, and that start_work did.
+    expect(speaker[0]).toContain('No worker was started for this line');
+    expect(speaker[0]).toContain('No worker is working for this conversation now');
+    expect(speaker[1]).toContain('Started: a worker is on this now');
+    expect(worker[0]).toContain('Build tasks part one in a new worktree');
+    expect(worker[0]).toContain('Go ahead, Coral.');
+    const started = (events: typeof here) =>
+      events.flatMap((e) => (e.type === 'work' && e.state === 'started' ? [e] : []));
+    expect(started(here)).toMatchObject([{ ask: 'Build tasks part one in a new worktree' }]);
+    // Asked for beside the busy worker: a session and a worker of its own, not a line to the first.
+    expect(speaker.some((p) => p.includes('No new work was started for this line'))).toBe(true);
+    expect(speaker.some((p) => p.includes('Started: a worker of its own is on this'))).toBe(true);
+    expect(here.filter((e) => e.type === 'session_opened')).toMatchObject([
+      { sessionId: 'made-1' },
+    ]);
+    expect(started(there)).toMatchObject([{ ask: 'Start result shaping', by: 'Sam' }]);
+    expect(
+      new Set(
+        started(here)
+          .concat(started(there))
+          .map((e) => e.worker),
+      ).size,
+    ).toBe(2);
+    expect(worker.some((w) => w.includes('work in a checkout or worktree of your own'))).toBe(true);
+    // The worker already at work here is told the request is taken, so it is not done twice.
+    expect(worker.some((w) => w.includes('is being done by another worker at the same time'))).toBe(
+      true,
+    );
+  });
+
   it("uses another person's accounts only when that person allowed them for the session", async () => {
     const home = mkdtempSync(join(tmpdir(), 'chorus-'));
     mkdirSync(join(home, 'notes'));
@@ -1994,6 +2126,7 @@ describe('AgentRuntime', () => {
       'open_view',
       'move_lines',
       'share_accounts',
+      'start_work',
       'own_session',
       'page',
     ]);
@@ -2088,6 +2221,7 @@ describe('AgentRuntime', () => {
         'open_view',
         'move_lines',
         'share_accounts',
+        'start_work',
         'own_session',
         'page',
       ],

@@ -13,7 +13,7 @@ question asks about one thing, and code combines the answers:
 | `answersAgent`    | Does it answer a question the agent asked? Counts as something to respond to.                          |
 | `onAgentTopic`    | Is it about what the agent just said? Separates a follow-up from people changing the subject.          |
 | `complete`        | Did the speaker finish? Below 0.5, the first word is held `AGENT_INCOMPLETE_WAIT_MS` (1000).           |
-| `needsResearch`   | At `AGENT_RESEARCH_THRESHOLD` (0.8) or above, a line that is being answered also starts a worker turn. |
+| `needsResearch`   | At `AGENT_RESEARCH_THRESHOLD` (0.8) or above, a line that is being answered also starts a worker turn. Below it the speaker is told none started, and can start one with `start_work`. |
 
 The outcome is one of three, following the 0.7 / 0.3 bands TypeSafe recommends:
 

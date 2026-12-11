@@ -452,6 +452,7 @@ export const AgentRuntime = Layer.effectDiscard(
         openView: (sessionId, what, target) => openView(sessionId, what, target),
         moveLines: (sessionId, to, since, until) => moveBySpeaker(sessionId, to, since, until),
         shareAccounts: (sessionId, person, allowed) => shareBySpeaker(sessionId, person, allowed),
+        startWork: (sessionId, request, separate) => startBySpeaker(sessionId, request, separate),
         page: (request) => page(request),
       }).pipe(Scope.provide(scope), Effect.provide(speakerServices));
     const voices: Voice[] = [
@@ -1531,7 +1532,8 @@ export const AgentRuntime = Layer.effectDiscard(
     /** What a worker is doing for a conversation, as a sentence for the speaker's turn. */
     const workLine = (sessionId: string) => {
       const job = jobOf(sessionId);
-      if (!job) return '';
+      // Said outright: silence here was read as "a worker is on it".
+      if (!job) return ' No worker is working for this conversation now.';
       const minutes = (since: number) => {
         const m = Math.round((Date.now() - since) / 60_000);
         return m < 1 ? 'under a minute' : m === 1 ? '1 minute' : `${m} minutes`;
@@ -1772,6 +1774,77 @@ export const AgentRuntime = Layer.effectDiscard(
         if (!opened) return undefined;
         yield* routed(opened.id, 'new', scores);
         return { ...opened, fresh: true };
+      });
+
+    /**
+     * The speaker's `start_work`: work the classifier did not start, or work to run beside
+     * what a worker is already doing. It is asked for by whoever spoke last. The answer is
+     * what the speaker may say: that work started, or that it did not.
+     */
+    const startBySpeaker = (sessionId: string, request: string, separate: boolean) =>
+      Effect.gen(function* () {
+        const events = yield* inbox.read(sessionId).pipe(Effect.orElseSucceed(() => []));
+        const said = askerOf(events);
+        if (!said) return 'Not started: nobody has asked for anything in that conversation.';
+        const by = { id: said.speakerId, name: said.speaker };
+        const key = `${said.t}:${said.speakerId}`;
+        const line = `${who(said)} ${said.typed ? 'typed' : 'said'}: ${JSON.stringify(said.text)}${attached(said)} The speaker took this, with the talk before it, as a request for: ${JSON.stringify(request)}`;
+        const disk = yield* diskLine(cfg.home, cfg.diskLowGb);
+        if (separate) {
+          const repo = repoOf(events) ?? refsOf(request).repo;
+          const opened = yield* openSession(request, [], repo, refsOf(request).refs);
+          if (!opened) {
+            return 'Not started: a session could not be opened for it here. Say that nothing has started.';
+          }
+          yield* inbox
+            .append(opened.id, { ...said, copiedFrom: sessionId })
+            .pipe(Effect.orElseSucceed(() => undefined));
+          yield* inbox
+            .append(sessionId, {
+              type: 'session_opened',
+              t: Date.now(),
+              sessionId: opened.id,
+              title: opened.title,
+            })
+            .pipe(Effect.orElseSucceed(() => undefined));
+          const there = yield* inbox.read(opened.id).pipe(Effect.orElseSucceed(() => []));
+          yield* startWork(
+            opened.id,
+            key,
+            request,
+            `Conversation ${opened.id} (/conversations/${opened.id}.jsonl) needs work. It was asked for in another conversation (${sessionId}, /conversations/${sessionId}.jsonl), where other work may be running at the same time: this session is where this work is done, so report with progress and handoff using this conversation, and work in a checkout or worktree of your own.${repoLine(there)}${disk} ${line}`,
+            by,
+            { sessionId, askerId: said.speakerId, asker: said.speaker },
+            said,
+          );
+          // The line that asked for it was also read by the worker at work here, or started
+          // one here: it is told that the request is taken, so the work is not done twice.
+          const here = sessionId === MAIN_SESSION_ID ? undefined : jobs.get(sessionId);
+          here?.slot.agent.tell(
+            `The request ${JSON.stringify(request)} is being done by another worker at the same time, in a session of its own ("${opened.title}"). Do not do it here. Carry on with the rest of your work; if that request was all you were asked, hand off saying that it is being done in that session.`,
+            false,
+          );
+          return `Started: a worker of its own is on this in a new session, "${opened.title}" (${opened.id}), beside whatever else is running. A card for the session is in this transcript. Say in one sentence that it has started and where.`;
+        }
+        const busy = sessionId === MAIN_SESSION_ID ? undefined : jobs.get(sessionId);
+        if (busy) {
+          busy.slot.agent.tell(`${line}`, true);
+          yield* workEvent(sessionId, { id: busy.id, state: 'told' });
+          return `Not started as new work: the worker already at work here (on ${JSON.stringify(busy.request)}) has been given this request and will add it to what it is doing. If the person wanted it to run at the same time as that, call start_work again with separate true. Otherwise say that the worker has it.`;
+        }
+        if (jobs.has(jobKey(sessionId, key))) {
+          return 'A worker was already started for this line. Say in one sentence what is being done.';
+        }
+        yield* startWork(
+          sessionId,
+          key,
+          request,
+          `Conversation ${sessionId} (/conversations/${sessionId}.jsonl) needs work.${repoLine(events)}${disk} ${line}`,
+          by,
+          undefined,
+          said,
+        );
+        return 'Started: a worker is on this now. Say in one sentence what is being done.';
       });
 
     /**
@@ -2066,7 +2139,13 @@ export const AgentRuntime = Layer.effectDiscard(
                     ? [
                         'The background worker has started on this; answer now only if you are sure, otherwise say in one sentence what is being done.',
                       ]
-                    : []),
+                    : busy
+                      ? [
+                          'No new work was started for this line. The worker already at work in this conversation reads what is said here. If the line asks for other work to run at the same time, call start_work with separate true; do not say that anything new has started unless start_work answers that it has.',
+                        ]
+                      : [
+                          'No worker was started for this line. If it asks for work to be done, or gives the go-ahead for work that was being discussed, call start_work; do not say that work has started, or that a worker will do something, unless start_work answers that it has.',
+                        ]),
           ].join(' '),
           { waitMs, ...(queueKey ? { queueKey } : {}) },
         );
